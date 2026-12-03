@@ -660,6 +660,14 @@ name = "pursrt"
 version = "0.1.0"
 dependencies = [
  "fancy-regex",
+ "libc",
+ "tokio",
+]
+
+[[package]]
+name = "pursrt-ext"
+version = "0.1.0"
+dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",

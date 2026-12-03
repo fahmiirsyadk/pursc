@@ -1,0 +1,78 @@
+//! The C ABI that the external libraries build on: allocation, reference counts, cells, strings, effects, arrays
+//! and the event loop. `crates/pursrt-ext` declares exactly these in its `sys.rs` and depends on nothing else here,
+//! so the two archives share no object and a library written in another language could use them too.
+use crate::aff;
+use crate::effect;
+use crate::string;
+use crate::{dec, field, fields, inc, tag};
+use std::alloc::{alloc, dealloc, Layout};
+use std::future::Future;
+use std::pin::Pin;
+
+fn layout(n: usize) -> Layout { Layout::from_size_align(n.max(1), 8).expect("byte buffer layout") }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_inc(v: u64) { inc(v) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_dec(v: u64) { dec(v) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_tag(p: *mut u64) -> u64 { tag(p) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_fields(p: *mut u64) -> u64 { fields(p) as u64 }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_field(r: u64, label: u64) -> u64 { field(r, label) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_elems(a: u64) -> *const u64 { crate::array::elems(a).as_ptr() }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_arr_len(a: u64) -> u64 { crate::array::elems(a).len() as u64 }
+
+/// A string from UTF-8 bytes; invalid sequences become U+FFFD.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_new_str(p: *const u8, n: u64) -> u64 { string::new_str(&[std::slice::from_raw_parts(p, n as usize)]) }
+
+/// The UTF-8 bytes of a borrowed string, allocated for the caller, which frees them with `rt_free_bytes`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_utf8(s: u64, len: *mut u64) -> *mut u8 {
+    let b = string::utf8(s).into_owned();
+    *len = b.len() as u64;
+    let p = alloc(layout(b.len()));
+    std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
+    p
+}
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_free_bytes(p: *mut u8, n: u64) { dealloc(p, layout(n as usize)) }
+
+/// A closure over `caps`, which are borrowed.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_effect(code: extern "C-unwind" fn(u64, u64) -> u64, caps: *const u64, n: u64) -> u64 {
+    effect::effect(code, std::slice::from_raw_parts(caps, n as usize))
+}
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_cap(f: u64, i: u64) -> u64 { effect::cap(f, i as usize) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_uncaught(p: *const u8, n: u64) -> ! { effect::uncaught(std::slice::from_raw_parts(p, n as usize)) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_stats_from_here() { crate::stats_from_here() }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_report_stats() { crate::report_stats() }
+
+#[no_mangle]
+pub extern "C-unwind" fn rt_loop_started() -> u64 { aff::started() as u64 }
+
+/// Runs a boxed future on the event loop, which the program does not leave while it is pending.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_spawn(fut: *mut u8) { aff::spawn(*Box::from_raw(fut as *mut Pin<Box<dyn Future<Output = ()>>>)) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_block_on(fut: *mut u8) { aff::block_on(*Box::from_raw(fut as *mut Pin<Box<dyn Future<Output = ()>>>)) }

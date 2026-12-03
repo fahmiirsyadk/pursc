@@ -1,7 +1,7 @@
 //! pursc: PureScript CoreFn -> native binary (stage 0 spike).
 #[allow(dead_code)]
 mod registry {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../pursrt/src/registry.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../registry.rs"));
 }
 mod codegen;
 mod corefn;
@@ -12,10 +12,13 @@ mod repr;
 mod cli;
 mod pkg;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
 const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--checked] [--dump-ir] [--time] [--list-missing]";
+
+/// A library's archive beside the core runtime's: Cargo names `pursrt-ext` `libpursrt_ext.a`.
+fn archive(runtime: &Path, lib: &str) -> PathBuf { runtime.with_file_name(format!("lib{}.a", lib.replace('-', "_"))) }
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,8 +52,14 @@ fn main() -> Result<()> {
         Some(p) => PathBuf::from(p),
         None => std::env::current_exe()?.with_file_name("libpursrt.a"),
     };
+    let mut libs = vec![];
+    for lib in &prog.libs {
+        let path = archive(&runtime, lib);
+        ensure!(path.exists(), "{out} uses foreigns from {lib}, but {} is missing: build it with `cargo build --release`", path.display());
+        libs.push(path);
+    }
     let status = Command::new(std::env::var("CC").unwrap_or("cc".into()))
-        .arg(&obj_path).arg(&runtime).args(["-o", out, "-s", "-no-pie", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"])
+        .arg(&obj_path).args(&libs).arg(&runtime).args(["-o", out, "-s", "-no-pie", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"])
         .status().context("running the system linker (cc)")?;
     std::fs::remove_file(&obj_path)?;
     if !status.success() { bail!("linking failed") }

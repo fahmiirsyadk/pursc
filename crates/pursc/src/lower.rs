@@ -27,6 +27,14 @@ impl Op {
     pub fn allocates(self) -> bool {
         matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::Serve | Op::Ext(_))
     }
+    /// The library that provides this op, when it is not the core runtime.
+    fn lib(self) -> Option<&'static str> {
+        match self {
+            Op::Serve => foreign::LIB,
+            Op::Ext(i) => foreign::ext(i).4,
+            _ => None,
+        }
+    }
     fn arity(self) -> usize {
         match self {
             Op::Not | Op::ShowInt | Op::ShowStr | Op::PureE | Op::UntilE | Op::Log | Op::ALen => 1,
@@ -95,7 +103,15 @@ pub struct Func { pub name: String, pub params: Vec<V>, pub body: T, pub closure
 pub enum SVal { Imm(i64), Ref(usize), Code(usize) }
 #[derive(Debug)]
 pub enum Static { Cell(u16, Vec<SVal>), Str(Vec<u16>) }
-pub struct Program { pub funcs: Vec<Func>, pub statics: Vec<Static>, pub ncafs: usize, pub nvars: V, pub missing: BTreeSet<String> }
+pub struct Program {
+    pub funcs: Vec<Func>,
+    pub statics: Vec<Static>,
+    pub ncafs: usize,
+    pub nvars: V,
+    pub missing: BTreeSet<String>,
+    /// Libraries beyond pursrt that a reachable foreign needs, and so that the link step must add.
+    pub libs: BTreeSet<&'static str>,
+}
 
 pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
 pub const TRUE: i64 = imm(1);
@@ -434,6 +450,7 @@ struct Lw {
     /// Static table of the program's labels, `[name, label]` pairs, filled at the end (see `foreign::record`).
     table: Option<usize>,
     missing: BTreeSet<String>,
+    libs: BTreeSet<&'static str>,
 }
 
 /// Lowers the program whose entry is `main` of the last module (modules come dependencies first).
@@ -442,7 +459,7 @@ pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
         specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
-        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, table: None, missing: BTreeSet::new(),
+        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, table: None, missing: BTreeSet::new(), libs: BTreeSet::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
         let mut tags: HashMap<String, u16> = HashMap::new();
@@ -502,7 +519,7 @@ pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
         let ws = labels.iter().flat_map(|(s, l)| [SVal::Ref(lw.str_static(&s.encode_utf16().collect::<Vec<u16>>())), SVal::Imm(*l)]).collect();
         lw.statics[t] = Static::Cell(REC, ws);
     }
-    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing })
+    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, libs: lw.libs })
 }
 
 impl Lw {
@@ -944,6 +961,7 @@ impl Lw {
 
     /// A foreign op on `vs`. `serve` gets the labels of its records after its arguments.
     fn prim(&mut self, op: Op, mut vs: Vec<V>, b: &mut B) -> Rhs {
+        if let Some(l) = op.lib() { self.libs.insert(l); }
         if op == Op::Serve || matches!(op, Op::Ext(i) if foreign::ext(i).3) {
             for l in foreign::http::SERVE_LABELS {
                 let k = self.label(l);

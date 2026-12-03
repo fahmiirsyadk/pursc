@@ -1,26 +1,25 @@
-//! pursc runtime: heap cells, reference counting slow paths, entry point. Each area of Prelude's foreigns has a
-//! module: strings, arrays, numbers, effects, Aff and HTTP.
-//! Built once as a static library and linked into every program.
+//! pursc runtime: heap cells, reference counting slow paths, entry point, and the language's own foreigns
+//! (strings, arrays, numbers, effects, Aff). Built once as a static library and linked into every program.
+//! Foreigns that are not part of the language live in `pursrt-ext`, which reaches this one through `abi`.
 #![allow(static_mut_refs, clippy::missing_safety_doc)]
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::HashSet;
 
+mod abi;
 mod aff;
 mod array;
-mod buffer;
-#[allow(dead_code)]
-mod registry;
 mod effect;
-mod fs;
-mod http;
 mod lazy;
-mod node;
 mod nullable;
 mod number;
 mod record;
 mod regex;
-mod path;
 mod string;
+
+#[allow(dead_code)]
+mod registry {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../registry.rs"));
+}
 
 use registry::*;
 

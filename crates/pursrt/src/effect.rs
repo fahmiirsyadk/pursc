@@ -9,7 +9,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::time::Instant;
 
 /// The prelude test's `throwErr`: an effect that ends the program with the message.
-extern "C-unwind" fn throw_err_code(f: u64, _: u64) -> u64 { unsafe { crate::node::uncaught(&String::from_utf8_lossy(&utf8(cap(f, 0)))) } }
+extern "C-unwind" fn throw_err_code(f: u64, _: u64) -> u64 { unsafe { uncaught(&utf8(cap(f, 0))) } }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_test_throw_err(msg: u64) -> u64 { effect(throw_err_code, &[msg]) }

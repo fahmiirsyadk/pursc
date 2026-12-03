@@ -1,9 +1,6 @@
 //! Node's `path` and `process` modules, and the failure path the other Node areas share. Paths are pure
 //! functions on bytes (path.rs); what depends on the process (the working directory, argv) runs in an effect.
 use super::*;
-use crate::array::elems;
-use crate::effect::{cap, effect};
-use crate::string::{new_str, utf8};
 use std::os::unix::ffi::OsStringExt;
 
 /// A runtime import that returns an Effect: `$name` builds the effect over its arguments, and `$code` runs `$body`
@@ -12,22 +9,16 @@ use std::os::unix::ffi::OsStringExt;
 macro_rules! effect_fn {
     ($name:ident, $code:ident($($arg:ident),+) $body:block) => {
         #[no_mangle]
-        pub unsafe extern "C-unwind" fn $name($($arg: u64),+) -> u64 { $crate::effect::effect($code, &[$($arg),+]) }
+        pub unsafe extern "C-unwind" fn $name($($arg: u64),+) -> u64 { $crate::effect($code, &[$($arg),+]) }
 
         extern "C-unwind" fn $code(f: u64, _: u64) -> u64 {
             unsafe {
                 let mut _i = 0usize;
-                $(let $arg = $crate::effect::cap(f, _i); _i += 1;)+
+                $(let $arg = $crate::cap(f, _i); _i += 1;)+
                 $body
             }
         }
     };
-}
-
-/// Ends the process the way an uncaught exception does: the message on stderr, status 1.
-pub(crate) fn uncaught(msg: &str) -> ! {
-    eprintln!("[pursc] uncaught exception: {msg}");
-    std::process::exit(1)
 }
 
 pub(crate) fn cwd() -> Vec<u8> {
@@ -35,7 +26,7 @@ pub(crate) fn cwd() -> Vec<u8> {
 }
 
 /// The strings of a borrowed array.
-unsafe fn strs(arr: u64) -> Vec<Vec<u8>> { elems(arr).iter().map(|&s| utf8(s).into_owned()).collect() }
+unsafe fn strs(arr: u64) -> Vec<Vec<u8>> { elems(arr).iter().map(|&s| utf8(s).to_vec()).collect() }
 
 fn refs(v: &[Vec<u8>]) -> Vec<&[u8]> { v.iter().map(Vec::as_slice).collect() }
 
@@ -51,7 +42,7 @@ pub unsafe extern "C-unwind" fn rt_path_resolve(from: u64, to: u64) -> u64 { eff
 extern "C-unwind" fn resolve_code(f: u64, _: u64) -> u64 {
     unsafe {
         let mut segments = strs(cap(f, 0));
-        segments.push(utf8(cap(f, 1)).into_owned());
+        segments.push(utf8(cap(f, 1)).to_vec());
         new_str(&[&path::resolve(&refs(&segments), &cwd())])
     }
 }
