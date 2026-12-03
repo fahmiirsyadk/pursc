@@ -1,0 +1,391 @@
+//! Native IR -> machine code with Cranelift, written as a relocatable object file.
+//!
+//! Value representation (stage 0, uniform): one 64-bit word. Odd = immediate
+//! (Int n is `n<<1|1`, Boolean, nullary constructors); even = pointer to a heap cell
+//! `[rc:u32 | tag:u16 | nfields:u16][field0]...`.
+use crate::lower::*;
+use crate::rc::Rc;
+use anyhow::{anyhow, Result};
+use cranelift_codegen::ir::{condcodes::IntCC, types::{I32, I64}, AbiParam, Block, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, TrapCode, Value};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_module::{default_libcall_names, DataDescription, Linkage, Module};
+use cranelift_object::{ObjectBuilder, ObjectModule};
+use std::collections::HashMap;
+
+const RUNTIME: [(&str, usize); 5] =
+    [("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print_int", 1), ("rt_print_str", 2)];
+const ALLOC: usize = 0;
+const FREE: usize = 1;
+const FREE_RAW: usize = 2;
+const PRINT_INT: usize = 3;
+const PRINT_STR: usize = 4;
+
+/// `inline_alloc`: pop/push the runtime free lists in generated code (fast). Off routes every
+/// allocation and free through the runtime, which keeps exact counts for leak checking.
+pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
+    let mut flags = settings::builder();
+    flags.set("opt_level", "speed")?;
+    flags.set("is_pic", "true")?;
+    let isa = cranelift_native::builder().map_err(|e| anyhow!(e))?.finish(settings::Flags::new(flags))?;
+    let mut m = ObjectModule::new(ObjectBuilder::new(isa, "pursc", default_libcall_names())?);
+    let sig = |m: &ObjectModule, n: usize| -> Signature {
+        let mut s = m.make_signature();
+        s.params.extend((0..n).map(|_| AbiParam::new(I64)));
+        s.returns.push(AbiParam::new(I64));
+        s
+    };
+    let rt = RUNTIME.iter().map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, *a))).collect::<Result<Vec<_>, _>>()?;
+    let fns = p.funcs.iter().map(|f| {
+        let link = if f.name == "pursc_main" { Linkage::Export } else { Linkage::Local };
+        m.declare_function(&f.name, link, &sig(&m, f.params.len()))
+    }).collect::<Result<Vec<_>, _>>()?;
+    let strs = p.strings.iter().enumerate().map(|(i, s)| {
+        let id = m.declare_data(&format!("pursc_str{i}"), Linkage::Local, false, false)?;
+        let mut d = DataDescription::new();
+        d.define(s.as_bytes().to_vec().into_boxed_slice());
+        m.define_data(id, &d)?;
+        Ok(id)
+    }).collect::<Result<Vec<_>>>()?;
+
+    let free_lists = m.declare_data("FREE", Linkage::Import, true, false)?;
+    let mut fctx = FunctionBuilderContext::new();
+    for (i, f) in p.funcs.iter().enumerate() {
+        let mut ctx = m.make_context();
+        ctx.func.signature = sig(&m, f.params.len());
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+        let rt = rt.iter().map(|id| m.declare_func_in_func(*id, b.func)).collect();
+        let callees = fns.iter().map(|id| m.declare_func_in_func(*id, b.func)).collect();
+        let strs = strs.iter().map(|id| m.declare_data_in_func(*id, b.func)).collect();
+        let free = inline_alloc.then(|| m.declare_data_in_func(free_lists, b.func));
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let lp = b.create_block();
+        let mut cg = Cg { b, vars: HashMap::new(), rt, callees, strs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, lens: &p.strings, free };
+        for (k, v) in f.params.iter().enumerate() {
+            let x = cg.b.block_params(entry)[k];
+            let var = cg.var(*v);
+            cg.b.def_var(var, x);
+        }
+        cg.b.ins().jump(lp, &[]);
+        cg.b.switch_to_block(lp);
+        cg.t(&f.body, None);
+        cg.b.seal_all_blocks();
+        cg.b.finalize(m.isa().frontend_config());
+        m.define_function(fns[i], &mut ctx).map_err(|e| anyhow!("{}: {e:?}", f.name))?;
+    }
+    Ok(m.finish().emit()?)
+}
+
+struct Cg<'a, 'p> {
+    b: FunctionBuilder<'a>,
+    vars: HashMap<V, Variable>,
+    rt: Vec<FuncRef>,
+    callees: Vec<FuncRef>,
+    strs: Vec<GlobalValue>,
+    joins: HashMap<Jn, Block>,
+    rc: &'p Rc,
+    me: usize,
+    params: &'p [V],
+    lp: Block,
+    lens: &'p [String],
+    free: Option<GlobalValue>,
+}
+
+const F: MemFlagsData = MemFlagsData::trusted();
+
+impl Cg<'_, '_> {
+    fn var(&mut self, v: V) -> Variable {
+        if let Some(x) = self.vars.get(&v) { return *x }
+        let x = self.b.declare_var(I64);
+        self.vars.insert(v, x);
+        x
+    }
+
+    fn get(&mut self, v: V) -> Value { let x = self.var(v); self.b.use_var(x) }
+
+    fn call(&mut self, f: FuncRef, args: &[Value]) -> Value {
+        let c = self.b.ins().call(f, args);
+        self.b.inst_results(c)[0]
+    }
+
+    fn rt(&mut self, i: usize, args: &[Value]) -> Value { self.call(self.rt[i], args) }
+
+    /// Runs `then` only when `x` is a heap pointer (low bit clear).
+    fn if_ptr(&mut self, x: Value, then: impl FnOnce(&mut Self)) {
+        let (bp, done) = (self.b.create_block(), self.b.create_block());
+        let low = self.b.ins().band_imm_s(x, 1);
+        self.b.ins().brif(low, done, &[], bp, &[]);
+        self.b.switch_to_block(bp);
+        then(self);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    fn inc(&mut self, x: Value) {
+        self.if_ptr(x, |s| {
+            let rc = s.b.ins().load(I32, F, x, 0);
+            let rc = s.b.ins().iadd_imm_s(rc, 1);
+            s.b.ins().store(F, rc, x, 0);
+        });
+    }
+
+    fn dec(&mut self, x: Value) {
+        self.if_ptr(x, |s| {
+            let rc = s.b.ins().load(I32, F, x, 0);
+            let (bf, bd, done) = (s.b.create_block(), s.b.create_block(), s.b.create_block());
+            let one = s.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
+            s.b.ins().brif(one, bf, &[], bd, &[]);
+            s.b.switch_to_block(bf);
+            s.rt(FREE, &[x]);
+            s.b.ins().jump(done, &[]);
+            s.b.switch_to_block(bd);
+            let rc = s.b.ins().iadd_imm_s(rc, -1);
+            s.b.ins().store(F, rc, x, 0);
+            s.b.ins().jump(done, &[]);
+            s.b.switch_to_block(done);
+        });
+    }
+
+    fn ret(&mut self, x: Value, k: Option<Block>) {
+        match k { None => { self.b.ins().return_(&[x]); } Some(blk) => { self.b.ins().jump(blk, &[x.into()]); } }
+    }
+
+    fn t(&mut self, t: &T, k: Option<Block>) {
+        match t {
+            T::Let(v, r, body) => {
+                let x = self.rhs(r);
+                let var = self.var(*v);
+                self.b.def_var(var, x);
+                self.t(body, k);
+            }
+            T::Dup(v, body) => {
+                if !self.rc.scalar.contains(v) { let x = self.get(*v); self.inc(x); }
+                self.t(body, k);
+            }
+            T::Drop(v, body) => {
+                let x = self.get(*v);
+                if self.rc.tokens.contains(v) { self.rt(FREE_RAW, &[x]); } else if !self.rc.scalar.contains(v) { self.dec(x); }
+                self.t(body, k);
+            }
+            T::Ret(v) => { let x = self.get(*v); self.ret(x, k); }
+            T::Tail(Rhs::Call(f, args)) if *f == self.me && k.is_none() => {
+                let xs: Vec<Value> = args.iter().map(|a| self.get(*a)).collect();
+                for (p, x) in self.params.iter().zip(xs) { let var = self.var(*p); self.b.def_var(var, x); }
+                self.b.ins().jump(self.lp, &[]);
+            }
+            T::Tail(r) => { let x = self.rhs(r); self.ret(x, k); }
+            T::If(c, a, b) => {
+                let cv = self.get(*c);
+                let cond = self.b.ins().icmp_imm_s(IntCC::Equal, cv, TRUE);
+                self.branch(cond, a, b, k);
+            }
+            T::IsCtor(x, tag, nf, a, b) => {
+                let xv = self.get(*x);
+                if *nf == 0 {
+                    let cond = self.b.ins().icmp_imm_s(IntCC::Equal, xv, imm(*tag as i64));
+                    self.branch(cond, a, b, k);
+                } else {
+                    let (bc, bb) = (self.b.create_block(), self.b.create_block());
+                    let low = self.b.ins().band_imm_s(xv, 1);
+                    self.b.ins().brif(low, bb, &[], bc, &[]);
+                    self.b.switch_to_block(bc);
+                    let tg = self.b.ins().uload16(I64, F, xv, 4);
+                    let cond = self.b.ins().icmp_imm_s(IntCC::Equal, tg, *tag as i64);
+                    let ba = self.b.create_block();
+                    self.b.ins().brif(cond, ba, &[], bb, &[]);
+                    self.b.switch_to_block(ba);
+                    self.t(a, k);
+                    self.b.switch_to_block(bb);
+                    self.t(b, k);
+                }
+            }
+            T::Join(j, jb, m) => {
+                let bj = self.b.create_block();
+                self.joins.insert(*j, bj);
+                self.t(m, k);
+                self.b.switch_to_block(bj);
+                self.t(jb, k);
+            }
+            T::Jump(j) => { self.b.ins().jump(self.joins[j], &[]); }
+            T::Fail => { self.b.ins().trap(TrapCode::unwrap_user(1)); }
+        }
+    }
+
+    fn branch(&mut self, cond: Value, a: &T, b: &T, k: Option<Block>) {
+        let (ba, bb) = (self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(cond, ba, &[], bb, &[]);
+        self.b.switch_to_block(ba);
+        self.t(a, k);
+        self.b.switch_to_block(bb);
+        self.t(b, k);
+    }
+
+    /// New cell with header `rc=1, tag, n`: inline free-list pop, runtime call on a miss.
+    fn alloc(&mut self, tag: u16, n: usize) -> Value {
+        let (t, nv) = (self.b.ins().iconst(I64, tag as i64), self.b.ins().iconst(I64, n as i64));
+        let Some(free) = self.free.filter(|_| n < 16) else { return self.rt(ALLOC, &[t, nv]) };
+        let base = self.b.ins().symbol_value(I64, free);
+        let slot = self.b.ins().iadd_imm_s(base, 8 * n as i64);
+        let head = self.b.ins().load(I64, F, slot, 0);
+        let (hit, miss, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.append_block_param(done, I64);
+        self.b.ins().brif(head, hit, &[], miss, &[]);
+        self.b.switch_to_block(hit);
+        let next = self.b.ins().load(I64, F, head, 8);
+        self.b.ins().store(F, next, slot, 0);
+        let hdr = self.b.ins().iconst(I64, 1 | (tag as i64) << 32 | (n as i64) << 48);
+        self.b.ins().store(F, hdr, head, 0);
+        self.b.ins().jump(done, &[head.into()]);
+        self.b.switch_to_block(miss);
+        let p = self.rt(ALLOC, &[t, nv]);
+        self.b.ins().jump(done, &[p.into()]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
+    /// Returns a cell with `n` fields to its free list (children already released).
+    fn free_cell(&mut self, x: Value, n: u16) {
+        let Some(free) = self.free.filter(|_| n < 16) else { self.rt(FREE_RAW, &[x]); return };
+        let base = self.b.ins().symbol_value(I64, free);
+        let slot = self.b.ins().iadd_imm_s(base, 8 * n as i64);
+        let head = self.b.ins().load(I64, F, slot, 0);
+        self.b.ins().store(F, head, x, 8);
+        self.b.ins().store(F, x, slot, 0);
+    }
+
+    fn store_fields(&mut self, p: Value, args: &[V]) {
+        for (i, a) in args.iter().enumerate() {
+            let x = self.get(*a);
+            self.b.ins().store(F, x, p, 8 + 8 * i as i32);
+        }
+    }
+
+    fn rhs(&mut self, r: &Rhs) -> Value {
+        match r {
+            Rhs::Imm(n) => self.b.ins().iconst(I64, *n),
+            Rhs::Prim(op, a) => { let xs: Vec<Value> = a.iter().map(|v| self.get(*v)).collect(); self.prim(*op, &xs) }
+            Rhs::Call(f, a) => { let xs: Vec<Value> = a.iter().map(|v| self.get(*v)).collect(); self.call(self.callees[*f], &xs) }
+            Rhs::Alloc(tag, a) => {
+                let p = self.alloc(*tag, a.len());
+                self.store_fields(p, a);
+                p
+            }
+            Rhs::AllocAt(tok, tag, a) => {
+                let tv = self.get(*tok);
+                let (reuse, fresh, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.append_block_param(done, I64);
+                self.b.ins().brif(tv, reuse, &[], fresh, &[]);
+                self.b.switch_to_block(reuse);
+                let hdr = self.b.ins().iconst(I64, 1 | (*tag as i64) << 32 | (a.len() as i64) << 48);
+                self.b.ins().store(F, hdr, tv, 0);
+                self.b.ins().jump(done, &[tv.into()]);
+                self.b.switch_to_block(fresh);
+                let p = self.alloc(*tag, a.len());
+                self.b.ins().jump(done, &[p.into()]);
+                self.b.switch_to_block(done);
+                let p = self.b.block_params(done)[0];
+                self.store_fields(p, a);
+                p
+            }
+            Rhs::Field(x, i) => { let xv = self.get(*x); self.b.ins().load(I64, F, xv, 8 + 8 * *i as i32) }
+            Rhs::Block(t) => {
+                let done = self.b.create_block();
+                self.b.append_block_param(done, I64);
+                self.t(t, Some(done));
+                self.b.switch_to_block(done);
+                self.b.block_params(done)[0]
+            }
+            Rhs::DropSpec { x, nf, kept, reuse } => {
+                let xv = self.get(*x);
+                let (uniq, shared, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.append_block_param(done, I64);
+                let rc = self.b.ins().load(I32, F, xv, 0);
+                let one = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
+                self.b.ins().brif(one, uniq, &[], shared, &[]);
+                self.b.switch_to_block(uniq);
+                for i in (0..*nf).filter(|i| !kept.iter().any(|(_, k)| k == i)) {
+                    let f = self.b.ins().load(I64, F, xv, 8 + 8 * i as i32);
+                    self.dec(f);
+                }
+                let res = if *reuse { xv } else { self.free_cell(xv, *nf); self.b.ins().iconst(I64, 0) };
+                self.b.ins().jump(done, &[res.into()]);
+                self.b.switch_to_block(shared);
+                for (v, _) in kept { let f = self.get(*v); self.inc(f); }
+                let rc = self.b.ins().iadd_imm_s(rc, -1);
+                self.b.ins().store(F, rc, xv, 0);
+                let zero = self.b.ins().iconst(I64, 0);
+                self.b.ins().jump(done, &[zero.into()]);
+                self.b.switch_to_block(done);
+                self.b.block_params(done)[0]
+            }
+            Rhs::PrintInt(x) => {
+                let xv = self.get(*x);
+                let n = self.b.ins().sshr_imm_s(xv, 1);
+                self.rt(PRINT_INT, &[n]);
+                self.b.ins().iconst(I64, UNIT)
+            }
+            Rhs::PrintStr(i) => {
+                let addr = self.b.ins().symbol_value(I64, self.strs[*i]);
+                let len = self.b.ins().iconst(I64, self.lens[*i].len() as i64);
+                self.rt(PRINT_STR, &[addr, len]);
+                self.b.ins().iconst(I64, UNIT)
+            }
+        }
+    }
+
+    /// Int ops follow PureScript semantics: 32-bit wrapping, Euclidean div/mod, x/0 = 0.
+    fn prim(&mut self, op: Op, x: &[Value]) -> Value {
+        let untag = |s: &mut Self, v: Value| s.b.ins().sshr_imm_s(v, 1);
+        let tag = |s: &mut Self, n: Value| {
+            let n32 = s.b.ins().ireduce(I32, n);
+            let n = s.b.ins().sextend(I64, n32);
+            let n = s.b.ins().ishl_imm_s(n, 1);
+            s.b.ins().bor_imm_s(n, 1)
+        };
+        let boolean = |s: &mut Self, cc: IntCC| {
+            let c = s.b.ins().icmp(cc, x[0], x[1]);
+            let c = s.b.ins().uextend(I64, c);
+            let c = s.b.ins().ishl_imm_s(c, 1);
+            s.b.ins().bor_imm_s(c, 1)
+        };
+        match op {
+            Op::Add | Op::Sub | Op::Mul => {
+                let (a, b) = (untag(self, x[0]), untag(self, x[1]));
+                let n = match op { Op::Add => self.b.ins().iadd(a, b), Op::Sub => self.b.ins().isub(a, b), _ => self.b.ins().imul(a, b) };
+                tag(self, n)
+            }
+            Op::Neg => { let a = untag(self, x[0]); let n = self.b.ins().ineg(a); tag(self, n) }
+            Op::Div | Op::Mod => {
+                let (a, b) = (untag(self, x[0]), untag(self, x[1]));
+                let zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
+                let one = self.b.ins().iconst(I64, 1);
+                let bs = self.b.ins().select(zero, one, b);
+                let r = self.b.ins().srem(a, bs);
+                let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+                let ab = self.b.ins().iabs(bs);
+                let radj = self.b.ins().iadd(r, ab);
+                let r = self.b.ins().select(neg, radj, r);
+                let n = if matches!(op, Op::Mod) { r } else { let d = self.b.ins().isub(a, r); self.b.ins().sdiv(d, bs) };
+                let z = self.b.ins().iconst(I64, 0);
+                let n = self.b.ins().select(zero, z, n);
+                tag(self, n)
+            }
+            Op::Eq => boolean(self, IntCC::Equal),
+            Op::Ne => boolean(self, IntCC::NotEqual),
+            Op::Lt => boolean(self, IntCC::SignedLessThan),
+            Op::Le => boolean(self, IntCC::SignedLessThanOrEqual),
+            Op::Gt => boolean(self, IntCC::SignedGreaterThan),
+            Op::Ge => boolean(self, IntCC::SignedGreaterThanOrEqual),
+            Op::Max | Op::Min => {
+                let cc = if matches!(op, Op::Max) { IntCC::SignedGreaterThan } else { IntCC::SignedLessThan };
+                let c = self.b.ins().icmp(cc, x[0], x[1]);
+                self.b.ins().select(c, x[0], x[1])
+            }
+            Op::And => self.b.ins().band(x[0], x[1]),
+            Op::Or => self.b.ins().bor(x[0], x[1]),
+            Op::Not => self.b.ins().bxor_imm_s(x[0], 2),
+        }
+    }
+}

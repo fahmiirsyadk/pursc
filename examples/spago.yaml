@@ -1,0 +1,9 @@
+package:
+  name: pursc-examples
+  dependencies:
+    - prelude
+    - effect
+    - console
+workspace:
+  packageSet:
+    registry: 77.10.1

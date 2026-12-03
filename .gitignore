@@ -1,0 +1,4 @@
+target/
+examples/output/
+examples/.spago/
+examples/bin/

@@ -1,0 +1,46 @@
+//! pursc: PureScript CoreFn -> native binary (stage 0 spike).
+mod codegen;
+mod corefn;
+mod lower;
+mod rc;
+
+use anyhow::{bail, Context, Result};
+use std::{path::PathBuf, process::Command, time::Instant};
+
+const USAGE: &str = "usage: pursc <Module/corefn.json> -o <output> [--checked] [--dump-ir] [--time]";
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |f: &str| args.iter().any(|a| a == f);
+    let out = args.iter().position(|a| a == "-o").and_then(|i| args.get(i + 1)).context(USAGE)?;
+    let input = args.iter().find(|a| a.ends_with(".json")).context(USAGE)?;
+
+    let t0 = Instant::now();
+    let module = corefn::parse(&std::fs::read_to_string(input).with_context(|| format!("reading {input}"))?)?;
+    let prog = lower::lower(&module)?;
+    let mut rc = rc::Rc::new(prog.nvars);
+    let prog = lower::Program { funcs: prog.funcs.into_iter().map(|f| rc.func(f)).collect(), ..prog };
+    if flag("--dump-ir") {
+        for f in &prog.funcs { eprintln!("fn {}({:?}) =\n{:#?}\n", f.name, f.params, f.body); }
+    }
+    let t1 = Instant::now();
+    let obj = codegen::emit(&prog, &rc, !flag("--checked"))?;
+    let t2 = Instant::now();
+
+    let obj_path = PathBuf::from(format!("{out}.o"));
+    std::fs::write(&obj_path, obj)?;
+    let runtime = match std::env::var_os("PURSC_RUNTIME") {
+        Some(p) => PathBuf::from(p),
+        None => std::env::current_exe()?.with_file_name("libpursrt.a"),
+    };
+    let status = Command::new(std::env::var("CC").unwrap_or("cc".into()))
+        .arg(&obj_path).arg(&runtime).args(["-o", out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"])
+        .status().context("running the system linker (cc)")?;
+    std::fs::remove_file(&obj_path)?;
+    if !status.success() { bail!("linking failed") }
+    if flag("--time") {
+        let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1e3;
+        eprintln!("pursc: frontend+ir {:.1} ms, codegen {:.1} ms, link {:.1} ms", ms(t0, t1), ms(t1, t2), ms(t2, Instant::now()));
+    }
+    Ok(())
+}

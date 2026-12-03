@@ -1,0 +1,6 @@
+[workspace]
+members = ["crates/pursc", "crates/pursrt"]
+resolver = "2"
+
+[profile.release]
+panic = "abort"
