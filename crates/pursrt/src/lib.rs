@@ -64,14 +64,61 @@ pub unsafe extern "C" fn rt_free(p: *mut u64) -> u64 { PENDING.push(p); drain();
 #[no_mangle]
 pub unsafe extern "C" fn rt_free_raw(p: *mut u64) -> u64 { if !p.is_null() { put(p) } 0 }
 
+unsafe fn inc(v: u64) { if v & 1 == 0 { *(v as *mut u32) += 1 } }
+
+unsafe fn dec(v: u64) {
+    if v & 1 == 0 {
+        let rc = v as *mut u32;
+        if *rc == 1 { rt_free(v as *mut u64); } else { *rc -= 1; }
+    }
+}
+
 /// Calls closure `f` (a cell owned by the caller, whose code takes the environment borrowed and the
 /// argument owned) and releases `f` afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn rt_apply(f: u64, x: u64) -> u64 {
-    let p = f as *mut u64;
-    let code: extern "C" fn(u64, u64) -> u64 = std::mem::transmute(*p.add(1));
+    let code: extern "C" fn(u64, u64) -> u64 = std::mem::transmute(*(f as *const u64).add(1));
     let r = code(f, x);
-    if *(p as *mut u32) == 1 { rt_free(p); } else { *(p as *mut u32) -= 1; }
+    dec(f);
+    r
+}
+
+/// Record cells are `[label, value]` pairs with immediate labels, so release_children skips the labels.
+unsafe fn slot(p: *mut u64, label: u64) -> *mut u64 {
+    for k in (1..=fields(p)).step_by(2) {
+        if *p.add(k) == label { return p.add(k + 1) }
+    }
+    std::process::abort()
+}
+
+/// Owned copy of field `label`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_select(r: u64, label: u64) -> u64 {
+    let v = *slot(r as *mut u64, label);
+    inc(v);
+    v
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_copy(r: u64) -> u64 {
+    let p = r as *mut u64;
+    let n = fields(p);
+    let q = rt_alloc((*p >> 32) & 0xFFFF, n as u64);
+    for i in 1..=n {
+        let v = *p.add(i);
+        *q.add(i) = v;
+        inc(v);
+    }
+    q as u64
+}
+
+/// Replaces field `label` of the owned record `r` (its old value is released); yields `r`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_set(r: u64, label: u64, v: u64) -> u64 {
+    let s = slot(r as *mut u64, label);
+    let old = *s;
+    *s = v;
+    dec(old);
     r
 }
 

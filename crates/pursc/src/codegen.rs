@@ -13,14 +13,18 @@ use cranelift_module::{default_libcall_names, DataDescription, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::HashMap;
 
-const RUNTIME: [(&str, usize); 6] =
-    [("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print_int", 1), ("rt_print_str", 2), ("rt_apply", 2)];
+const RUNTIME: [(&str, usize); 9] =
+    [("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print_int", 1), ("rt_print_str", 2), ("rt_apply", 2),
+     ("rt_select", 2), ("rt_copy", 1), ("rt_set", 3)];
 const ALLOC: usize = 0;
 const FREE: usize = 1;
 const FREE_RAW: usize = 2;
 const PRINT_INT: usize = 3;
 const PRINT_STR: usize = 4;
 const APPLY: usize = 5;
+const SELECT: usize = 6;
+const COPY: usize = 7;
+const SET: usize = 8;
 /// Tag of closure cells `[rc | CLO | 1 + ncaptured][code address, raw][captured...]`.
 const CLO: u16 = 0xFFFF;
 
@@ -288,6 +292,18 @@ impl Cg<'_, '_> {
             Rhs::Apply(f, x) => {
                 let (fv, xv) = (self.get(*f), self.get(*x));
                 self.rt(APPLY, &[fv, xv])
+            }
+            Rhs::Select(x, k) => {
+                let (xv, kv) = (self.get(*x), self.b.ins().iconst(I64, *k));
+                self.rt(SELECT, &[xv, kv])
+            }
+            Rhs::Copy(x) => {
+                let xv = self.get(*x);
+                self.rt(COPY, &[xv])
+            }
+            Rhs::Set(r, k, v) => {
+                let (rv, kv, vv) = (self.get(*r), self.b.ins().iconst(I64, *k), self.get(*v));
+                self.rt(SET, &[rv, kv, vv])
             }
             Rhs::AllocAt(tok, tag, a) => {
                 let tv = self.get(*tok);

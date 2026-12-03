@@ -127,6 +127,58 @@ scaledSum n xs = lsSum (myMap f xs)
   where
   f x = x * n
 
+class Named a where
+  nameOf :: a -> Int
+
+class Named a <= Describe a where
+  describe :: a -> Int
+
+class MyShow a where
+  myShow :: a -> Int
+  twice :: a -> Int
+
+instance namedInt :: Named Int where
+  nameOf x = x + 1
+
+instance describeInt :: Describe Int where
+  describe x = nameOf x * 2
+
+instance myShowInt :: MyShow Int where
+  myShow x = x * 10
+  twice x = x + x
+
+instance myShowLs :: MyShow a => MyShow (Ls a) where
+  myShow Emp = 0
+  myShow (Ext x xs) = myShow x + myShow xs
+  twice xs = myShow xs * 2
+
+showAll :: forall a. MyShow a => a -> Int
+showAll x = myShow x + twice x
+
+both :: forall a. Describe a => a -> Int
+both x = nameOf x + describe x
+
+mkPt :: Int -> Int -> { px :: Int, py :: Int }
+mkPt a b = { px: a, py: b }
+
+sumPt :: { px :: Int, py :: Int } -> Int
+sumPt p = p.px + p.py
+
+movePt :: Int -> { px :: Int, py :: Int } -> { px :: Int, py :: Int }
+movePt d p = p { px = p.px + d }
+
+prodPt :: { px :: Int, py :: Int } -> Int
+prodPt { px, py } = px * py
+
+nestedRec :: { inner :: { v :: Int }, tag :: Int }
+nestedRec = { inner: { v: 3 }, tag: 1 }
+
+ops :: { f :: Int -> Int, g :: Int -> Int -> Int }
+ops = { f: \x -> x * 2, g: \a b -> a - b }
+
+mkOps :: Int -> { f :: Int -> Int, g :: Int -> Int }
+mkOps k = { f: \x -> x + k, g: \a -> a * k }
+
 main :: Effect Unit
 main = do
   log "pursc tests"
@@ -162,3 +214,19 @@ main = do
   log (show (applyTwice (\x -> x * 10) 3))
   log (show (applyTwice (comp (adder 1) (adder 2)) 0))
   log (show (lsSum (myMap (flip' adder 100) (toLs 1 3))))
+  log (show (sumPt (mkPt 3 4)))
+  log (show (sumPt (movePt 10 (mkPt 3 4))))
+  log (show (prodPt (mkPt 3 4)))
+  log (show (nestedRec.inner.v + nestedRec.tag))
+  log (show (ops.f 5 + ops.g 10 3))
+  log (show ((mkOps 5).f 1 + (mkOps 2).g 3))
+  log (show (sumPt (movePt 1 (movePt 2 (mkPt 0 0)))))
+  log (show (showAll (3 :: Int)))
+  log (show (showAll (toLs 1 3)))
+  log (show (both (4 :: Int)))
+  log (show (myShow (toLs 1 3) + twice (5 :: Int)))
+  log (show (myShow (7 :: Int)))
+  let g = ops.g
+  log (show (g 9 1))
+  let p0 = mkPt 1 2
+  log (show (sumPt (movePt 5 p0) + sumPt p0))

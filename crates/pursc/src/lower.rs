@@ -1,5 +1,6 @@
-//! AST -> Native IR: ANF, uncurried saturated calls, dictionary methods resolved to
-//! primitive ops, pattern matching compiled to tests + join points, closures.
+//! AST -> Native IR: ANF, saturated direct calls, closures and partial application, records,
+//! type classes resolved at compile time where the dictionary is a known instance, dictionary
+//! methods resolved to primitive ops, pattern matching compiled to tests + join points.
 use crate::corefn::*;
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeSet, HashMap};
@@ -20,6 +21,12 @@ pub enum Rhs {
     Alloc(u16, Vec<V>),
     AllocAt(V, u16, Vec<V>),
     Field(V, u16),
+    /// Field of a record by label (an immediate). Owned result.
+    Select(V, i64),
+    /// Shallow copy of a record. Owned result.
+    Copy(V),
+    /// Replaces a field of an owned record in place; yields the record.
+    Set(V, i64, V),
     Block(Box<T>),
     /// Release a matched cell. Unique: hand `kept` fields over, dec the rest, then reuse or free the
     /// cell. Shared: inc `kept`, dec the cell. Yields the cell as a reuse token (or 0).
@@ -49,6 +56,8 @@ pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
 pub const TRUE: i64 = imm(1);
 pub const FALSE: i64 = imm(0);
 pub const UNIT: i64 = imm(0);
+/// Tag of record cells `[rc | REC | 2n][label0, value0, label1, value1, ...]`; labels are immediates.
+const REC: u16 = 0xFFFE;
 
 pub fn bx(t: T) -> Box<T> { Box::new(t) }
 
@@ -66,6 +75,11 @@ impl Callee {
 struct Lw {
     m: String,
     g: HashMap<String, G>,
+    /// Class method selectors: `name = \dict -> case dict of { v -> v.label }`.
+    sels: HashMap<String, String>,
+    /// Functions that only forward to a global: `name _ = target`.
+    thin: HashMap<String, (usize, Ex)>,
+    labels: HashMap<String, i64>,
     nv: V,
     nj: Jn,
     strings: Vec<String>,
@@ -93,6 +107,7 @@ fn binder_names(b: &Binder, out: &mut Vec<String>) {
         Binder::Var(n) => out.push(n.clone()),
         Binder::Named(n, p) => { out.push(n.clone()); binder_names(p, out) }
         Binder::Ctor(_, bs) => for x in bs { binder_names(x, out) },
+        Binder::Rec(fs) => for (_, x) in fs { binder_names(x, out) },
     }
 }
 
@@ -105,10 +120,17 @@ fn free(e: &Ex, bound: &mut Vec<String>, out: &mut BTreeSet<String>) {
         Ex::Abs(x, b) => { bound.push(x.clone()); free(b, bound, out); bound.pop(); }
         Ex::Let(bs, body) => {
             let n = bound.len();
-            bound.extend(bs.iter().map(|(x, _)| x.clone()));
-            for (_, x) in bs { free(x, bound, out) }
+            for (x, e, rec) in bs {
+                if *rec { bound.push(x.clone()); free(e, bound, out); } else { free(e, bound, out); bound.push(x.clone()); }
+            }
             free(body, bound, out);
             bound.truncate(n);
+        }
+        Ex::Rec(fs) => for (_, x) in fs { free(x, bound, out) },
+        Ex::Accessor(_, x) => free(x, bound, out),
+        Ex::Update(x, fs) => {
+            free(x, bound, out);
+            for (_, y) in fs { free(y, bound, out) }
         }
         Ex::Case(ss, alts) => {
             for s in ss { free(s, bound, out) }
@@ -125,7 +147,42 @@ fn free(e: &Ex, bound: &mut Vec<String>, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Expands a dictionary method to a primitive op, with the dictionaries it accepts.
+/// The label of a class method selector `\d -> case d of v -> v.label`.
+fn selector(e: &Ex) -> Option<String> {
+    let Ex::Abs(d, body) = e else { return None };
+    let Ex::Case(ss, alts) = &**body else { return None };
+    let ([Ex::Var(None, s)], [Alt { binders, body: Body::Plain(Ex::Accessor(l, inner)) }]) = (ss.as_slice(), alts.as_slice()) else { return None };
+    let ([Binder::Var(v)], Ex::Var(None, w)) = (binders.as_slice(), &**inner) else { return None };
+    (s == d && v == w).then(|| l.clone())
+}
+
+/// `\_ .. -> g` for a global `g`: the arguments are dropped.
+fn thin_target(e: &Ex) -> Option<Ex> {
+    let mut b = e;
+    while let Ex::Abs(_, x) = b { b = x; }
+    matches!(b, Ex::Var(Some(_), _)).then(|| b.clone())
+}
+
+/// Record-valued top-level declarations (instance dictionaries, records) get their function fields
+/// lifted to top-level functions, so a known dictionary's method is a direct call target.
+fn lift(m: &str, decls: &[(String, Ex)]) -> Vec<(String, Ex)> {
+    let mut out = vec![];
+    for (name, e) in decls {
+        let mut e = e.clone();
+        if let Ex::Rec(fs) = &mut e {
+            for (l, x) in fs.iter_mut() {
+                if matches!(x, Ex::Abs(..)) {
+                    let n = format!("{name}${l}");
+                    out.push((n.clone(), std::mem::replace(x, Ex::Var(Some(m.to_string()), n))));
+                }
+            }
+        }
+        out.push((name.clone(), e));
+    }
+    out
+}
+
+/// Expands dictionary method to a primitive op, with the dictionaries it accepts.
 fn method(m: &str, n: &str) -> Option<(&'static [&'static str], Op)> {
     const INT: &[&str] = &["semiringInt", "ringInt", "euclideanRingInt", "ordInt"];
     const EQ: &[&str] = &["eqInt", "eqBoolean"];
@@ -153,10 +210,14 @@ fn method(m: &str, n: &str) -> Option<(&'static [&'static str], Op)> {
 }
 
 pub fn lower(m: &Module) -> Result<Program> {
-    let mut lw = Lw { m: m.name.clone(), g: HashMap::new(), nv: 0, nj: 0, strings: vec![], top: 0, extra: vec![], stages: HashMap::new() };
+    let mut lw = Lw {
+        m: m.name.clone(), g: HashMap::new(), sels: HashMap::new(), thin: HashMap::new(), labels: HashMap::new(),
+        nv: 0, nj: 0, strings: vec![], top: 0, extra: vec![], stages: HashMap::new(),
+    };
+    let decls = lift(&m.name, &m.decls);
     let mut tags: HashMap<&str, u16> = HashMap::new();
     let mut fns = vec![];
-    for (name, e) in &m.decls {
+    for (name, e) in &decls {
         match e {
             Ex::Ctor(ty, c, nf) => {
                 let t = tags.entry(ty).or_insert(0);
@@ -167,6 +228,8 @@ pub fn lower(m: &Module) -> Result<Program> {
                 let mut ar = 0;
                 let mut b = e;
                 while let Ex::Abs(_, x) = b { ar += 1; b = x; }
+                if let Some(l) = selector(e) { lw.sels.insert(name.clone(), l); }
+                if let Some(t) = thin_target(e) { lw.thin.insert(name.clone(), (ar, t)); }
                 lw.g.insert(name.clone(), G::Fn(fns.len(), ar));
                 fns.push((name, e));
             }
@@ -182,7 +245,7 @@ pub fn lower(m: &Module) -> Result<Program> {
         let body = lw.tail(b, &env).map_err(|err| anyhow!("in {name}: {err}"))?;
         funcs.push(Func { name: format!("ps_{}", name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")), params, body, closure: false });
     }
-    let main = &m.decls.iter().find(|(n, _)| n == "main").ok_or_else(|| anyhow!("no main"))?.1;
+    let main = &decls.iter().find(|(n, _)| n == "main").ok_or_else(|| anyhow!("no main"))?.1;
     let mut b = vec![];
     lw.eff(main, &Env::new(), &mut b).map_err(|err| anyhow!("in main: {err}"))?;
     let u = lw.fresh();
@@ -197,18 +260,37 @@ impl Lw {
 
     fn bind(&mut self, b: &mut B, r: Rhs) -> V { let v = self.fresh(); b.push((v, r)); v }
 
+    fn label(&mut self, s: &str) -> i64 {
+        let n = self.labels.len() as i64 + 1;
+        imm(*self.labels.entry(s.to_string()).or_insert(n))
+    }
+
     fn vals(&mut self, es: &[Ex], env: &Env, b: &mut B) -> Result<Vec<V>> {
         es.iter().map(|e| self.val(e, env, b)).collect()
     }
 
-    /// Expands module-level aliases (hoisted dictionary applications like `add = add semiringInt`).
+    /// Expands module-level aliases (hoisted dictionary applications like `add = add semiringInt`),
+    /// selects known record fields and class methods of known dictionaries, and inlines forwarders.
     fn resolve(&self, e: &Ex) -> Ex {
         let (h, args) = spine(e);
         match &h {
-            Ex::Var(Some(m), n) if *m == self.m => match self.g.get(n) {
-                Some(G::Alias(a)) => self.resolve(&rebuild(a.clone(), args)),
-                _ => rebuild(h, args),
+            Ex::Accessor(l, inner) => match self.resolve(inner) {
+                Ex::Rec(fs) => match fs.iter().find(|(k, _)| k == l) {
+                    Some((_, x)) => self.resolve(&rebuild(x.clone(), args)),
+                    None => rebuild(Ex::Accessor(l.clone(), Box::new(Ex::Rec(fs))), args),
+                },
+                r => rebuild(Ex::Accessor(l.clone(), Box::new(r)), args),
             },
+            Ex::Var(Some(m), n) if *m == self.m => {
+                if let Some(G::Alias(a)) = self.g.get(n) { return self.resolve(&rebuild(a.clone(), args)) }
+                if let (Some(l), Some((d, rest))) = (self.sels.get(n), args.split_first()) {
+                    return self.resolve(&rebuild(Ex::Accessor(l.clone(), Box::new(d.clone())), rest.to_vec()));
+                }
+                if let Some((k, target)) = self.thin.get(n) {
+                    if args.len() >= *k { return self.resolve(&rebuild(target.clone(), args[*k..].to_vec())) }
+                }
+                rebuild(h, args)
+            }
             Ex::Var(Some(m), n) if m == "Data.Function" && n == "apply" && args.len() >= 2 => {
                 let mut it = args.into_iter();
                 let (f, x) = (it.next().unwrap(), it.next().unwrap());
@@ -229,6 +311,33 @@ impl Lw {
                 Ok(self.bind(b, Rhs::Block(bx(t))))
             }
             Ex::Abs(x, body) => self.closure(None, x, body, env, b),
+            Ex::Rec(fs) => {
+                let mut vs = vec![];
+                for (l, x) in fs {
+                    let k = self.label(l);
+                    vs.push(self.bind(b, Rhs::Imm(k)));
+                    vs.push(self.val(x, env, b)?);
+                }
+                Ok(self.bind(b, Rhs::Alloc(REC, vs)))
+            }
+            Ex::Accessor(..) => match self.resolve(e) {
+                Ex::Accessor(l, inner) => {
+                    let v = self.val(&inner, env, b)?;
+                    let k = self.label(&l);
+                    Ok(self.bind(b, Rhs::Select(v, k)))
+                }
+                r => self.val(&r, env, b),
+            },
+            Ex::Update(r, fs) => {
+                let v = self.val(r, env, b)?;
+                let mut c = self.bind(b, Rhs::Copy(v));
+                for (l, x) in fs {
+                    let xv = self.val(x, env, b)?;
+                    let k = self.label(l);
+                    c = self.bind(b, Rhs::Set(c, k, xv));
+                }
+                Ok(c)
+            }
             _ => match self.app(e, env, b)? {
                 Ok(r) => Ok(self.bind(b, r)),
                 Err(v) => Ok(v),
@@ -244,6 +353,7 @@ impl Lw {
             return self.apply(f, &args, env, b);
         };
         if m == "Data.Boolean" && n == "otherwise" { return Ok(Ok(Rhs::Imm(TRUE))) }
+        if m == "Prim" && n == "undefined" { return Ok(Ok(Rhs::Imm(UNIT))) }
         if *m == self.m {
             let callee = match self.g.get(n) {
                 Some(&G::Fn(i, ar)) => Callee::Fn(i, ar),
@@ -335,12 +445,12 @@ impl Lw {
         idx
     }
 
-    /// `let` bindings in order. A function binding may refer to itself.
-    fn binds(&mut self, bs: &[(String, Ex)], env: &Env, b: &mut B) -> Result<Env> {
+    /// `let` bindings in order. A recursive function binding may refer to itself.
+    fn binds(&mut self, bs: &[(String, Ex, bool)], env: &Env, b: &mut B) -> Result<Env> {
         let mut env = env.clone();
-        for (n, e) in bs {
+        for (n, e, rec) in bs {
             let v = match e {
-                Ex::Abs(x, body) => self.closure(Some(n.as_str()), x, body, &env, b)?,
+                Ex::Abs(x, body) => self.closure(rec.then_some(n.as_str()), x, body, &env, b)?,
                 _ => self.val(e, &env, b)?,
             };
             env.insert(n.clone(), v);
@@ -398,6 +508,19 @@ impl Lw {
                 wrap(vec![(i, Rhs::Imm(imm(n))), (c, Rhs::Prim(Op::Eq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
             }
             Binder::Lit(Lit::Str(_)) => bail!("string patterns are not supported yet"),
+            Binder::Rec(fs) => {
+                let (mut loads, mut sub) = (vec![], vec![]);
+                for (l, a) in fs {
+                    if matches!(a, Binder::Null) { continue }
+                    let f = self.fresh();
+                    let k = self.label(&l);
+                    loads.push((f, Rhs::Select(x, k)));
+                    sub.push((a, f));
+                }
+                sub.extend(pats);
+                let k = self.matches(sub, env, body, j)?;
+                wrap(loads, k)
+            }
             Binder::Ctor(c, args) => {
                 let Some(&G::Ctor(tag, nf)) = self.g.get(&c) else { bail!("unknown constructor {c}") };
                 let (mut loads, mut sub) = (vec![], vec![]);

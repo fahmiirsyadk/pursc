@@ -72,7 +72,8 @@ impl Rc {
             Rhs::Call(_, a) | Rhs::Alloc(_, a) | Rhs::Clo(_, a) => (a.clone(), vec![]),
             Rhs::Apply(f, x) => (vec![*f, *x], vec![]),
             Rhs::AllocAt(t, _, a) => (std::iter::once(*t).chain(a.iter().copied()).collect(), vec![]),
-            Rhs::Field(x, _) | Rhs::PrintInt(x) => (vec![], vec![*x]),
+            Rhs::Field(x, _) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::PrintInt(x) => (vec![], vec![*x]),
+            Rhs::Set(r, _, v) => (vec![*r, *v], vec![]),
             Rhs::DropSpec { x, .. } => (vec![*x], vec![]),
             Rhs::Block(t) => (self.fv(t).into_iter().collect(), vec![]),
         }
