@@ -3,12 +3,12 @@
 //! never written. Encodings, byte lengths and numeric reads and writes follow Node's lib/buffer.js.
 use super::*;
 use crate::array::elems;
-use crate::effect::{cap, effect};
+use crate::effect::effect;
 use crate::node::uncaught;
 use crate::nullable::NULLISH;
 use crate::string::{bytes, new_str};
 
-static mut POOL_SIZE: i64 = 8192;
+static mut POOL_SIZE: i64 = 65536;
 
 unsafe fn raw(b: u64) -> (*mut u8, usize) {
     let p = b as *mut u64;
@@ -39,15 +39,15 @@ pub(crate) unsafe fn new_buf(parts: &[&[u8]]) -> u64 {
 
 unsafe fn zeros(n: usize) -> u64 { new_buf(&[&vec![0u8; n]]) }
 
-unsafe fn num(x: f64) -> u64 {
+pub(crate) unsafe fn num(x: f64) -> u64 {
     let p = rt_alloc(NUM, 1);
     *p.add(1) = x.to_bits();
     p as u64
 }
 
-unsafe fn num_of(n: u64) -> f64 { f64::from_bits(*(n as *const u64).add(1)) }
+pub(crate) unsafe fn num_of(n: u64) -> f64 { f64::from_bits(*(n as *const u64).add(1)) }
 
-fn int_of(v: u64) -> i64 { (v as i64) >> 1 }
+pub(crate) fn int_of(v: u64) -> i64 { (v as i64) >> 1 }
 
 /// Node's `slice` and `copy` clamp an index to `0..=len`.
 fn clamp(i: i64, len: usize) -> usize { i.clamp(0, len as i64) as usize }
@@ -58,11 +58,12 @@ fn relative(i: i64, len: usize) -> usize {
 }
 
 #[derive(Clone, Copy)]
-enum Enc { Utf8, Latin1, Utf16Le, Hex, Base64, Base64Url }
+pub(crate) enum Enc { Utf8, Ascii, Latin1, Utf16Le, Hex, Base64, Base64Url }
 
-fn encoding(name: &[u8]) -> Enc {
+pub(crate) fn encoding(name: &[u8]) -> Enc {
     match name {
-        b"utf8" | b"utf-8" | b"ascii" => Enc::Utf8,
+        b"utf8" | b"utf-8" => Enc::Utf8,
+        b"ascii" => Enc::Ascii,
         b"latin1" | b"binary" => Enc::Latin1,
         b"utf16le" | b"ucs2" | b"ucs-2" | b"utf-16le" => Enc::Utf16Le,
         b"hex" => Enc::Hex,
@@ -73,10 +74,10 @@ fn encoding(name: &[u8]) -> Enc {
 }
 
 /// The bytes of `text` in `enc`. Latin1 and ASCII keep the low byte of each UTF-16 code unit.
-fn encode(text: &[u8], enc: Enc) -> Vec<u8> {
+pub(crate) fn encode(text: &[u8], enc: Enc) -> Vec<u8> {
     match enc {
         Enc::Utf8 => text.to_vec(),
-        Enc::Latin1 => String::from_utf8_lossy(text).encode_utf16().map(|u| u as u8).collect(),
+        Enc::Latin1 | Enc::Ascii => String::from_utf8_lossy(text).encode_utf16().map(|u| u as u8).collect(),
         Enc::Utf16Le => String::from_utf8_lossy(text).encode_utf16().flat_map(u16::to_le_bytes).collect(),
         Enc::Hex => text.chunks_exact(2).map_while(|p| Some((hex_digit(p[0])? << 4) | hex_digit(p[1])?)).collect(),
         Enc::Base64 | Enc::Base64Url => base64_decode(text),
@@ -123,9 +124,10 @@ fn base64_encode(b: &[u8], url: bool) -> Vec<u8> {
 }
 
 /// The UTF-8 text of bytes `b` read in `enc`, as Node's `toString` decodes them.
-fn decode(b: &[u8], enc: Enc) -> Vec<u8> {
+pub(crate) fn decode(b: &[u8], enc: Enc) -> Vec<u8> {
     match enc {
         Enc::Utf8 => String::from_utf8_lossy(b).into_owned().into_bytes(),
+        Enc::Ascii => b.iter().map(|&c| (c & 0x7f) as char).collect::<String>().into_bytes(),
         Enc::Latin1 => b.iter().map(|&c| c as char).collect::<String>().into_bytes(),
         Enc::Utf16Le => {
             let units: Vec<u16> = b.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
@@ -142,7 +144,7 @@ fn byte_length(s: &[u8], enc: &[u8]) -> usize {
     let text = String::from_utf8_lossy(s);
     match encoding(enc) {
         Enc::Utf8 => s.len(),
-        Enc::Latin1 => text.encode_utf16().count(),
+        Enc::Latin1 | Enc::Ascii => text.encode_utf16().count(),
         Enc::Utf16Le => 2 * text.encode_utf16().count(),
         Enc::Hex => s.len() >> 1,
         Enc::Base64 | Enc::Base64Url => {
@@ -318,40 +320,26 @@ pub unsafe extern "C" fn rt_buffer_size(b: u64) -> u64 { imm(data(b).len() as i6
 #[no_mangle]
 pub unsafe extern "C" fn rt_encoding_byte_length(s: u64, enc: u64) -> u64 { imm(byte_length(bytes(s), bytes(enc)) as i64) }
 
-macro_rules! effect_fn {
-    ($name:ident, $code:ident($($arg:ident),+) $body:block) => {
-        #[no_mangle]
-        pub unsafe extern "C" fn $name($($arg: u64),+) -> u64 { effect($code, &[$($arg),+]) }
 
-        extern "C" fn $code(f: u64, _: u64) -> u64 {
-            unsafe {
-                let mut _i = 0usize;
-                $(let $arg = cap(f, _i); _i += 1;)+
-                $body
-            }
-        }
-    };
-}
-
-effect_fn!(rt_buffer_compare_parts, compare_parts_code(src, target, ts, te, ss, se) {
+crate::effect_fn!(rt_buffer_compare_parts, compare_parts_code(src, target, ts, te, ss, se) {
     let (s, t) = (data(src), data(target));
     let (ss, se) = (clamp(int_of(ss), s.len()), clamp(int_of(se), s.len()));
     let (ts, te) = (clamp(int_of(ts), t.len()), clamp(int_of(te), t.len()));
     ord(s[ss..se.max(ss)].cmp(&t[ts..te.max(ts)]))
 });
 
-effect_fn!(rt_buffer_alloc_unsafe_slow, alloc_unsafe_slow_code(size) { zeros(int_of(size) as usize) });
+crate::effect_fn!(rt_buffer_alloc_unsafe_slow, alloc_unsafe_slow_code(size) { zeros(int_of(size) as usize) });
 
-effect_fn!(rt_buffer_alloc_unsafe, alloc_unsafe_code(size) { zeros(int_of(size) as usize) });
+crate::effect_fn!(rt_buffer_alloc_unsafe, alloc_unsafe_code(size) { zeros(int_of(size) as usize) });
 
-effect_fn!(rt_buffer_freeze, freeze_code(b) { new_buf(&[data(b)]) });
+crate::effect_fn!(rt_buffer_freeze, freeze_code(b) { new_buf(&[data(b)]) });
 
-effect_fn!(rt_buffer_write, write_code(name, value, off, b) {
+crate::effect_fn!(rt_buffer_write, write_code(name, value, off, b) {
     write_num(bytes(name), data_mut(b), num_of(value), int_of(off) as usize);
     UNIT
 });
 
-effect_fn!(rt_buffer_write_string, write_string_code(enc, off, len, value, b) {
+crate::effect_fn!(rt_buffer_write_string, write_string_code(enc, off, len, value, b) {
     let enc = encoding(bytes(enc));
     let encoded = encode(bytes(value), enc);
     let out = data_mut(b);
@@ -365,34 +353,34 @@ effect_fn!(rt_buffer_write_string, write_string_code(enc, off, len, value, b) {
     imm(n as i64)
 });
 
-effect_fn!(rt_buffer_set_at_offset, set_at_offset_code(value, off, b) {
+crate::effect_fn!(rt_buffer_set_at_offset, set_at_offset_code(value, off, b) {
     if let Some(c) = data_mut(b).get_mut(int_of(off) as usize) { *c = int_of(value) as u8 }
     UNIT
 });
 
-effect_fn!(rt_buffer_copy, copy_code(start, end, src, at, targ) {
+crate::effect_fn!(rt_buffer_copy, copy_code(start, end, src, at, targ) {
     copy_range(src, int_of(start), int_of(end), targ, int_of(at))
 });
 
-effect_fn!(rt_buffer_fill, fill_code(octet, start, end, b) {
+crate::effect_fn!(rt_buffer_fill, fill_code(octet, start, end, b) {
     let d = data_mut(b);
     let (s, e) = (clamp(int_of(start), d.len()), clamp(int_of(end), d.len()));
     d[s..e.max(s)].fill(int_of(octet) as u8);
     UNIT
 });
 
-effect_fn!(rt_buffer_thaw, thaw_code(b) { new_buf(&[data(b)]) });
+crate::effect_fn!(rt_buffer_thaw, thaw_code(b) { new_buf(&[data(b)]) });
 
-effect_fn!(rt_buffer_set_pool_size, set_pool_size_code(size) {
+crate::effect_fn!(rt_buffer_set_pool_size, set_pool_size_code(size) {
     POOL_SIZE = int_of(size);
     UNIT
 });
 
-effect_fn!(rt_buffer_swap16, swap16_code(b) { swap(b, 2) });
+crate::effect_fn!(rt_buffer_swap16, swap16_code(b) { swap(b, 2) });
 
-effect_fn!(rt_buffer_swap32, swap32_code(b) { swap(b, 4) });
+crate::effect_fn!(rt_buffer_swap32, swap32_code(b) { swap(b, 4) });
 
-effect_fn!(rt_buffer_swap64, swap64_code(b) { swap(b, 8) });
+crate::effect_fn!(rt_buffer_swap64, swap64_code(b) { swap(b, 8) });
 
 unsafe fn swap(b: u64, w: usize) -> u64 {
     let d = data_mut(b);
@@ -402,13 +390,14 @@ unsafe fn swap(b: u64, w: usize) -> u64 {
     b
 }
 
-effect_fn!(rt_buffer_transcode, transcode_code(b, from, to) {
+crate::effect_fn!(rt_buffer_transcode, transcode_code(b, from, to) {
     let text = decode(data(b), encoding(bytes(from)));
     let text = String::from_utf8_lossy(&text);
     let units: Vec<u16> = text.encode_utf16().collect();
     let out: Vec<u8> = match encoding(bytes(to)) {
         Enc::Utf8 => text.as_bytes().to_vec(),
         Enc::Utf16Le => units.iter().flat_map(|u| u.to_le_bytes()).collect(),
+        Enc::Ascii => units.iter().map(|&u| if u <= 0x7F { u as u8 } else { b'?' }).collect(),
         Enc::Latin1 => units.iter().map(|&u| if u <= 0xFF { u as u8 } else { b'?' }).collect(),
         Enc::Hex | Enc::Base64 | Enc::Base64Url => uncaught("transcode: unsupported encoding"),
     };

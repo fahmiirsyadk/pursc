@@ -6,6 +6,24 @@ use crate::effect::{cap, effect};
 use crate::string::{bytes, new_str};
 use std::os::unix::ffi::OsStringExt;
 
+/// A runtime import that returns an Effect: `$name` builds the effect over its arguments, and `$code` runs `$body`
+/// with them when the effect is applied to unit.
+#[macro_export]
+macro_rules! effect_fn {
+    ($name:ident, $code:ident($($arg:ident),+) $body:block) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $name($($arg: u64),+) -> u64 { $crate::effect::effect($code, &[$($arg),+]) }
+
+        extern "C" fn $code(f: u64, _: u64) -> u64 {
+            unsafe {
+                let mut _i = 0usize;
+                $(let $arg = $crate::effect::cap(f, _i); _i += 1;)+
+                $body
+            }
+        }
+    };
+}
+
 /// Ends the process the way an uncaught exception does: the message on stderr, status 1.
 pub(crate) fn uncaught(msg: &str) -> ! {
     eprintln!("[pursc] uncaught exception: {msg}");
