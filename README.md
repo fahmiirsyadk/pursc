@@ -86,15 +86,15 @@ Flags:
 
 `scripts/corpus.sh` runs the test suites of 33 core packages through pursc. Each package is cloned at the tag that registry 77.10.1 pins, and its test `Main` is built with spago and purs 0.15.16. pursc compiles that `Main` with `--checked`, and the binary's output and exit code are compared with the same `Main` on Node. The results go to `corpus/results.md`, which is gitignored with the clones. Run it with `scripts/corpus.sh`, or name packages to run only those: `scripts/corpus.sh arrays strings`. The script needs `git`, `python3`, `purs` and `spago` on the path.
 
-The table below is the state at 4.0. A package reports the first reason pursc cannot compile its test, or `passes` when its output matches Node. The histogram of missing foreigns across the corpus is printed by the script, and `pursc --list-missing` lists every reachable missing foreign of one program.
+The table below is the state at 4.1b. A package reports the first reason pursc cannot compile its test, or `passes` when its output matches Node. The histogram of missing foreigns across the corpus is printed by the script, and `pursc --list-missing` lists every reachable missing foreign of one program.
 
 | Package | Status at 4.0 |
 |---|---|
-| prelude | no: foreign import Test.Main.testNumberShow is not implemented |
+| prelude | no: Char values are not supported yet |
 | arrays | no: foreign import Test.Assert.assertImpl is not implemented |
 | strings | no: expected string, got [97,56320,55296,55296,55322,56325,55322,56838,122] |
-| integers | no: foreign import Test.Assert.assertImpl is not implemented |
-| numbers | no: foreign import Test.Assert.assertImpl is not implemented |
+| integers | passes: output and exit code match Node, no leaks |
+| numbers | passes: output and exit code match Node, no leaks |
 | maybe | no test/ directory at v6.0.0 |
 | either | no: foreign import Effect.Console.error is not implemented |
 | tuples | no test/ directory at v7.0.0 |
@@ -118,7 +118,7 @@ The table below is the state at 4.0. A package reports the first reason pursc ca
 | functions | no test/ directory at v6.0.0 |
 | unsafe-coerce | passes: output and exit code match Node, no leaks |
 | record | no: foreign import Test.Assert.assertImpl is not implemented |
-| quickcheck | no: number out of range at line 1 column 154272 |
+| quickcheck | no: foreign import Data.Array.unsafeIndexImpl is not implemented |
 | node-fs | no: foreign import Node.Path.concat is not implemented |
 | node-process | no test/ directory at v11.2.0 |
 | node-buffer | no: foreign import Node.Buffer.Immutable.toArray is not implemented |
