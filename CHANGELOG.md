@@ -7,6 +7,19 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.1a: Effect, Ref, ST, exceptions, assert, console, ParAff (`TBD`)
+
+- **Effects as arguments.** A foreign that returns an `Effect` takes its `unit` as one more argument. Applied to its other arguments it is a closure, so `Effect` values, `ST` values and partial applications share one path. The runtime op does the work when the closure runs.
+- **Ref and ST.** `Effect.Ref` and `Control.Monad.ST.Internal` share the representation: a ref cell with one field. `ST` `write` returns the value, as in its JS. `modifyImpl` is an expression over `read` and `write`. `ST`'s `pure_`, `bind_`, `while`, `for` and `run` reuse the `Effect` ops, and `map_` and `run` are shims.
+- **Console.** `error`, `warn`, `info`, `debug`, `time`, `timeLog`, `timeEnd`, `clear`, `group`, `groupCollapsed` and `groupEnd`. Groups indent every line of later output, as Node does. `warn` and `error` go to stderr, the others to stdout.
+- **Uncurried wrappers.** `mkEffectFnN`, `runEffectFnN`, `mkSTFnN` and `runSTFnN` are shims over the curried functions.
+- **Exceptions and assert.** `throwException` and a failing `assertImpl` end the program with status 1 and the message on stderr. `stackImpl` returns the name and message of the error, since errors carry no stack. `name` is always `Error`, because errors carry no name.
+- **Records by name.** `Record.Unsafe.unsafeGet`, `unsafeSet`, `unsafeHas` and `unsafeDelete` look names up in a table of the program's labels that the compiler writes at the end of lowering. This is what the prelude's record `Eq` needs, since its names come from type-level symbols.
+- **Fix.** A recursive local binding that resolves to a function is lifted with its own name in scope. `Control.Lazy.fix` through the Lazy instance for functions was the case: its binding is a partial application of an instance method.
+- **Corpus.** Passing: either, control, tailrec, st, refs (see below), integers, numbers, partial and unsafe-coerce. `refs` matches Node and exits 0, but leaves 2 cells live from the `newWithSelf` cycle, so it is not counted as passing with 0 leaks. Still failing: arrays (`Data.Array.rangeImpl`), enums (`Char` values), record (`unsafeUnionFn` and the `Record.Builder` foreigns), aff (`Data.Traversable.traverseArrayImpl`), parallel (the test's own Node `http` FFI). `exceptions` and `assert` have no `test/` directory at their tags.
+- **Remaining.** `ParAff` (`parallel`, `sequential`, `_parAffMap`, `_parAffApply`, `_parAffAlt`, `_sequential`), `catchException`, `checkThrows`, `showErrorImpl`, `errorWithCause`, `errorWithName`, and `Data.Nullable` (not reachable in the corpus). A `parallel` port of Aff.js's `runPar` is the next step; no corpus target needs it yet, because the aff and parallel tests fail on other foreigns first.
+- **Timing.** The RBTree IR is identical to main's. Fifteen interleaved runs at load 8 to 15 give medians of 1.23 s on main and 1.17 s here, which is within noise, and Fib is 0.06 s on both. Instruction counts were not available (perf is locked down on this machine). `test.sh` and `bench-suite.sh` pass, and the release build has 0 warnings.
+
 ## 3.3: bump allocation for fresh cells (`c17e3eb`)
 
 - New cells in the free-list size classes come from a 1 MB bump chunk when their free list is empty, so a net-new cell costs no malloc call. Freed cells still go back to their free list.

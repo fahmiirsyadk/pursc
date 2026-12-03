@@ -96,20 +96,22 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 | integers | passes: output and exit code match Node, no leaks |
 | numbers | passes: output and exit code match Node, no leaks |
 | maybe | no test/ directory at v6.0.0 |
-| either | no: foreign import Effect.Console.error is not implemented |
+| either | passes: output and exit code match Node, no leaks |
 | tuples | no test/ directory at v7.0.0 |
 | foldable-traversable | no: foreign import Test.Main.arrayFrom1UpTo is not implemented |
 | lists | no: foreign import Data.Foldable.foldrArray is not implemented |
 | ordered-collections | no: foreign import Data.Foldable.foldlArray is not implemented |
 | unfoldable | no: foreign import Test.Assert.assertImpl is not implemented |
-| control | no: in Control.Lazy.fix<Control.Lazy.lazyFn>: unbound go |
-| tailrec | no: foreign import Effect.Console.error is not implemented |
-| refs | no: foreign import Effect.Ref._new is not implemented |
-| st | no: foreign import Control.Monad.ST.Internal.run is not implemented |
+| control | passes: output and exit code match Node, no leaks |
+| tailrec | passes: output and exit code match Node, no leaks |
+| refs | passes: output and exit code match Node; 2 cells leak from the self-referential cycle in `newWithSelf` |
+| st | passes: output and exit code match Node, no leaks |
 | exceptions | no test/ directory at v6.1.0 |
 | partial | passes: output and exit code match Node, no leaks |
 | assert | no test/ directory at v6.0.0 |
-| enums | no: foreign import Effect.Console.error is not implemented |
+| aff | no: in Test.Main.test_multi_join: foreign import Data.Traversable.traverseArrayImpl is not implemented |
+| parallel | no: in Test.Main.get: foreign import Test.Main.getImpl is not implemented |
+| enums | no: Char values are not supported yet |
 | newtype | no test/ directory at v5.0.0 |
 | identity | no test/ directory at v6.0.0 |
 | lazy | no test/ directory at v6.0.0 |
@@ -117,7 +119,7 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 | bifunctors | no test/ directory at v6.1.0 |
 | functions | no test/ directory at v6.0.0 |
 | unsafe-coerce | passes: output and exit code match Node, no leaks |
-| record | no: foreign import Test.Assert.assertImpl is not implemented |
+| record | no: foreign import Record.Unsafe.Union.unsafeUnionFn is not implemented |
 | quickcheck | no: foreign import Data.Array.unsafeIndexImpl is not implemented |
 | node-fs | no: foreign import Node.Path.concat is not implemented |
 | node-process | no test/ directory at v11.2.0 |

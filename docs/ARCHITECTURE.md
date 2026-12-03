@@ -182,5 +182,8 @@ The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load 
 
 - **Fields are untyped.** A constructor field holds a tagged word, so an Int in a field is untagged on each load. RBTree still takes about 1.9x purust's wall time: most of its instructions are in `balance`'s pattern tests, which a decision-tree match compiler would share.
 - **Workers share nothing.** Each worker is single-threaded with its own heap, so any state a handler keeps lives in one process. A shared-state design comes next if a server needs one.
-- **Aff gaps.** `parallel` and `sequential` (`ParAff`), `supervise`, `throwException` (an Effect that throws), and `onComplete` are not implemented, so reachable use is a compile error. Async work started before `serve` with more than one worker is refused, because the event loop would be shared across the fork.
+- **Aff gaps.** `parallel` and `sequential` (`ParAff`), `supervise`, and `onComplete` are not implemented, so reachable use is a compile error. Async work started before `serve` with more than one worker is refused, because the event loop would be shared across the fork.
+- **Cycles leak.** Reference counting frees no cycle. `Ref.newWithSelf` builds one, so the refs test leaves 2 cells live at exit; that is intentional and the only cycle the corpus makes.
+- **No unwinding.** `throwException` ends the program as an uncaught error, as Node does without a handler. `catchException` and `Test.Assert.checkThrows` are not implemented, because generated frames carry no unwind information.
+- **Records by name.** `Record.Unsafe` looks names up in a table of the program's labels, which the compiler writes at the end of lowering, so a name the program never uses cannot be added to a record.
 - **Cranelift only.** An LLVM release mode is planned.
