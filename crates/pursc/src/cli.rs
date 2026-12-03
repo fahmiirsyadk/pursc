@@ -1,0 +1,150 @@
+//! The project commands: init, install, check, build, run and test. Each module with a `main` in `src/` becomes
+//! `bin/<Module>`; the backend runs as a child process per binary, so the single-file invocation stays unchanged.
+use crate::pkg::{self, Lock, manifest::{self, Manifest}, purs};
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use std::{fs, path::{Path, PathBuf}, process::Command};
+
+pub const COMMANDS: [&str; 6] = ["init", "install", "build", "run", "test", "check"];
+
+const USAGE: &str = "usage: pursc <init|install|build|check|run|test> [--release] [-o <dir>] [-- args]";
+
+pub fn run(cmd: &str, args: &[String]) -> Result<()> {
+    let dir = std::env::current_dir()?;
+    let (out, rest) = parse(args)?;
+    match cmd {
+        "init" => init(&dir),
+        "install" => {
+            let m = manifest::load(&dir)?;
+            let lock = pkg::install(&dir, &m, &pkg::home()?)?;
+            eprintln!("pursc: {} locked {} packages in pursc.lock", m.name, lock.packages.len());
+            Ok(())
+        }
+        "check" => {
+            Project::open(&dir)?.compile(false)?;
+            Ok(())
+        }
+        "build" => {
+            let p = Project::open(&dir)?;
+            let out_dir = p.compile(false)?;
+            let mains = with_main(&dir.join("src"), &out_dir)?;
+            link(&out_dir, &out.unwrap_or_else(|| dir.join("bin")), &mains)
+        }
+        "run" => {
+            let p = Project::open(&dir)?;
+            let out_dir = p.compile(false)?;
+            let bin = out.unwrap_or_else(|| dir.join("bin"));
+            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.run_main))?;
+            exec(&bin.join(&p.manifest.run_main), &rest)
+        }
+        "test" => {
+            let p = Project::open(&dir)?;
+            let out_dir = p.compile(true)?;
+            let bin = out.unwrap_or_else(|| dir.join("bin"));
+            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.test_main))?;
+            exec(&bin.join(&p.manifest.test_main), &rest)
+        }
+        _ => bail!(USAGE),
+    }
+}
+
+/// `--release` is accepted and changes nothing yet. Arguments after `--` go to the program.
+fn parse(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>)> {
+    let (mut out, mut it) = (None, args.iter());
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--release" => {}
+            "-o" => out = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--" => return Ok((out, it.cloned().collect())),
+            _ => bail!("unknown argument {arg}\n{USAGE}"),
+        }
+    }
+    Ok((out, vec![]))
+}
+
+fn exec(exe: &Path, args: &[String]) -> Result<()> {
+    let status = Command::new(exe).args(args).status().with_context(|| format!("running {}", exe.display()))?;
+    if !status.success() { std::process::exit(status.code().unwrap_or(1)) }
+    Ok(())
+}
+
+struct Project {
+    dir: PathBuf,
+    home: PathBuf,
+    manifest: Manifest,
+    lock: Lock,
+}
+
+impl Project {
+    fn open(dir: &Path) -> Result<Self> {
+        let manifest = manifest::load(dir)?;
+        let home = pkg::home()?;
+        let lock = pkg::install(dir, &manifest, &home)?;
+        Ok(Project { dir: dir.into(), home, manifest, lock })
+    }
+
+    /// Type-checks the project and its packages into `<dir>/output`, with the CoreFn the backend reads.
+    fn compile(&self, test: bool) -> Result<PathBuf> {
+        let sources = pkg::sources(&self.dir, &self.home, &self.lock, test);
+        purs::compile(&purs::binary(&self.home)?, &self.dir, &sources)?;
+        Ok(self.dir.join("output"))
+    }
+
+}
+
+/// One binary per module, each built by this same executable from the module's CoreFn.
+fn link(out: &Path, bin: &Path, modules: &[String]) -> Result<()> {
+    ensure!(!modules.is_empty(), "no module with a main in src/");
+    fs::create_dir_all(bin)?;
+    let exe = std::env::current_exe()?;
+    pkg::par_map(modules.to_vec(), |m| {
+        let status = Command::new(&exe).arg(out.join(&m).join("corefn.json")).arg("-o").arg(bin.join(&m)).status()?;
+        ensure!(status.success(), "linking {m} failed");
+        eprintln!("pursc: built {}", bin.join(&m).display());
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn init(dir: &Path) -> Result<()> {
+    ensure!(!dir.join("spago.yaml").exists() && !dir.join("purs.json").exists() && !dir.join("src").exists(), "{} already has a project", dir.display());
+    let name: String = dir.file_name().and_then(|n| n.to_str()).unwrap_or("app").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    fs::write(dir.join("spago.yaml"), format!("package:\n  name: {name}\n  dependencies:\n    - console\n    - effect\n    - prelude\nworkspace:\n  packageSet:\n    registry: 77.10.1\n"))?;
+    fs::create_dir_all(dir.join("src"))?;
+    fs::create_dir_all(dir.join("test"))?;
+    fs::write(dir.join("src/Main.purs"), "module Main where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log \"Hello, world!\"\n")?;
+    fs::write(dir.join("test/Main.purs"), "module Test.Main where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log \"test passed\"\n")?;
+    fs::write(dir.join(".gitignore"), "output/\nbin/\n")?;
+    eprintln!("pursc: created {name}; run `pursc run` or `pursc test`");
+    Ok(())
+}
+
+/// Module names of `.purs` files under `src` that define a `main`, read from their CoreFn in `out`.
+fn with_main(src: &Path, out: &Path) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Module { decls: Vec<Decl> }
+    #[derive(Deserialize)]
+    struct Decl { identifier: Option<String>, #[serde(default)] binds: Vec<Decl> }
+    let mut mains = vec![];
+    for module in modules(src, src)? {
+        let corefn: Module = serde_json::from_slice(&fs::read(out.join(&module).join("corefn.json"))?)?;
+        let defines_main = corefn.decls.iter().any(|d| d.identifier.as_deref() == Some("main") || d.binds.iter().any(|b| b.identifier.as_deref() == Some("main")));
+        if defines_main { mains.push(module) }
+    }
+    Ok(mains)
+}
+
+fn modules(root: &Path, dir: &Path) -> Result<Vec<String>> {
+    let mut found = vec![];
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(modules(root, &path)?);
+        } else if path.extension().is_some_and(|e| e == "purs") {
+            let name = path.strip_prefix(root)?.with_extension("");
+            found.push(name.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("."));
+        }
+    }
+    found.sort();
+    Ok(found)
+}

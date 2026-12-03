@@ -1,6 +1,6 @@
 # Toolchain design: pursc without spago or Node (draft)
 
-Status: approved design, not built yet. Goal: one `pursc` binary takes a PureScript project from source to native executable. It needs no Node, npm, or spago at any step: fetching, resolving, compiling, testing, or running.
+Status: steps 1 and 4 are built (5.0 in CHANGELOG.md): `pursc install`, `build`, `check`, `run` and `test` work with no Node, npm or spago. `add`, user FFI and the analyzer frontend are not started. Goal: one `pursc` binary takes a PureScript project from source to native executable. It needs no Node, npm, or spago at any step: fetching, resolving, compiling, testing, or running.
 
 ## What exists today, and what each step depends on
 
@@ -64,6 +64,10 @@ pursc ships as one static binary with the runtime library embedded for each supp
 1. **Project manifest**: (a) read `spago.yaml`, so existing projects work unchanged, or (b) a new small `pursc.toml`/`purs.json`-based manifest, which is cleaner and has no spago heritage. Recommendation: read spago.yaml (the dependencies and package set parts only) and accept purs.json, and write our own lock.
 2. **Project FFI**: (a) Rust in `ffi/`, compiled once to a cached staticlib by cargo, but only when FFI files change; user PureScript never goes through rustc. (b) A C ABI, where any object file or static lib is linked in. (c) No user FFI at first, only the built-in overlay. Recommendation: (c) now, and (a) when a real project needs it, with (b) as the underlying ABI.
 3. **Frontend timing**: keep `purs` as a managed binary until the toolchain works end to end, or move to purescript-analyzer sooner. Recommendation: purs first.
+
+## Built in 5.0
+
+The manifest is `spago.yaml` (or `purs.json` in the same shape). Resolution uses the package set only, the lock is `pursc.lock` (JSON), and the cache is `~/.cache/pursc` or `PURSC_HOME`. Decisions taken: option 1a (read spago.yaml, lock our own), no user FFI (option 2c), purs first (option 3). Test entry is `Test.Main`, and every module with `main` in `src/` is built into `bin/`.
 
 ## Order of work
 
