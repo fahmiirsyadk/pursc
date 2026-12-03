@@ -52,10 +52,23 @@ Binary sizes: the hello program is 0.37 MB and the server is 0.78 MB, both strip
 
 ## Quick start
 
-You need `cargo` and `cc`. The examples also need `purs` 0.15 and `spago`, plus `node` for the reference runs and `wrk` for the load test.
+You need `cargo` and `cc`. `pursc` downloads the pinned `purs` (0.15.16) on first use and fetches packages from the PureScript registry, so no spago, npm or Node is needed for building or running a project.
 
 ```bash
 cargo build --release
+cd examples
+../target/release/pursc install       # resolves the package set, fetches into ~/.cache/pursc, writes pursc.lock
+../target/release/pursc build         # one binary per module with a main, in bin/
+cd .. && target/release/pursc init hello && cd hello
+../../target/release/pursc test       # builds test/Main.purs (module Test.Main) and runs it
+../../target/release/pursc run        # builds and runs src/Main.purs
+```
+
+The commands are `pursc init`, `install`, `build [--release] [-o dir]`, `check`, `run [-- args]` and `test`. `PURSC_HOME` moves the cache, and `PURSC_PURS` uses a local `purs` instead of the managed one.
+
+The manual single-file invocation still works, and the test and benchmark scripts still use spago and node for their Node reference side:
+
+```bash
 cd examples && spago build && cd ..
 target/release/pursc examples/output/Tests/corefn.json -o tests --time && ./tests
 scripts/test.sh          # Tests.purs and AffTests.purs output must match Node byte for byte, and a --checked build must leak 0 cells
