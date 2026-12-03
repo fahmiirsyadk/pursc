@@ -1,0 +1,119 @@
+//! Node's `path` and `process` modules, and the failure path the other Node areas share. Paths are pure
+//! functions on bytes (path.rs); what depends on the process (the working directory, argv) runs in an effect.
+use super::*;
+use crate::array::elems;
+use crate::effect::{cap, effect};
+use crate::string::{bytes, new_str};
+use std::os::unix::ffi::OsStringExt;
+
+/// Ends the process the way an uncaught exception does: the message on stderr, status 1.
+pub(crate) fn uncaught(msg: &str) -> ! {
+    eprintln!("[pursc] uncaught exception: {msg}");
+    std::process::exit(1)
+}
+
+pub(crate) fn cwd() -> Vec<u8> {
+    std::env::current_dir().map(|d| d.into_os_string().into_vec()).unwrap_or_else(|e| uncaught(&e.to_string()))
+}
+
+/// The strings of a borrowed array.
+unsafe fn strs<'a>(arr: u64) -> Vec<&'a [u8]> { elems(arr).iter().map(|&s| bytes(s)).collect() }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_normalize(p: u64) -> u64 { new_str(&[&path::normalize(bytes(p))]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_concat(segments: u64) -> u64 { new_str(&[&path::join(&strs(segments))]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_resolve(from: u64, to: u64) -> u64 { effect(resolve_code, &[from, to]) }
+
+extern "C" fn resolve_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        let mut segments = strs(cap(f, 0));
+        segments.push(bytes(cap(f, 1)));
+        new_str(&[&path::resolve(&segments, &cwd())])
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_relative(from: u64, to: u64) -> u64 { new_str(&[&path::relative(bytes(from), bytes(to), &cwd())]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_dirname(p: u64) -> u64 { new_str(&[&path::normalize(&path::dirname(bytes(p)))]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_basename(p: u64) -> u64 { new_str(&[&path::basename(bytes(p), None)]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_basename_ext(p: u64, ext: u64) -> u64 { new_str(&[&path::basename(bytes(p), Some(bytes(ext)))]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_extname(p: u64) -> u64 { new_str(&[&path::extname(bytes(p))]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_is_absolute(p: u64) -> u64 { if path::is_absolute(bytes(p)) { TRUE } else { FALSE } }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_sep() -> u64 { new_str(&[b"/"]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_delimiter() -> u64 { new_str(&[b":"]) }
+
+/// A record of the five strings of `parse`, under the labels `foreign::node::LABELS` registers after the
+/// Aff labels: root, dir, base, ext and name.
+#[no_mangle]
+pub unsafe extern "C" fn rt_path_parse(p: u64) -> u64 {
+    let parts = path::parse(bytes(p));
+    let r = rt_alloc(REC, 10);
+    for (i, part) in parts.iter().enumerate() {
+        *r.add(1 + 2 * i) = imm(8 + i as i64);
+        *r.add(2 + 2 * i) = new_str(&[part.as_slice()]);
+    }
+    r as u64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_process_argv() -> u64 { effect(argv_code, &[]) }
+
+extern "C" fn argv_code(_: u64, _: u64) -> u64 {
+    unsafe {
+        let args: Vec<Vec<u8>> = std::env::args_os().map(|a| a.into_vec()).collect();
+        let exe = std::env::current_exe().map(|e| e.into_os_string().into_vec()).unwrap_or_else(|_| args[0].clone());
+        let all: Vec<&[u8]> = std::iter::once(exe.as_slice()).chain(args.iter().map(|a| a.as_slice())).collect();
+        let arr = rt_alloc(ARR, 1 + all.len() as u64);
+        *arr.add(1) = all.len() as u64;
+        for (i, a) in all.iter().enumerate() { *arr.add(2 + i) = new_str(&[*a]) }
+        arr as u64
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_process_cwd() -> u64 { effect(cwd_code, &[]) }
+
+extern "C" fn cwd_code(_: u64, _: u64) -> u64 { unsafe { new_str(&[&cwd()]) } }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_process_chdir(dir: u64) -> u64 { effect(chdir_code, &[dir]) }
+
+extern "C" fn chdir_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        let dir = std::ffi::OsStr::from_encoded_bytes_unchecked(bytes(cap(f, 0)));
+        if let Err(e) = std::env::set_current_dir(dir) { uncaught(&e.to_string()) }
+        UNIT
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_process_exit(code: u64) -> u64 { effect(exit_code, &[code]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_process_exit_ok() -> u64 { effect(exit_code, &[imm(0)]) }
+
+extern "C" fn exit_code(f: u64, _: u64) -> u64 { unsafe { std::process::exit((cap(f, 0) as i64 >> 1) as i32) } }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_process_pid() -> u64 { imm(std::process::id() as i64) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_process_platform() -> u64 { new_str(&[b"linux"]) }

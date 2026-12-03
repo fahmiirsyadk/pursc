@@ -6,6 +6,7 @@ pub mod array;
 pub mod core;
 pub mod effect;
 pub mod http;
+pub mod node;
 pub mod number;
 pub mod string;
 
@@ -16,7 +17,7 @@ use crate::lower::Op;
 /// the request and response records after its arguments (see `http::SERVE_LABELS`).
 pub type Ext = (&'static str, &'static str, usize, bool);
 
-const AREAS: &[&[Ext]] = &[aff::EXT, http::EXT];
+const AREAS: &[&[Ext]] = &[aff::EXT, http::EXT, node::EXT];
 
 /// Every runtime import, in the order of the runtime's declarations. `Op::Ext` indexes this list.
 pub fn exts() -> impl Iterator<Item = &'static Ext> { AREAS.iter().flat_map(|a| a.iter()) }

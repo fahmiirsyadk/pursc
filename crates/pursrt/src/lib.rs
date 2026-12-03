@@ -9,7 +9,9 @@ mod aff;
 mod array;
 mod effect;
 mod http;
+mod node;
 mod number;
+mod path;
 mod string;
 
 const CLASSES: usize = 16;
