@@ -90,9 +90,9 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 
 | Package | Status at 4.0 |
 |---|---|
-| prelude | no: Char values are not supported yet |
+| prelude | no: foreign import Data.Show.Generic.intercalate is not implemented |
 | arrays | no: foreign import Test.Data.UndefinedOr.defined is not implemented |
-| strings | no: expected string, got [97,56320,55296,55296,55322,56325,55322,56838,122] |
+| strings | no: foreign import Data.String.Regex.test is not implemented |
 | integers | passes: output and exit code match Node, no leaks |
 | numbers | passes: output and exit code match Node, no leaks |
 | maybe | no test/ directory at v6.0.0 |
