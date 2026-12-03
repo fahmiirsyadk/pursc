@@ -5,10 +5,8 @@ use super::*;
 use crate::array::elems;
 use crate::effect::{cap, effect};
 use crate::node::uncaught;
+use crate::nullable::NULLISH;
 use crate::string::{bytes, new_str};
-
-/// What `Nullable` takes for `null`: an immediate no Int can be, since Ints are 32 bits.
-pub(crate) const NULLISH: u64 = imm(i32::MIN as i64 - 1);
 
 static mut POOL_SIZE: i64 = 8192;
 

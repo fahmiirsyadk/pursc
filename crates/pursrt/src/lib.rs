@@ -11,10 +11,10 @@ mod buffer;
 mod effect;
 mod http;
 mod node;
+mod nullable;
 mod number;
 mod path;
 mod string;
-mod verify;
 
 const CLASSES: usize = 16;
 /// Tags of record cells (`[label, value]` pairs) and boxed Numbers (one raw field, the f64 bits).
