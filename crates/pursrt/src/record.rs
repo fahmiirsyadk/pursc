@@ -57,3 +57,132 @@ pub unsafe extern "C" fn rt_record_delete(name: u64, r: u64, table: u64) -> u64 
     }
     record(&kv)
 }
+
+/// Labels that no record literal of the program has, numbered past the program's labels, one per name for the process.
+static mut EXTRA: Vec<Vec<u8>> = Vec::new();
+
+unsafe fn label_or_new(name: u64, table: u64) -> u64 {
+    if let Some(l) = label(name, table) { return l }
+    let key = utf8(name).into_owned();
+    let i = match EXTRA.iter().position(|k| *k == key) {
+        Some(i) => i,
+        None => { EXTRA.push(key); EXTRA.len() - 1 }
+    };
+    imm((1 << 40) + i as i64)
+}
+
+/// The index of the label word of `l` in a pair list, if present.
+fn at(kv: &[u64], l: u64) -> Option<usize> { kv.chunks_exact(2).position(|c| c[0] == l).map(|i| 2 * i) }
+
+/// The pairs of an owned record, as owned values. A unique record gives up its values and its cell; a shared one is
+/// copied, and its reference is released.
+unsafe fn open(r: u64) -> Vec<u64> {
+    let p = r as *mut u64;
+    let kv = pairs(p).to_vec();
+    if *(p as *mut u32) == 1 {
+        rt_free_raw(p);
+    } else {
+        for c in kv.chunks_exact(2) { inc(c[1]) }
+        dec(r);
+    }
+    kv
+}
+
+/// Sets `l` to `v`, which is borrowed: the old value is released, or the pair is appended.
+unsafe fn set_borrowed(kv: &mut Vec<u64>, l: u64, v: u64) {
+    inc(v);
+    match at(kv, l) {
+        Some(i) => { dec(kv[i + 1]); kv[i + 1] = v }
+        None => kv.extend([l, v]),
+    }
+}
+
+/// `Record.Builder.copyRecord`: a shallow copy of a borrowed record.
+#[no_mangle]
+pub unsafe extern "C" fn rt_builder_copy(r: u64) -> u64 {
+    let mut kv = vec![];
+    for c in pairs(r as *mut u64).chunks_exact(2) {
+        kv.extend([c[0], c[1]]);
+        inc(c[1]);
+    }
+    record(&kv)
+}
+
+/// `Record.Builder.unsafeInsert` on an owned record: in place when it is unique and the label is present.
+#[no_mangle]
+pub unsafe extern "C" fn rt_builder_insert(name: u64, a: u64, r: u64, table: u64) -> u64 {
+    let l = label_or_new(name, table);
+    let p = r as *mut u64;
+    if *(p as *mut u32) == 1 {
+        if let Some(c) = std::slice::from_raw_parts_mut(p.add(1), fields(p)).chunks_exact_mut(2).find(|c| c[0] == l) {
+            inc(a);
+            dec(c[1]);
+            c[1] = a;
+            return r;
+        }
+    }
+    let mut kv = open(r);
+    set_borrowed(&mut kv, l, a);
+    record(&kv)
+}
+
+/// `Record.Builder.unsafeModify` on an owned record: the field's value goes to `f` and its result is stored, in
+/// place when the record is unique and the label is present. A missing field is `f undefined`, as in JS.
+#[no_mangle]
+pub unsafe extern "C" fn rt_builder_modify(name: u64, f: u64, r: u64, table: u64) -> u64 {
+    let l = label_or_new(name, table);
+    let p = r as *mut u64;
+    if *(p as *mut u32) == 1 {
+        if let Some(c) = std::slice::from_raw_parts_mut(p.add(1), fields(p)).chunks_exact_mut(2).find(|c| c[0] == l) {
+            let v = std::mem::replace(&mut c[1], UNIT);
+            inc(f);
+            c[1] = rt_apply(f, v);
+            return r;
+        }
+    }
+    let mut kv = open(r);
+    let (v, i) = match at(&kv, l) { Some(i) => (kv[i + 1], Some(i)), None => (UNIT, None) };
+    inc(f);
+    let nv = rt_apply(f, v);
+    match i {
+        Some(i) => kv[i + 1] = nv,
+        None => kv.extend([l, nv]),
+    }
+    record(&kv)
+}
+
+/// `Record.Builder.unsafeDelete` on an owned record.
+#[no_mangle]
+pub unsafe extern "C" fn rt_builder_delete(name: u64, r: u64, table: u64) -> u64 {
+    let l = label_or_new(name, table);
+    let mut kv = open(r);
+    if let Some(i) = at(&kv, l) {
+        dec(kv[i + 1]);
+        kv.drain(i..i + 2);
+    }
+    record(&kv)
+}
+
+/// `Record.Builder.unsafeRename` on an owned record, as JS does it: `to` is set to `from`'s value (undefined when
+/// `from` is missing), then `from` is deleted, so renaming a field to its own name removes it.
+#[no_mangle]
+pub unsafe extern "C" fn rt_builder_rename(from: u64, to: u64, r: u64, table: u64) -> u64 {
+    let (a, b) = (label_or_new(from, table), label_or_new(to, table));
+    let mut kv = open(r);
+    let v = at(&kv, a).map_or(UNIT, |i| kv[i + 1]);
+    set_borrowed(&mut kv, b, v);
+    if let Some(i) = at(&kv, a) {
+        dec(kv[i + 1]);
+        kv.drain(i..i + 2);
+    }
+    record(&kv)
+}
+
+/// `unsafeUnionFn r1 r2`: the fields of `r2`, overridden by those of `r1`, as a new record.
+#[no_mangle]
+pub unsafe extern "C" fn rt_record_union(r1: u64, r2: u64) -> u64 {
+    let mut kv = vec![];
+    for c in pairs(r2 as *mut u64).chunks_exact(2) { set_borrowed(&mut kv, c[0], c[1]) }
+    for c in pairs(r1 as *mut u64).chunks_exact(2) { set_borrowed(&mut kv, c[0], c[1]) }
+    record(&kv)
+}

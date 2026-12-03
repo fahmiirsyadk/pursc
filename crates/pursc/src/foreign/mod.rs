@@ -24,6 +24,9 @@ pub type Ext = (&'static str, &'static str, usize, bool);
 
 const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, effect::EXT, http::EXT, number::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
 
+/// The record argument an import consumes, if it does (see `record::CONSUMES`).
+pub fn consumed(i: usize) -> Option<usize> { record::CONSUMES.iter().find(|c| c.0 == ext(i).0).map(|c| c.1) }
+
 /// Every runtime import, in the order of the runtime's declarations. `Op::Ext` indexes this list.
 pub fn exts() -> impl Iterator<Item = &'static Ext> { AREAS.iter().flat_map(|a| a.iter()) }
 
