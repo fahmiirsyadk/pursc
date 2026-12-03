@@ -1,6 +1,6 @@
 //! Arrays: `[header][length][elements...]` cells, mapped, bound, concatenated, compared and shown.
 use super::*;
-use crate::string::{bytes, new_str};
+use crate::string::{from_units, units};
 
 /// Arrays are `[header][length, raw][elements...]`. Callbacks take their function borrowed.
 pub unsafe fn elems<'a>(a: u64) -> &'a [u64] {
@@ -50,15 +50,15 @@ pub unsafe extern "C" fn rt_arr_concat(a: u64, b: u64) -> u64 {
 /// Joins the shown elements as `[a,b,c]`, as Prelude's `showArrayImpl` does.
 #[no_mangle]
 pub unsafe extern "C" fn rt_show_arr(f: u64, xs: u64) -> u64 {
-    let mut out = vec![b'['];
+    let mut out = vec![b'[' as u16];
     for (i, &x) in elems(xs).iter().enumerate() {
-        if i > 0 { out.push(b',') }
+        if i > 0 { out.push(b',' as u16) }
         let s = apply1(f, x);
-        out.extend(bytes(s));
+        out.extend(units(s).iter());
         dec(s);
     }
-    out.push(b']');
-    new_str(&[&out])
+    out.push(b']' as u16);
+    from_units(&out)
 }
 
 /// Boolean immediate.

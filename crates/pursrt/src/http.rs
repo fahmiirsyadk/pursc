@@ -7,7 +7,7 @@
 use crate::aff::{block_on, spawn, started, Own};
 use crate::array::elems;
 use crate::effect::{cap, effect};
-use crate::string::{bytes, new_str};
+use crate::string::{new_str, text, utf8};
 use crate::{dec, field, imm, inc, report_stats, rt_alloc, rt_apply, stats_from_here, REC, UNIT};
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
@@ -277,8 +277,8 @@ extern "C" fn respond_eff(f: u64, _: u64) -> u64 {
 unsafe fn response(res: u64) -> Out {
     let [_, _, b, st, hs, nm, vl] = LABELS;
     let status = (field(res, st) as i64 >> 1) as u16;
-    let headers = elems(field(res, hs)).iter().map(|&h| (bytes(field(h, nm)).to_vec(), bytes(field(h, vl)).to_vec())).collect();
-    (status, headers, bytes(field(res, b)).to_vec())
+    let headers = elems(field(res, hs)).iter().map(|&h| (utf8(field(h, nm)).into_owned(), utf8(field(h, vl)).into_owned())).collect();
+    (status, headers, utf8(field(res, b)).into_owned())
 }
 
 fn respond(status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>, body: Vec<u8>, close: bool) -> Response<Full<Bytes>> {
@@ -298,7 +298,7 @@ pub unsafe extern "C" fn rt_fetch_text(url: u64, ok: u64, err: u64) -> u64 { eff
 
 extern "C" fn fetch_code(f: u64, _: u64) -> u64 {
     unsafe {
-        let url = String::from_utf8_lossy(bytes(cap(f, 0))).into_owned();
+        let url = text(cap(f, 0));
         let (ok, err) = (Own::share(cap(f, 1)), Own::share(cap(f, 2)));
         spawn(async move {
             let (k, text) = match fetch_text(&url).await {
