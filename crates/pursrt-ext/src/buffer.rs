@@ -2,11 +2,6 @@
 //! reference counter never walks into. Mutable and immutable buffers are the same cell, and an immutable one is
 //! never written. Encodings, byte lengths and numeric reads and writes follow Node's lib/buffer.js.
 use super::*;
-use crate::array::elems;
-use crate::effect::effect;
-use crate::node::uncaught;
-use crate::nullable::NULLISH;
-use crate::string::{new_str, utf8};
 
 static mut POOL_SIZE: i64 = 65536;
 

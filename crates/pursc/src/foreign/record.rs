@@ -6,8 +6,8 @@ use super::Ext;
 pub const LABELED: &[&str] = &["Record.Unsafe.unsafeHas", "Record.Unsafe.unsafeGet", "Record.Unsafe.unsafeSet", "Record.Unsafe.unsafeDelete"];
 
 pub const EXT: &[Ext] = &[
-    ("Record.Unsafe.unsafeHas", "rt_record_has", 2, false),
-    ("Record.Unsafe.unsafeGet", "rt_record_get", 2, false),
-    ("Record.Unsafe.unsafeSet", "rt_record_set", 3, false),
-    ("Record.Unsafe.unsafeDelete", "rt_record_delete", 2, false),
+    ("Record.Unsafe.unsafeHas", "rt_record_has", 2, false, None),
+    ("Record.Unsafe.unsafeGet", "rt_record_get", 2, false, None),
+    ("Record.Unsafe.unsafeSet", "rt_record_set", 3, false, None),
+    ("Record.Unsafe.unsafeDelete", "rt_record_delete", 2, false, None),
 ];

@@ -3,8 +3,6 @@
 //! birthtimeMs), so every accessor is one read. A failed call ends the process as an uncaught exception does.
 use super::*;
 use crate::buffer::{data, decode, encode, encoding, int_of, new_buf, num};
-use crate::node::uncaught;
-use crate::string::{new_str, utf8};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::fs::{self, Metadata, OpenOptions};
@@ -21,7 +19,7 @@ unsafe fn field(r: u64, label: i64) -> Option<u64> {
 
 unsafe fn flag(r: u64, label: i64) -> bool { field(r, label).is_some_and(|v| v == TRUE) }
 
-unsafe fn path(p: u64) -> PathBuf { OsString::from_encoded_bytes_unchecked(utf8(p).into_owned()).into() }
+unsafe fn path(p: u64) -> PathBuf { OsString::from_encoded_bytes_unchecked(utf8(p).to_vec()).into() }
 
 /// Node's message for a failed call: the code and description of the errno, the syscall and the path.
 fn io_fail(e: std::io::Error, syscall: &str, path: u64) -> ! {

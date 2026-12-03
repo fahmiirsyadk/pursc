@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pursc", "crates/pursrt"]
+members = ["crates/pursc", "crates/pursrt", "crates/pursrt-ext"]
 resolver = "2"
 
 [profile.release]

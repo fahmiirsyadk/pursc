@@ -17,9 +17,13 @@ pub mod string;
 use crate::corefn::Ex;
 use crate::lower::Op;
 
-/// A runtime import: foreign name, runtime symbol, arity, and whether the runtime also takes the labels of
-/// the request and response records after its arguments (see `http::SERVE_LABELS`).
-pub type Ext = (&'static str, &'static str, usize, bool);
+/// A runtime import: foreign name, runtime symbol, arity, whether the runtime also takes the labels of the
+/// request and response records after its arguments (see `http::SERVE_LABELS`), and the library that provides
+/// it. `None` is pursrt, which every program links; a named library is linked only when a program uses it.
+pub type Ext = (&'static str, &'static str, usize, bool, Option<&'static str>);
+
+/// The library that provides the Node-shaped areas: `path`, `process`, `buffer`, `fs` and `http`.
+pub const LIB: Option<&'static str> = Some("pursrt-ext");
 
 const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, effect::EXT, http::EXT, number::EXT, record::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
 

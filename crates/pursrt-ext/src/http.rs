@@ -1,14 +1,10 @@
-//! `Pursc.HTTP`: an HTTP/1 server on hyper, on the program's event loop (see aff.rs). `serve` answers synchronously
+//! `Pursc.HTTP`: an HTTP/1 server on hyper, on the program's event loop (the core runtime's aff.rs). `serve` answers synchronously
 //! from its handler's effect. `serveAsync` hands the handler a respond callback, and the connection waits on a
 //! oneshot until the callback runs, which can be after the handler awaits. Only the program's thread touches
 //! PureScript values: a request is read off the socket, turned into a record and handled there, and its response is
 //! copied out before the connection task awaits again. With `PURSC_WORKERS` > 1 the program runs as that many such
 //! servers, one per process, each with its own heap.
-use crate::aff::{block_on, spawn, started, Own};
-use crate::array::elems;
-use crate::effect::{cap, effect};
-use crate::string::{new_str, text, utf8};
-use crate::{dec, field, imm, inc, report_stats, rt_alloc, rt_apply, stats_from_here, REC, UNIT};
+use super::*;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::client::conn::http1 as client;
@@ -37,6 +33,19 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// Status, headers and body of a response.
 type Out = (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>);
+
+/// An owned reference to a value. Dropping it releases the reference.
+struct Own(u64);
+
+impl Own {
+    fn share(v: u64) -> Own { unsafe { inc(v) }; Own(v) }
+    fn raw(&self) -> u64 { self.0 }
+    fn into_raw(self) -> u64 { let v = self.0; std::mem::forget(self); v }
+}
+
+impl Drop for Own {
+    fn drop(&mut self) { unsafe { dec(self.0) } }
+}
 
 /// Labels of the request and response fields, in the order the compiler passes them.
 static mut LABELS: [u64; 7] = [0; 7];
@@ -110,7 +119,7 @@ unsafe fn serve(f: u64, asynchronous: bool) {
     if me > 0 { become_worker(parent) }
     let watcher = (me == 0 && n > 1).then(|| { stop_on_signal(); thread::spawn(move || watch(n - 1)) });
     run(server, mine);
-    if me > 0 { report_stats(); std::process::exit(0) }
+    if me > 0 { rt_report_stats(); std::process::exit(0) }
     if let Some(w) = watcher { let _ = w.join(); }
 }
 
@@ -138,7 +147,7 @@ fn listener(port: u16, reuseport: bool) -> io::Result<StdListener> {
 unsafe fn become_worker(parent: i32) {
     #[cfg(target_os = "linux")]
     if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) != 0 || libc::getppid() != parent { std::process::exit(1) }
-    stats_from_here();
+    rt_stats_from_here();
 }
 
 fn stop_on_signal() {
@@ -277,8 +286,8 @@ extern "C" fn respond_eff(f: u64, _: u64) -> u64 {
 unsafe fn response(res: u64) -> Out {
     let [_, _, b, st, hs, nm, vl] = LABELS;
     let status = (field(res, st) as i64 >> 1) as u16;
-    let headers = elems(field(res, hs)).iter().map(|&h| (utf8(field(h, nm)).into_owned(), utf8(field(h, vl)).into_owned())).collect();
-    (status, headers, utf8(field(res, b)).into_owned())
+    let headers = elems(field(res, hs)).iter().map(|&h| (utf8(field(h, nm)).to_vec(), utf8(field(h, vl)).to_vec())).collect();
+    (status, headers, utf8(field(res, b)).to_vec())
 }
 
 fn respond(status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>, body: Vec<u8>, close: bool) -> Response<Full<Bytes>> {

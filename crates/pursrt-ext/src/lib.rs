@@ -1,0 +1,77 @@
+//! The libraries a pursc program links only when it uses them: Node's path, process, buffer and fs, and
+//! `Pursc.HTTP`. The core runtime is a separate archive, so everything here reaches it through the C ABI
+//! that `sys` declares: the two archives share no object.
+#![allow(static_mut_refs, clippy::missing_safety_doc)]
+mod buffer;
+mod fs;
+mod http;
+mod node;
+mod path;
+mod sys;
+
+pub(crate) use sys::*;
+
+/// Tags of record cells (`[label, value]` pairs), arrays, one-byte strings, buffers and boxed Numbers.
+pub(crate) const REC: u64 = 0xFFFE;
+pub(crate) const ARR: u64 = 0xFFFC;
+pub(crate) const STR: u64 = 0xFFFD;
+pub(crate) const BUF: u64 = 0xFFF3;
+pub(crate) const NUM: u64 = 0xFFD0;
+pub(crate) const TRUE: u64 = 3;
+pub(crate) const FALSE: u64 = 1;
+pub(crate) const UNIT: u64 = 1;
+/// `Data.Nullable`'s null: an immediate no Int can be.
+pub(crate) const NULLISH: u64 = imm(i32::MIN as i64 - 1);
+
+pub(crate) const fn imm(n: i64) -> u64 { ((n << 1) | 1) as u64 }
+
+/// The elements of a borrowed array.
+pub(crate) unsafe fn elems<'a>(a: u64) -> &'a [u64] { std::slice::from_raw_parts(rt_elems(a), rt_arr_len(a) as usize) }
+
+pub(crate) unsafe fn field(r: u64, label: u64) -> u64 { rt_field(r, label) }
+
+pub(crate) unsafe fn tag(p: *mut u64) -> u64 { rt_tag(p) }
+
+pub(crate) unsafe fn fields(p: *mut u64) -> usize { rt_fields(p) as usize }
+
+pub(crate) unsafe fn inc(v: u64) { rt_inc(v) }
+
+pub(crate) unsafe fn dec(v: u64) { rt_dec(v) }
+
+/// A string from UTF-8 bytes; invalid sequences become U+FFFD.
+pub(crate) unsafe fn new_str(parts: &[&[u8]]) -> u64 {
+    let b = parts.concat();
+    rt_new_str(b.as_ptr(), b.len() as u64)
+}
+
+/// The UTF-8 bytes of a borrowed string, freed on drop.
+pub(crate) struct Text(*mut u8, usize);
+
+impl Text {
+    fn as_bytes(&self) -> &[u8] { unsafe { std::slice::from_raw_parts(self.0, self.1) } }
+}
+
+impl std::ops::Deref for Text {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { self.as_bytes() }
+}
+
+impl Drop for Text {
+    fn drop(&mut self) { unsafe { rt_free_bytes(self.0, self.1 as u64) } }
+}
+
+pub(crate) unsafe fn utf8(s: u64) -> Text {
+    let mut n = 0u64;
+    let p = rt_utf8(s, &mut n);
+    Text(p, n as usize)
+}
+
+pub(crate) unsafe fn text(s: u64) -> String { String::from_utf8_lossy(&utf8(s)).into_owned() }
+
+/// A closure cell `[code address][captured values...]` over `caps`, which are borrowed.
+pub(crate) unsafe fn effect(code: extern "C" fn(u64, u64) -> u64, caps: &[u64]) -> u64 { rt_effect(code, caps.as_ptr(), caps.len() as u64) }
+
+pub(crate) unsafe fn cap(f: u64, i: usize) -> u64 { rt_cap(f, i as u64) }
+
+/// Ends the process as an uncaught exception does: the message on stderr, status 1.
+pub(crate) fn uncaught(msg: &str) -> ! { unsafe { rt_uncaught(msg.as_ptr(), msg.len() as u64) } }
