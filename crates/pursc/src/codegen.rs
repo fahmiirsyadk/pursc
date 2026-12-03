@@ -79,11 +79,13 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         d.set_align(8);
         let bytes = match st {
             Static::Str(s) => {
-                let mut v = header(IMMORTAL_RC, STR, 2 + s.len().div_ceil(8)).to_le_bytes().to_vec();
+                let wide = s.iter().any(|&c| c > 255);
+                let data: Vec<u8> = if wide { s.iter().flat_map(|c| c.to_le_bytes()).collect() } else { s.iter().map(|&c| c as u8).collect() };
+                let mut v = header(IMMORTAL_RC, if wide { WSTR } else { STR }, 2 + data.len().div_ceil(8)).to_le_bytes().to_vec();
                 v.extend((s.len() as u64).to_le_bytes());
                 v.extend((s.len() as u64).to_le_bytes());
-                v.extend(s.as_bytes());
-                v.resize(24 + 8 * s.len().div_ceil(8), 0);
+                v.extend(&data);
+                v.resize(24 + 8 * data.len().div_ceil(8), 0);
                 v
             }
             Static::Cell(tag, ws) => {

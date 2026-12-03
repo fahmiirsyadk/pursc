@@ -3,7 +3,7 @@
 //! `foreign/effect.rs`), so its runtime function does the work directly.
 use super::*;
 use crate::array::elems;
-use crate::string::{bytes, new_str};
+use crate::string::{new_str, utf8};
 use std::io::Write;
 use std::time::Instant;
 
@@ -28,7 +28,7 @@ unsafe fn emit(err: bool, s: &[u8]) {
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_print(s: u64) -> u64 {
-    emit(false, bytes(s));
+    emit(false, &utf8(s));
     0
 }
 
@@ -150,13 +150,13 @@ pub unsafe extern "C" fn rt_st_write(v: u64, r: u64, u: u64) -> u64 {
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_console_error(s: u64, _: u64) -> u64 {
-    emit(true, bytes(s));
+    emit(true, &utf8(s));
     UNIT
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_console_info(s: u64, _: u64) -> u64 {
-    emit(false, bytes(s));
+    emit(false, &utf8(s));
     UNIT
 }
 
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn rt_console_clear(_: u64) -> u64 { UNIT }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_console_group(s: u64, _: u64) -> u64 {
-    emit(false, bytes(s));
+    emit(false, &utf8(s));
     INDENT += 2;
     UNIT
 }
@@ -187,7 +187,7 @@ unsafe fn elapsed(label: &[u8], start: Instant) {
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_console_time(s: u64, _: u64) -> u64 {
-    let label = bytes(s).to_vec();
+    let label = utf8(s).to_vec();
     if TIMERS.iter().any(|(l, _)| *l == label) {
         eprintln!("(node) Warning: Label '{}' already exists for console.time()", String::from_utf8_lossy(&label));
     } else {
@@ -198,13 +198,13 @@ pub unsafe extern "C" fn rt_console_time(s: u64, _: u64) -> u64 {
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_console_time_log(s: u64, _: u64) -> u64 {
-    if let Some((l, t)) = TIMERS.iter().find(|(l, _)| l.as_slice() == bytes(s)) { elapsed(l, *t) }
+    if let Some((l, t)) = TIMERS.iter().find(|(l, _)| l.as_slice() == &*utf8(s)) { elapsed(l, *t) }
     UNIT
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_console_time_end(s: u64, _: u64) -> u64 {
-    if let Some(i) = TIMERS.iter().position(|(l, _)| l.as_slice() == bytes(s)) {
+    if let Some(i) = TIMERS.iter().position(|(l, _)| l.as_slice() == &*utf8(s)) {
         let (l, t) = TIMERS.remove(i);
         elapsed(&l, t);
     }
@@ -212,7 +212,7 @@ pub unsafe extern "C" fn rt_console_time_end(s: u64, _: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_throw_exception(e: u64, _: u64) -> u64 { uncaught(bytes(*(e as *const u64).add(1))) }
+pub unsafe extern "C" fn rt_throw_exception(e: u64, _: u64) -> u64 { uncaught(&utf8(*(e as *const u64).add(1))) }
 
 /// Error objects carry no name, so every error is an `Error`, as in Node's default.
 #[no_mangle]
@@ -221,13 +221,13 @@ pub unsafe extern "C" fn rt_exception_name(_: u64) -> u64 { new_str(&[b"Error"])
 /// Errors have no stack trace, so `stack` is the first line Node prints for one: the name and the message.
 #[no_mangle]
 pub unsafe extern "C" fn rt_exception_stack(just: u64, _: u64, e: u64) -> u64 {
-    let s = new_str(&[b"Error: ", bytes(*(e as *const u64).add(1))]);
+    let s = new_str(&[b"Error: ", &utf8(*(e as *const u64).add(1))]);
     inc(just);
     rt_apply(just, s)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_assert(msg: u64, ok: u64, _: u64) -> u64 {
-    if ok != TRUE { uncaught(bytes(msg)) }
+    if ok != TRUE { uncaught(&utf8(msg)) }
     UNIT
 }

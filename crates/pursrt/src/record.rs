@@ -2,12 +2,12 @@
 //! is an immediate. The last argument is the program's label table (a record cell of `[name, label]` pairs), which
 //! maps the name to its label. A new record is a copy, as in Record.Unsafe's JS.
 use super::*;
-use crate::string::bytes;
+use crate::string::utf8;
 
 unsafe fn pairs<'a>(p: *mut u64) -> &'a [u64] { std::slice::from_raw_parts(p.add(1), fields(p)) }
 
 unsafe fn label(name: u64, table: u64) -> Option<u64> {
-    pairs(table as *mut u64).chunks_exact(2).find(|c| bytes(c[0]) == bytes(name)).map(|c| c[1])
+    pairs(table as *mut u64).chunks_exact(2).find(|c| utf8(c[0]) == utf8(name)).map(|c| c[1])
 }
 
 unsafe fn record(kv: &[u64]) -> u64 {

@@ -3,7 +3,7 @@
 //! cell that holds the machine's state in its fields, so the closures handed to PureScript and the scheduled
 //! resumptions share it by reference count. The PureScript record `Fiber` holds the closures that drive it.
 use crate::effect::{cap, effect};
-use crate::string::bytes;
+use crate::string::text;
 use crate::{dec, field, imm, inc, rt_alloc, rt_apply, tag, REC, TRUE, UNIT};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -446,7 +446,7 @@ unsafe fn throw_later(f: Fib, e: Own, check: bool) {
 }
 
 unsafe fn exit_uncaught(e: &Own) -> ! {
-    let msg = String::from_utf8_lossy(bytes(*(at(e.raw(), 0).raw() as *const u64).add(1))).into_owned();
+    let msg = text(*(at(e.raw(), 0).raw() as *const u64).add(1));
     eprintln!("[pursc] uncaught exception: {msg}");
     std::process::exit(1)
 }
@@ -718,7 +718,7 @@ pub unsafe extern "C" fn rt_unsafe_partial(f: u64) -> u64 { inc(f); rt_apply(f, 
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_crash_with(msg: u64) -> u64 {
-    eprintln!("[pursc] {}", String::from_utf8_lossy(bytes(msg)));
+    eprintln!("[pursc] {}", text(msg));
     std::process::exit(1)
 }
 

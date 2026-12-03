@@ -83,7 +83,7 @@ pub fn shim(k: &str) -> Option<Ex> {
         ("Effect.Unsafe", "unsafePerformEffect") | ("Control.Monad.ST.Internal", "run") => Some(lam("f", app(var("f"), unit()))),
         ("Control.Monad.ST.Internal", "map_") => Some(lam("f", lam("a", lam("u", app(var("f"), app(var("a"), var("u"))))))),
         ("Effect.Uncurried", f) => uncurried(f, "EffectFn"),
-        ("Control.Monad.ST.Uncurried", f) => uncurried(f, "STFn"),
+        ("Control.Monad.ST.Uncurried", f) if f.starts_with("mk") => uncurried(f, "STFn"),
         ("Effect.Ref" | "Control.Monad.ST.Internal", "modifyImpl") => Some(modify()),
         _ => None,
     }
