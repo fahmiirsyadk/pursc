@@ -17,13 +17,26 @@ These are compute benchmarks, median of 3. Node runs the `purs` JS output. purus
 | RBTree (1M) | 1.17 s, **47 MB** | 4.73 s, 244 MB | **0.70 s**, 67 MB |
 | Records (20M updates) | **1.08 s, 3 MB** | 1.10 s, 60 MB | 3.67 s, 7 MB |
 
-The HTTP server is one `Server.purs` program. wrk runs with 2 threads against the server, which is pinned to 4 cores:
+The HTTP server is one `Server.purs` program. Each server is pinned to cores 0–3 and wrk runs `-t2` on cores 6–7, 15 s per run. "pursc, 4 workers" is `PURSC_WORKERS=4`. "Node, 4 workers" is the same program through `node:cluster`, and node-es is purust's reference server.
 
-| Route, connections | pursc | Same program on Node | purust |
-|---|---|---|---|
-| `/`, 50 | **56,570 req/s**, 2–3 MB | 29,567 req/s, 69–101 MB | 1,098 req/s |
-| `/work`, 50 | **2,055 req/s**, p99 35 ms | 689 req/s, p99 977 ms | 411 req/s |
-| `/`, 200 | **58,584 req/s**, p99 5.7 ms | 25,984 req/s, p99 463 ms | 3,115 req/s |
+| Route, connections | pursc, 1 worker | pursc, 4 workers | Node, 1 process | Node, 4 workers | node-es |
+|---|---|---|---|---|---|
+| `/`, 50 | 56,027 req/s, p99 2.8 ms | **58,205 req/s**, p99 4.2 ms | 24,082 req/s, p99 5.1 ms | 43,701 req/s, p99 8.6 ms | 21,938 req/s, p99 5.8 ms |
+| `/work`, 50 | 1,851 req/s, p99 31 ms | **5,253 req/s**, p99 19 ms | 546 req/s, p99 969 ms | 1,240 req/s, p99 123 ms | 594 req/s, p99 1.04 s |
+| `/`, 200 | 49,846 req/s, p99 7.2 ms | **58,570 req/s**, p99 8.4 ms | 18,873 req/s, p99 183 ms | 29,560 req/s, p99 211 ms | 16,983 req/s, p99 53 ms |
+
+No errors, except that Node on one process and node-es each timed out 6 or 7 requests on `/work`, 50.
+
+Memory, summed over every process of the variant. PSS counts shared pages once, so it is the honest figure for forked workers.
+
+| Variant | CPU | Processes | RSS idle | RSS peak | PSS peak |
+|---|---|---|---|---|---|
+| pursc, 1 worker, `/work` 50 | 100% | 1 | 2 MB | 3 MB | 1 MB |
+| pursc, 4 workers, `/work` 50 | 383% | 4 | 7 MB | 8 MB | 2 MB |
+| Node, 1 process, `/work` 50 | 103% | 1 | 69 MB | 211 MB | 209 MB |
+| Node, 4 workers, `/work` 50 | 342% | 5 | 349 MB | 640 MB | 429 MB |
+
+wrk limits the `/` rows. `wrk -t2` used 191% of its two cores while pursc with 4 workers was running, so it was saturated before the server was. With wrk on cores 4–7 (`-t4`, 200 connections, server still on 0–3), one worker reaches 50,159 req/s and four reach 77,712 req/s, p99 6.8 ms and 7.7 ms. On the CPU-bound `/work` route, four workers reach 2.8 times one worker's throughput.
 
 Binary sizes: the hello program is 0.37 MB and the server is 0.78 MB, both stripped.
 
@@ -37,8 +50,8 @@ cd examples && spago build && cd ..
 target/release/pursc examples/output/Tests/corefn.json -o tests --time && ./tests
 scripts/test.sh          # Tests.purs output must match Node byte for byte, and a --checked build must leak 0 cells
 scripts/bench-suite.sh   # the six benchmark programs: pursc vs Node, median of 3, outputs diffed, leaks checked
-scripts/server-test.sh   # the HTTP server: both routes, stops after 4 requests, leaks 0 cells
-scripts/load-bench.sh    # the wrk load test against pursc, the same program on Node, and node-es
+scripts/server-test.sh   # the HTTP server with 1 and 4 workers: both routes, each worker stops after 4 requests, leaks 0 cells
+scripts/load-bench.sh    # the wrk load test: pursc with 1 and 4 workers, the same program on Node with 1 and 4, and node-es (set NODE_ES)
 ```
 
 Flags:
@@ -52,12 +65,11 @@ Flags:
 - **Functions:** closures, partial application, and local recursive functions.
 - **Type classes:** user and Prelude classes, derived `Eq`/`Ord`/`Functor`, superclasses and constrained instances.
 - **Data:** `Int`, `Boolean`, records, ADTs, UTF-8 strings, Prelude-level arrays, and top-level constants.
-- **Effects:** `Effect`, and an HTTP server through `Pursc.HTTP.serve`.
+- **Effects:** `Effect`, and an HTTP server through `Pursc.HTTP.serve`, one worker process per core (`PURSC_WORKERS` sets the count).
 
 Not yet:
 - `Number` and `Char`.
 - `Aff` and async handlers.
-- Multi-core serving.
 - `Data.Array` functions.
 - String functions that depend on UTF-16.
 - Mutually recursive local functions.

@@ -20,7 +20,7 @@ flowchart LR
 | [pursc/src/rc.rs](../crates/pursc/src/rc.rs) | Inserts every reference count increment and decrement at compile time. |
 | [pursc/src/codegen.rs](../crates/pursc/src/codegen.rs) | Emits a Cranelift object. Allocation, refcounting and record access are inline machine code. |
 | [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, strings, arrays, `Effect` foreigns, and a 1 GB-stack main thread. |
-| [pursrt/src/http.rs](../crates/pursrt/src/http.rs) | `Pursc.HTTP.serve`: hyper and tokio. |
+| [pursrt/src/http.rs](../crates/pursrt/src/http.rs) | `Pursc.HTTP.serve`: hyper and tokio, one process per worker. |
 
 ## Lowering
 
@@ -80,7 +80,7 @@ type Response = { status :: Int, headers :: Array { name :: String, value :: Str
 foreign import serve :: Int -> (Request -> Effect Response) -> Effect Unit
 ```
 
-`serve` is a foreign op. The runtime runs hyper's HTTP/1 server on a single-threaded tokio runtime, on the program's own thread. Reference counts and the allocator aren't thread-safe, so PureScript values only ever exist on that thread, and no value is held across an `await`.
+`serve` is a foreign op. Each worker runs hyper's HTTP/1 server on its own single-threaded tokio runtime, on the program's own thread. Reference counts and the allocator aren't thread-safe, so PureScript values only ever exist on that thread of one process, and no value is held across an `await`.
 
 For each request, the runtime:
 1. reads the request in full;
@@ -91,7 +91,16 @@ For each request, the runtime:
 
 The compiler passes the seven record labels the runtime needs as arguments to the op, so the runtime keeps no label table.
 
-The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load test compares one program on two backends. hyper and tokio sit in the runtime library, and `--gc-sections` drops them from programs that never call `serve`.
+### Workers
+
+With `PURSC_WORKERS` = N (default: one per core, at most 64), `serve` binds N listeners on 127.0.0.1 with SO_REUSEPORT and forks N-1 children before any tokio runtime exists. Each process then serves its own listener, so the kernel spreads new connections across the workers by hash and no user-space dispatcher is involved. Forking from the program's thread is safe because that thread is the only one that allocates or prints, and the main thread only waits in join, so no lock is held by a thread the child lacks. A child inherits the CAFs and static data copy-on-write, and it counts only its own cells for `--checked`.
+
+- **Supervision.** A child sets `PR_SET_PDEATHSIG` to SIGTERM and exits at once if its parent is already gone. The parent reaps children on a watcher thread. A child that exits with status 0 is finished. Any other exit is logged to stderr and stops the server with status 1, which takes the other workers down with it. The server exits rather than restarting the worker, so a crash is not hidden behind a healthy-looking server.
+- **Shutdown.** SIGINT and SIGTERM go to every child, the parent waits for them, and it exits with 128 plus the signal number.
+- **Requests.** `PURSC_MAX_REQUESTS` counts per worker. The last answer of each worker closes its connection, and the parent exits once every worker has answered its share. Each process prints one `--checked` stats line tagged with its pid.
+- **One worker.** `PURSC_WORKERS=1` forks nothing and sets no SO_REUSEPORT, so the server is the single process it was before. Non-Linux builds always run one worker.
+
+The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load test compares one program on two backends. With `PURSC_WORKERS` set, `HTTP.js` runs the same number of workers through `node:cluster`. hyper and tokio sit in the runtime library, and `--gc-sections` drops them from programs that never call `serve`.
 
 ## Why it's fast and small
 
@@ -103,5 +112,5 @@ The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load 
 ## Known gaps
 
 - **Ints are tagged and fields untyped.** Every refcount checks whether the word is a pointer. Typed, unboxed values are the fix, and would close the 1.7x gap with purust on RBTree.
-- **The server is single-threaded and synchronous.** Next steps are a heap and event loop per core, then `Aff` on tokio.
+- **Workers share nothing.** Each worker is single-threaded and synchronous with its own heap, so any state a handler keeps lives in one process. Next steps are `Aff` on tokio, then a shared-state design if a server needs one.
 - **Cranelift only.** An LLVM release mode is planned.

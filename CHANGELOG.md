@@ -7,6 +7,15 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 2.2: multi-core serving (`TBD`)
+
+- `Pursc.HTTP.serve` runs one worker process per core (`PURSC_WORKERS`, default the core count, at most 64). The port is bound once per worker with SO_REUSEPORT before the first fork, so the kernel spreads connections over the workers with no dispatcher. Each worker is the 2.1 server on its own heap, so RC stays non-atomic and the generated fast paths are unchanged.
+- Children die with the parent (`PR_SET_PDEATHSIG`). The parent forwards SIGINT and SIGTERM, reaps its children, and stops the server with status 1 when a worker crashes, logging which one. `PURSC_WORKERS=1` forks nothing.
+- `PURSC_MAX_REQUESTS` counts per worker, and `--checked` prints one stats line per process, tagged with its pid. `server-test.sh` now runs 1 and 4 workers.
+- `load-bench.sh` runs pursc with 1 and 4 workers, and the same program on Node with 1 and 4 `node:cluster` workers (`HTTP.js` reads `PURSC_WORKERS`). It reports CPU and RSS summed over each process tree, plus PSS.
+- `/work` at 50 connections: 5,253 req/s with 4 workers, against 1,851 with one, 2.8 times. Node with 4 workers gets 2.3 times its single process.
+- `/` is capped by wrk on two cores. With wrk on four cores, 4 workers reach 77,712 req/s against 50,159 for one.
+
 ## 2.1: HTTP server (`fc72dd4`)
 
 - Added `Pursc.HTTP.serve`, served by hyper on a single-threaded tokio runtime inside `pursrt`.

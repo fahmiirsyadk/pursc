@@ -16,6 +16,8 @@ pub static mut FREE: [*mut u64; CLASSES] = [std::ptr::null_mut(); CLASSES];
 pub static mut HINTS: [u64; 4096] = [0; 4096];
 static mut PENDING: Vec<*mut u64> = Vec::new();
 static mut STATS: [u64; 3] = [0; 3]; // system allocations, cells allocated, cells freed (runtime paths only)
+/// STATS and immortal cells when this process became a serving worker, which it reports relative to.
+static mut BASE: ([u64; 3], usize) = ([0; 3], 0);
 /// Heap cells made immortal as values of top-level constants.
 static mut ROOTS: Vec<*mut u64> = Vec::new();
 
@@ -383,6 +385,19 @@ unsafe fn immortal_cells() -> usize {
     seen.len()
 }
 
+/// Starts counting from here: a forked worker reports only the cells it allocates and frees itself.
+pub unsafe fn stats_from_here() { BASE = (STATS, immortal_cells()) }
+
+/// With `PURSC_STATS` set, reports this process's cells (allocated, freed, live at exit) tagged with its pid.
+pub unsafe fn report_stats() {
+    if std::env::var_os("PURSC_STATS").is_none() { return }
+    let (base, imm0) = BASE;
+    let s = [STATS[0] - base[0], STATS[1] - base[1], STATS[2] - base[2]];
+    let imm = immortal_cells() as i64 - imm0 as i64;
+    let live = s[1] as i64 - s[2] as i64 - imm;
+    eprintln!("[pursc] pid={} cells allocated={} freed={} live at exit={live} (immortal {imm}, system allocations {})", std::process::id(), s[1], s[2], s[0]);
+}
+
 extern "C" { fn pursc_main() -> u64; }
 
 /// Runs the program on a thread with a large stack (deep non-tail recursion is common in FP).
@@ -390,10 +405,6 @@ extern "C" { fn pursc_main() -> u64; }
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     let t = std::thread::Builder::new().stack_size(1 << 30).spawn(|| unsafe { pursc_main() });
     t.expect("spawn main thread").join().expect("main thread");
-    if std::env::var_os("PURSC_STATS").is_some() {
-        let (s, imm) = unsafe { (STATS, immortal_cells() as i64) };
-        let live = s[1] as i64 - s[2] as i64 - imm;
-        eprintln!("[pursc] cells allocated={} freed={} live at exit={live} (immortal {imm}, system allocations {})", s[1], s[2], s[0]);
-    }
+    unsafe { report_stats() };
     0
 }
