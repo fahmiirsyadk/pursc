@@ -32,6 +32,9 @@ static mut ROOTS: Vec<*mut u64> = Vec::new();
 const CLO: u64 = 0xFFFF;
 const STR: u64 = 0xFFFD;
 const ARR: u64 = 0xFFFC;
+/// Mutable arrays: a buffer `[header][length, raw][capacity, raw][elements...]` and the wrapper that points at it.
+const STA: u64 = 0xFFF0;
+const STW: u64 = 0xFFF1;
 /// Reference count of static data and top-level constants. It never comes down to 1, so these cells are
 /// never freed and inc/dec on them need no check.
 const IMMORTAL: u32 = 1 << 30;
@@ -43,13 +46,14 @@ unsafe fn fields(p: *mut u64) -> usize {
     match tag(p) {
         STR => 2 + (*p.add(2) as usize).div_ceil(8),
         ARR => 1 + *p.add(1) as usize,
+        STA => 2 + *p.add(2) as usize,
         _ => (*p >> 48) as usize,
     }
 }
 
 /// Indices of the reference-counted fields: a closure's code address and a string's bytes are raw.
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
-    match tag(p) { CLO | ARR => 2..=fields(p), STR | NUM => 1..=0, _ => 1..=fields(p) }
+    match tag(p) { CLO | ARR => 2..=fields(p), STA => 3..=fields(p), STR | NUM => 1..=0, _ => 1..=fields(p) }
 }
 
 unsafe fn immortal(p: *mut u64) -> bool { *(p as *mut u32) >= IMMORTAL / 2 }
