@@ -2,36 +2,23 @@ module Tests where
 
 import Prelude
 
-import Effect (Effect)
+import Effect (Effect, forE)
 import Effect.Console (log, logShow)
+import Util (List(..), Maybe(..), (:), filter, find, foldl, foldr, for_, fromMaybe, joinWith, length, range, sum)
 
-data L = Nil | Cons Int L
 data Shape = Circle Int | Rect Int Int | Dot
 
-range :: Int -> Int -> L
-range a b = if a > b then Nil else Cons a (range (a + 1) b)
+derive instance eqShape :: Eq Shape
+derive instance ordShape :: Ord Shape
 
-sum :: L -> Int
-sum Nil = 0
-sum (Cons x xs) = x + sum xs
+instance showShape :: Show Shape where
+  show (Circle r) = "Circle " <> show r
+  show (Rect w h) = "Rect " <> show w <> " " <> show h
+  show Dot = "Dot"
 
-len :: L -> Int -> Int
-len Nil acc = acc
-len (Cons _ xs) acc = len xs (acc + 1)
-
-mapDouble :: L -> L
-mapDouble Nil = Nil
-mapDouble (Cons x xs) = Cons (x * 2) (mapDouble xs)
-
-append :: L -> L -> L
-append Nil ys = ys
-append (Cons x xs) ys = Cons x (append xs ys)
-
-filterEven :: L -> L
-filterEven Nil = Nil
-filterEven (Cons x xs)
-  | x `mod` 2 == 0 = Cons x (filterEven xs)
-  | otherwise = filterEven xs
+data Pt = Pt Int Int
+data Fns = Fns (Int -> Int)
+data Tagged = Tagged String Int
 
 area :: Shape -> Int
 area (Circle r) = 3 * r * r
@@ -43,12 +30,12 @@ classify 0 = 100
 classify 1 = 101
 classify n = if n < 0 then negate n else n `div` 2
 
-second :: L -> Int
-second (Cons _ (Cons y _)) = y
+second :: List Int -> Int
+second (_ : y : _) = y
 second _ = -1
 
-shared :: L -> Int
-shared xs = sum xs + sum (mapDouble xs) + len xs 0
+shared :: List Int -> Int
+shared xs = sum xs + sum (map (_ * 2) xs) + length xs
 
 nested :: Int -> Int
 nested n =
@@ -62,68 +49,37 @@ collatz :: Int -> Int -> Int
 collatz 1 steps = steps
 collatz n steps = collatz (if n `mod` 2 == 0 then n `div` 2 else 3 * n + 1) (steps + 1)
 
-data Ls a = Emp | Ext a (Ls a)
-data Pt = Pt Int Int
-data Fns = Fns (Int -> Int)
-
-toLs :: Int -> Int -> Ls Int
-toLs a b = if a > b then Emp else Ext a (toLs (a + 1) b)
-
-myMap :: forall a b. (a -> b) -> Ls a -> Ls b
-myMap _ Emp = Emp
-myMap f (Ext x xs) = Ext (f x) (myMap f xs)
-
-myFoldr :: forall a b. (a -> b -> b) -> b -> Ls a -> b
-myFoldr _ z Emp = z
-myFoldr f z (Ext x xs) = f x (myFoldr f z xs)
-
-myFilter :: forall a. (a -> Boolean) -> Ls a -> Ls a
-myFilter _ Emp = Emp
-myFilter p (Ext x xs) = if p x then Ext x (myFilter p xs) else myFilter p xs
-
-lsSum :: Ls Int -> Int
-lsSum xs = myFoldr (\x acc -> x + acc) 0 xs
-
-comp :: forall a b c. (b -> c) -> (a -> b) -> a -> c
-comp f g x = f (g x)
-
-flip' :: forall a b c. (a -> b -> c) -> b -> a -> c
-flip' f x y = f y x
-
-konst :: forall a b. a -> b -> a
-konst x _ = x
-
 applyTwice :: forall a. (a -> a) -> a -> a
-applyTwice f x = f (f x)
+applyTwice f = f <<< f
 
 adder :: Int -> Int -> Int
 adder a b = a + b
 
 pick :: Int -> Int -> Int
-pick n = if n > 0 then (\x -> x + n) else (\x -> x - n)
+pick n = if n > 0 then (_ + n) else (_ - n)
 
-mapLin :: Int -> Int -> Ls Int -> Ls Int
-mapLin a b xs = myMap (\y -> a * y + b) xs
+mapLin :: Int -> Int -> List Int -> List Int
+mapLin a b = map \y -> a * y + b
 
 ptVal :: Pt -> Int
 ptVal (Pt a b) = a + b
 
-ptSum :: Ls Pt -> Int
-ptSum xs = myFoldr (\p acc -> ptVal p + acc) 0 xs
+ptSum :: List Pt -> Int
+ptSum = foldr (\p acc -> ptVal p + acc) 0
 
 runFns :: Fns -> Int
 runFns (Fns f) = f 10
 
-mkSum :: Ls Int -> (Int -> Int)
-mkSum xs = let f = \k -> k + lsSum xs in f
+mkSum :: List Int -> (Int -> Int)
+mkSum xs = let f = \k -> k + sum xs in f
 
 sumTo :: Int -> Int
 sumTo n = go n 0
   where
   go k acc = if k == 0 then acc else go (k - 1) (acc + k)
 
-scaledSum :: Int -> Ls Int -> Int
-scaledSum n xs = lsSum (myMap f xs)
+scaledSum :: Int -> List Int -> Int
+scaledSum n xs = sum (f <$> xs)
   where
   f x = x * n
 
@@ -147,9 +103,9 @@ instance myShowInt :: MyShow Int where
   myShow x = x * 10
   twice x = x + x
 
-instance myShowLs :: MyShow a => MyShow (Ls a) where
-  myShow Emp = 0
-  myShow (Ext x xs) = myShow x + myShow xs
+instance myShowLs :: MyShow a => MyShow (List a) where
+  myShow Nil = 0
+  myShow (x : xs) = myShow x + myShow xs
   twice xs = myShow xs * 2
 
 showAll :: forall a. MyShow a => a -> Int
@@ -179,24 +135,23 @@ ops = { f: \x -> x * 2, g: \a b -> a - b }
 mkOps :: Int -> { f :: Int -> Int, g :: Int -> Int }
 mkOps k = { f: \x -> x + k, g: \a -> a * k }
 
-squares :: Ls Int
-squares = myMap (\x -> x * x) (toLs 1 100)
+squares :: List Int
+squares = (\x -> x * x) <$> range 1 100
 
 total :: Int
-total = lsSum squares
+total = sum squares
 
 sumTimes :: Int -> Int
 sumTimes n = if n == 0 then 0 else total + sumTimes (n - 1)
 
-names :: Ls String
-names = Ext "ann" (Ext "bob" (Ext "cy" Emp))
+names :: List String
+names = "ann" : "bob" : "cy" : Nil
 
-opsList :: Ls (Int -> Int)
-opsList = Ext (adder 1) (Ext (\x -> x * 2) (Ext (adder 10) Emp))
+opsList :: List (Int -> Int)
+opsList = adder 1 : (_ * 2) : adder 10 : Nil
 
-applyAll :: Ls (Int -> Int) -> Int -> Int
-applyAll Emp x = x
-applyAll (Ext f fs) x = applyAll fs (f x)
+applyAll :: List (Int -> Int) -> Int -> Int
+applyAll fs x = foldl (#) x fs
 
 config :: { title :: String, size :: Int, inner :: { flag :: Boolean } }
 config = { title: "cfg", size: 3, inner: { flag: true } }
@@ -206,13 +161,6 @@ banner = "== " <> config.title <> " =="
 
 person :: { name :: String, age :: Int }
 person = { name: "Ada", age: 36 }
-
-data Tagged = Tagged String Int
-
-joinWith :: String -> Ls String -> String
-joinWith _ Emp = ""
-joinWith _ (Ext x Emp) = x
-joinWith sep (Ext x xs) = x <> sep <> joinWith sep xs
 
 repeatStr :: Int -> String -> String -> String
 repeatStr n str acc = if n == 0 then acc else repeatStr (n - 1) str (acc <> str)
@@ -247,83 +195,139 @@ mkGreeter pre = \who -> pre <> ", " <> who
 label :: Int -> String
 label n = "n=" <> show n
 
+flag :: Boolean -> Int
+flag b = if b then 1 else 0
+
+report :: String -> Int -> Effect Unit
+report name n = do
+  when (n > 100) $ log (name <> " is big")
+  unless (n > 100) do
+    log (name <> " = " <> show n)
+    log (name <> " doubled = " <> show (n * 2))
+
+countdown :: Int -> Effect Unit
+countdown n
+  | n <= 0 = log "liftoff"
+  | otherwise = do
+      log (show n)
+      countdown (n - 1)
+
+firstBig :: List Int -> Maybe Int
+firstBig = find (_ > 3)
+
 main :: Effect Unit
 main = do
   log "pursc tests"
-  log (show (sum (range 1 100)))
-  log (show (len (range 1 100000) 0))
-  log (show (sum (mapDouble (range 1 10))))
-  log (show (sum (append (range 1 5) (range 6 10))))
-  log (show (sum (filterEven (range 1 20))))
-  log (show (area (Circle 2) + area (Rect 3 4) + area Dot))
-  log (show (classify 0 + classify 1 + classify (-7) + classify 9))
-  log (show (second (range 5 9)))
-  log (show (second (range 5 5)))
-  log (show (shared (range 1 10)))
-  log (show (nested 3 + nested 4))
-  log (show (collatz 27 0))
-  log (show ((-7) `div` 2))
-  log (show ((-7) `mod` 2))
-  log (show (2147483647 + 1))
-  log (show (lsSum (myMap (\x -> x * x) (toLs 1 10))))
-  log (show (lsSum (myFilter (\x -> x `mod` 3 == 0) (toLs 1 10))))
-  log (show (lsSum (mapLin 2 1 (toLs 1 4))))
-  log (show (comp (\x -> x + 1) (\x -> x * 2) 5))
-  log (show (flip' (\a b -> a - b) 1 10))
-  log (show (konst 7 (ptVal (Pt 1 2))))
+  logShow $ sum (range 1 100)
+  logShow $ length (range 1 100000)
+  logShow $ sum $ (_ * 2) <$> range 1 10
+  logShow $ sum (range 1 5 <> range 6 10)
+  logShow $ sum $ filter (\x -> x `mod` 2 == 0) (range 1 20)
+  logShow $ area (Circle 2) + area (Rect 3 4) + area Dot
+  logShow $ classify 0 + classify 1 + classify (-7) + classify 9
+  logShow $ second (range 5 9)
+  logShow $ second (range 5 5)
+  logShow $ shared (range 1 10)
+  logShow $ nested 3 + nested 4
+  logShow $ collatz 27 0
+  logShow $ (-7) `div` 2
+  logShow $ (-7) `mod` 2
+  logShow $ 2147483647 + 1
+  logShow $ sum $ (\x -> x * x) <$> range 1 10
+  logShow $ sum $ filter (\x -> x `mod` 3 == 0) (range 1 10)
+  logShow $ sum (mapLin 2 1 (range 1 4))
+  logShow $ ((_ + 1) <<< (_ * 2)) 5
+  logShow $ flip (\a b -> a - b) 1 10
+  logShow $ const 7 (ptVal (Pt 1 2))
   let add3 = adder 3
-  log (show (add3 10))
-  log (show (pick 3 4 + pick (-2) 10))
-  log (show (runFns (Fns (\x -> x * 3))))
-  log (show (sumTo 10000))
-  log (show (scaledSum 2 (toLs 1 3)))
-  log (show (ptSum (myMap (Pt 7) (toLs 1 3))))
-  log (show (mkSum (toLs 1 5) 1 + mkSum (toLs 1 5) 2))
-  log (show (applyTwice (\x -> x * 10) 3))
-  log (show (applyTwice (comp (adder 1) (adder 2)) 0))
-  log (show (lsSum (myMap (flip' adder 100) (toLs 1 3))))
-  log (show (sumPt (mkPt 3 4)))
-  log (show (sumPt (movePt 10 (mkPt 3 4))))
-  log (show (prodPt (mkPt 3 4)))
-  log (show (nestedRec.inner.v + nestedRec.tag))
-  log (show (ops.f 5 + ops.g 10 3))
-  log (show ((mkOps 5).f 1 + (mkOps 2).g 3))
-  log (show (sumPt (movePt 1 (movePt 2 (mkPt 0 0)))))
-  log (show (showAll (3 :: Int)))
-  log (show (showAll (toLs 1 3)))
-  log (show (both (4 :: Int)))
-  log (show (myShow (toLs 1 3) + twice (5 :: Int)))
-  log (show (myShow (7 :: Int)))
+  logShow $ add3 10
+  logShow $ pick 3 4 + pick (-2) 10
+  logShow $ runFns (Fns (_ * 3))
+  logShow $ sumTo 10000
+  logShow $ scaledSum 2 (range 1 3)
+  logShow $ ptSum (Pt 7 <$> range 1 3)
+  logShow $ mkSum (range 1 5) 1 + mkSum (range 1 5) 2
+  logShow $ applyTwice (_ * 10) 3
+  logShow $ applyTwice (adder 1 <<< adder 2) 0
+  logShow $ sum (flip adder 100 <$> range 1 3)
+  logShow $ sumPt (mkPt 3 4)
+  logShow $ sumPt (movePt 10 (mkPt 3 4))
+  logShow $ prodPt (mkPt 3 4)
+  logShow $ nestedRec.inner.v + nestedRec.tag
+  logShow $ ops.f 5 + ops.g 10 3
+  logShow $ (mkOps 5).f 1 + (mkOps 2).g 3
+  logShow $ sumPt (movePt 1 (movePt 2 (mkPt 0 0)))
+  logShow $ showAll (3 :: Int)
+  logShow $ showAll (range 1 3)
+  logShow $ both (4 :: Int)
+  logShow $ myShow (range 1 3) + twice (5 :: Int)
+  logShow $ myShow (7 :: Int)
   let g = ops.g
-  log (show (g 9 1))
+  logShow $ g 9 1
   let p0 = mkPt 1 2
-  log (show (sumPt (movePt 5 p0) + sumPt p0))
-  log (show total)
-  log (show (sumTimes 1000))
-  log (show (applyAll opsList 5))
+  logShow $ sumPt (movePt 5 p0) + sumPt p0
+  logShow total
+  logShow $ sumTimes 1000
+  logShow $ applyAll opsList 5
   log banner
-  log (show config.size)
-  log (if config.inner.flag then "flag on" else "flag off")
+  logShow config.size
+  log $ if config.inner.flag then "flag on" else "flag off"
   log "héllo ✓ 😀"
-  log (show "héllo ✓ 😀")
-  log (show "quote\" backslash\\ newline\n tab\t end")
-  log (show "bell\x07 del\x7f! ctl\x01x cr\r nul\x00")
-  log (show ("del\x7f" <> "9 ctl\x1f" <> "0"))
+  logShow "héllo ✓ 😀"
+  logShow "quote\" backslash\\ newline\n tab\t end"
+  logShow "bell\x07 del\x7f! ctl\x01x cr\r nul\x00"
+  logShow $ "del\x7f" <> "9 ctl\x1f" <> "0"
   logShow "via logShow"
-  log (joinWith ", " (myMap (\str -> str <> "!") names))
-  log (greet person)
-  log (greet (person { name = "Grace" }))
-  log (tagName (Tagged "item" 42))
+  log $ joinWith ", " $ (_ <> "!") <$> names
+  log $ greet person
+  log $ greet (person { name = "Grace" })
+  log $ tagName (Tagged "item" 42)
   let hi = mkGreeter "Hi"
-  log (hi "Bob" <> " / " <> hi "Eve")
-  log (label (-17))
-  log (show (color "red" + color "green" * 10 + color "héllo" * 100 + color "blue" * 1000))
-  log (ordName "apple" "banana" <> ordName "b" "a" <> ordName "same" "same" <> ordName "z" "é" <> ordName "" "a")
-  log (cmpInt 1 2 <> " " <> cmpInt 3 3 <> " " <> cmpInt 5 4)
-  log (show (if "abc" == "abc" && "abc" /= "abd" && "abc" < "abd" && "b" > "abc" && "x" <= "x" && "y" >= "x" then 1 else 0))
+  log $ hi "Bob" <> " / " <> hi "Eve"
+  log $ label (-17)
+  logShow $ color "red" + color "green" * 10 + color "héllo" * 100 + color "blue" * 1000
+  log $ ordName "apple" "banana" <> ordName "b" "a" <> ordName "same" "same" <> ordName "z" "é" <> ordName "" "a"
+  log $ cmpInt 1 2 <> " " <> cmpInt 3 3 <> " " <> cmpInt 5 4
+  logShow $ flag ("abc" == "abc" && "abc" /= "abd" && "abc" < "abd" && "b" > "abc" && "x" <= "x" && "y" >= "x")
   let big = repeatStr 10000 "ab" ""
   let big2 = repeatStr 100 (repeatStr 100 "ab" "") ""
-  log (show (if big == big2 then 1 else 0))
-  log (show (if big == (big <> "a") then 1 else 0))
-  log (repeatStr 5 "xy" "<" <> ">")
+  logShow $ flag (big == big2)
+  logShow $ flag (big == (big <> "a"))
+  log $ repeatStr 5 "xy" "<" <> ">"
   log ""
+  log "prelude"
+  logShow $ range 1 5
+  logShow names
+  logShow true
+  logShow $ show 12 <> show (-3)
+  logShow $ Circle 2 == Circle 2
+  logShow $ Circle 2 /= Rect 1 2
+  logShow $ compare (Rect 1 2) (Rect 1 3)
+  logShow $ compare Dot (Circle 9)
+  logShow $ Rect 5 0 < Rect 1 9
+  logShow $ max (Circle 1) (Rect 0 0)
+  logShow $ max 3 7 + min 3 7
+  log $ max "pear" "apple" <> min "pear" "apple"
+  logShow $ compare 1 2
+  logShow $ range 1 3 == range 1 3
+  logShow $ compare (range 1 3) (range 1 4)
+  logShow $ Just 3
+  logShow $ (_ + 1) <$> Just 3
+  logShow $ (_ + 1) <$> (Nothing :: Maybe Int)
+  logShow $ Just 1 < Just 2
+  logShow $ compare Nothing (Just 1)
+  logShow $ fromMaybe 0 (firstBig (range 1 10))
+  logShow $ firstBig (range 1 3)
+  logShow $ map show (Just 5 : Nothing : Nil)
+  logShow $ (identity <<< negate) 4 # (_ * 3)
+  report "small" 21
+  report "large" 1000
+  for_ (range 1 3) \i -> log ("item " <> show i)
+  for_ names log
+  forE 0 3 \i -> logShow (i * i)
+  countdown 3
+  n <- pure 41
+  let m = n + 1
+  logShow m
+  when (m == 42) $ log "answer"
+  log "done"

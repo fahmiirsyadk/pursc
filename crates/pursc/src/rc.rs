@@ -73,7 +73,7 @@ impl Rc {
             Rhs::Call(_, a) | Rhs::Alloc(_, a) | Rhs::Clo(_, a) => (a.clone(), vec![]),
             Rhs::Apply(f, x) => (vec![*f, *x], vec![]),
             Rhs::AllocAt(t, _, a) => (std::iter::once(*t).chain(a.iter().copied()).collect(), vec![]),
-            Rhs::Field(x, _) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::PrintInt(x) | Rhs::Print(x) => (vec![], vec![*x]),
+            Rhs::Field(x, _) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::Print(x) => (vec![], vec![*x]),
             Rhs::Set(r, _, v) => (vec![*r, *v], vec![]),
             Rhs::DropSpec { x, .. } => (vec![*x], vec![]),
             Rhs::Block(t) => (self.fv(t).into_iter().collect(), vec![]),
@@ -137,19 +137,21 @@ impl Rc {
                 T::Let(v, Rhs::Field(x, i), bx(wraps.into_iter().rev().fold(out, |k, w| w(k))))
             }
             T::Let(v, r, body) => {
-                if matches!(r, Rhs::Imm(_) | Rhs::PrintInt(_) | Rhs::Print(_) | Rhs::SetGlobal(..)) || matches!(r, Rhs::Prim(op, _) if !op.allocates()) {
+                if matches!(r, Rhs::Imm(_) | Rhs::Print(_) | Rhs::SetGlobal(..)) || matches!(r, Rhs::Prim(op, _) if !op.allocates()) {
                     self.scalar.insert(v);
                 }
                 // Static data and top-level constants are immortal: a reference to one is borrowed, never dropped.
                 let immortal = matches!(r, Rhs::Static(_) | Rhs::Global(_));
                 let mut body = *body;
                 let live = self.fv(&body);
-                let (cons, _) = self.uses(&r);
+                // A block moves in the owned variables it uses last and borrows the ones still live after it.
+                // Borrowed fields are owned inside, since the block does not know their parents.
+                let cons: Vec<V> = match &r {
+                    Rhs::Block(t) => self.fv(t).into_iter().filter(|x| owned.contains(x) && !live.contains(x) || ctx.parent.contains_key(x)).collect(),
+                    r => self.uses(r).0,
+                };
                 let r = match r {
-                    Rhs::Block(t) => {
-                        let o = self.fv(&t);
-                        Rhs::Block(bx(self.rc(*t, o, Ctx { cells: ctx.cells.clone(), ..Ctx::default() })))
-                    }
+                    Rhs::Block(t) => Rhs::Block(bx(self.rc(*t, cons.iter().copied().collect(), Ctx { cells: ctx.cells.clone(), ..Ctx::default() }))),
                     r => r,
                 };
                 let mut pre = Self::dups(&cons, &live, &owned);

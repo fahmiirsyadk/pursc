@@ -13,26 +13,32 @@ use cranelift_module::{default_libcall_names, DataDescription, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::HashMap;
 
-const RUNTIME: [(&str, usize); 15] = [
-    ("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print_int", 1), ("rt_print", 1), ("rt_apply", 2),
-    ("rt_select", 2), ("rt_copy", 1), ("rt_set", 3), ("rt_immortal", 1), ("rt_str_append", 2), ("rt_str_eq", 2),
-    ("rt_str_cmp", 2), ("rt_show_int", 1), ("rt_show_str", 1),
+const RUNTIME: [(&str, usize); 20] = [
+    ("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print", 1), ("rt_apply", 2), ("rt_select", 2),
+    ("rt_copy", 1), ("rt_set", 3), ("rt_immortal", 1), ("rt_str_append", 2), ("rt_str_eq", 2), ("rt_str_cmp", 2),
+    ("rt_show_int", 1), ("rt_show_str", 1), ("rt_pure_e", 1), ("rt_bind_e", 2), ("rt_until_e", 1), ("rt_while_e", 2),
+    ("rt_for_e", 3), ("rt_log_e", 1),
 ];
 const ALLOC: usize = 0;
 const FREE: usize = 1;
 const FREE_RAW: usize = 2;
-const PRINT_INT: usize = 3;
-const PRINT: usize = 4;
-const APPLY: usize = 5;
-const SELECT: usize = 6;
-const COPY: usize = 7;
-const SET: usize = 8;
-const IMMORTAL: usize = 9;
-const STR_APPEND: usize = 10;
-const STR_EQ: usize = 11;
-const STR_CMP: usize = 12;
-const SHOW_INT: usize = 13;
-const SHOW_STR: usize = 14;
+const PRINT: usize = 3;
+const APPLY: usize = 4;
+const SELECT: usize = 5;
+const COPY: usize = 6;
+const SET: usize = 7;
+const IMMORTAL: usize = 8;
+const STR_APPEND: usize = 9;
+const STR_EQ: usize = 10;
+const STR_CMP: usize = 11;
+const SHOW_INT: usize = 12;
+const SHOW_STR: usize = 13;
+const PURE_E: usize = 14;
+const BIND_E: usize = 15;
+const UNTIL_E: usize = 16;
+const WHILE_E: usize = 17;
+const FOR_E: usize = 18;
+const LOG_E: usize = 19;
 /// Reference count of static cells (see the runtime): high enough that it never comes down to 1.
 const IMMORTAL_RC: u64 = 1 << 30;
 
@@ -394,12 +400,6 @@ impl Cg<'_, '_> {
                 self.b.switch_to_block(done);
                 self.b.block_params(done)[0]
             }
-            Rhs::PrintInt(x) => {
-                let xv = self.get(*x);
-                let n = self.b.ins().sshr_imm_s(xv, 1);
-                self.rt(PRINT_INT, &[n]);
-                self.b.ins().iconst(I64, UNIT)
-            }
             Rhs::Print(x) => {
                 let xv = self.get(*x);
                 self.rt(PRINT, &[xv]);
@@ -434,15 +434,9 @@ impl Cg<'_, '_> {
             s.b.ins().bor_imm_s(c, 1)
         };
         let boolean = |s: &mut Self, cc: IntCC| { let c = s.b.ins().icmp(cc, x[0], x[1]); to_bool(s, c) };
-        let ordering = |s: &mut Self, lt: Value, gt: Value| {
-            let (l, g, e) = (s.b.ins().iconst(I64, imm(0)), s.b.ins().iconst(I64, imm(1)), s.b.ins().iconst(I64, imm(2)));
-            let ge = s.b.ins().select(gt, g, e);
-            s.b.ins().select(lt, l, ge)
-        };
-        let str_cmp = |s: &mut Self, cc: IntCC| {
-            let r = s.rt(STR_CMP, x);
-            let c = s.b.ins().icmp_imm_s(cc, r, 0);
-            to_bool(s, c)
+        let ordering = |s: &mut Self, lt: Value, eq: Value| {
+            let ge = s.b.ins().select(eq, x[1], x[2]);
+            s.b.ins().select(lt, x[0], ge)
         };
         match op {
             Op::Add | Op::Sub | Op::Mul => {
@@ -450,7 +444,6 @@ impl Cg<'_, '_> {
                 let n = match op { Op::Add => self.b.ins().iadd(a, b), Op::Sub => self.b.ins().isub(a, b), _ => self.b.ins().imul(a, b) };
                 tag(self, n)
             }
-            Op::Neg => { let a = untag(self, x[0]); let n = self.b.ins().ineg(a); tag(self, n) }
             Op::Div | Op::Mod => {
                 let (a, b) = (untag(self, x[0]), untag(self, x[1]));
                 let zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
@@ -480,26 +473,27 @@ impl Cg<'_, '_> {
             Op::And => self.b.ins().band(x[0], x[1]),
             Op::Or => self.b.ins().bor(x[0], x[1]),
             Op::Not => self.b.ins().bxor_imm_s(x[0], 2),
-            Op::Cmp => {
-                let lt = self.b.ins().icmp(IntCC::SignedLessThan, x[0], x[1]);
-                let gt = self.b.ins().icmp(IntCC::SignedGreaterThan, x[0], x[1]);
-                ordering(self, lt, gt)
+            Op::OrdInt => {
+                let lt = self.b.ins().icmp(IntCC::SignedLessThan, x[3], x[4]);
+                let eq = self.b.ins().icmp(IntCC::Equal, x[3], x[4]);
+                ordering(self, lt, eq)
+            }
+            Op::OrdStr => {
+                let r = self.rt(STR_CMP, &x[3..]);
+                let lt = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+                let eq = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+                ordering(self, lt, eq)
             }
             Op::SAppend => self.rt(STR_APPEND, x),
             Op::SEq => self.rt(STR_EQ, x),
-            Op::SNe => { let r = self.rt(STR_EQ, x); self.b.ins().bxor_imm_s(r, 2) }
-            Op::SLt => str_cmp(self, IntCC::SignedLessThan),
-            Op::SLe => str_cmp(self, IntCC::SignedLessThanOrEqual),
-            Op::SGt => str_cmp(self, IntCC::SignedGreaterThan),
-            Op::SGe => str_cmp(self, IntCC::SignedGreaterThanOrEqual),
-            Op::SCmp => {
-                let r = self.rt(STR_CMP, x);
-                let lt = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
-                let gt = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, r, 0);
-                ordering(self, lt, gt)
-            }
             Op::ShowInt => self.rt(SHOW_INT, x),
             Op::ShowStr => self.rt(SHOW_STR, x),
+            Op::PureE => self.rt(PURE_E, x),
+            Op::BindE => self.rt(BIND_E, x),
+            Op::UntilE => self.rt(UNTIL_E, x),
+            Op::WhileE => self.rt(WHILE_E, x),
+            Op::ForE => self.rt(FOR_E, x),
+            Op::Log => self.rt(LOG_E, x),
         }
     }
 }

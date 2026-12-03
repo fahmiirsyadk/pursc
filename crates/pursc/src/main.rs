@@ -5,9 +5,9 @@ mod lower;
 mod rc;
 
 use anyhow::{bail, Context, Result};
-use std::{path::PathBuf, process::Command, time::Instant};
+use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
-const USAGE: &str = "usage: pursc <Module/corefn.json> -o <output> [--checked] [--dump-ir] [--time]";
+const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--checked] [--dump-ir] [--time]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,8 +16,9 @@ fn main() -> Result<()> {
     let input = args.iter().find(|a| a.ends_with(".json")).context(USAGE)?;
 
     let t0 = Instant::now();
-    let module = corefn::parse(&std::fs::read_to_string(input).with_context(|| format!("reading {input}"))?)?;
-    let prog = lower::lower(&module)?;
+    let modules = corefn::load(Path::new(input))?;
+    let tl = Instant::now();
+    let prog = lower::lower(&modules)?;
     let mut rc = rc::Rc::new(prog.nvars);
     let prog = lower::Program { funcs: prog.funcs.into_iter().map(|f| rc.func(f)).collect(), ..prog };
     if flag("--dump-ir") {
@@ -40,7 +41,7 @@ fn main() -> Result<()> {
     if !status.success() { bail!("linking failed") }
     if flag("--time") {
         let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1e3;
-        eprintln!("pursc: frontend+ir {:.1} ms, codegen {:.1} ms, link {:.1} ms", ms(t0, t1), ms(t1, t2), ms(t2, Instant::now()));
+        eprintln!("pursc: load {:.1} ms, ir {:.1} ms, codegen {:.1} ms, link {:.1} ms", ms(t0, tl), ms(tl, t1), ms(t1, t2), ms(t2, Instant::now()));
     }
     Ok(())
 }

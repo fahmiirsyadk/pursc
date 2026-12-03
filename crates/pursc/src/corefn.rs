@@ -1,14 +1,19 @@
-//! CoreFn JSON (purs 0.15) -> a small owned AST.
-use anyhow::{anyhow, bail, Result};
+//! CoreFn JSON (purs 0.15) -> a small owned AST. Loads a module and everything it imports.
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value as J;
+use std::{collections::HashSet, path::Path};
 
 #[derive(Clone, Debug)]
-pub enum Lit { Int(i64), Bool(bool), Str(String) }
+pub enum Lit { Int(i64), Bool(bool), Str(String), Other(String) }
 
+/// Globals are module-qualified (`Data.Semiring.add`); locals are plain names.
 #[derive(Clone, Debug)]
 pub enum Ex {
     Lit(Lit),
-    Var(Option<String>, String),
+    Var(String),
+    Global(String),
+    /// An immediate word made by the compiler (`unit`, bounds).
+    Raw(i64),
     App(Box<Ex>, Box<Ex>),
     Abs(String, Box<Ex>),
     Case(Vec<Ex>, Vec<Alt>),
@@ -28,14 +33,33 @@ pub enum Body { Plain(Ex), Guarded(Vec<(Ex, Ex)>) }
 #[derive(Clone, Debug)]
 pub enum Binder { Null, Var(String), Lit(Lit), Named(String, Box<Binder>), Ctor(String, Vec<Binder>), Rec(Vec<(String, Binder)>) }
 
-pub struct Module { pub name: String, pub decls: Vec<(String, Ex)> }
+pub struct Module { pub name: String, pub decls: Vec<(String, Ex)>, pub foreign: Vec<String> }
 
-pub fn parse(src: &str) -> Result<Module> {
-    let mut de = serde_json::Deserializer::from_str(src);
+/// The module at `main` and every module it imports, dependencies first. Imports are read from
+/// sibling directories of the output folder (`output/<Module>/corefn.json`).
+pub fn load(main: &Path) -> Result<Vec<Module>> {
+    let out = main.parent().and_then(Path::parent).ok_or_else(|| anyhow!("{} is not in an output folder", main.display()))?;
+    let (mut mods, mut seen) = (vec![], HashSet::new());
+    visit(out, main, &mut seen, &mut mods)?;
+    Ok(mods)
+}
+
+fn visit(out: &Path, file: &Path, seen: &mut HashSet<String>, mods: &mut Vec<Module>) -> Result<()> {
+    let src = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let mut de = serde_json::Deserializer::from_str(&src);
     de.disable_recursion_limit();
     let j: J = de.into_iter().next().ok_or_else(|| anyhow!("empty CoreFn file"))??;
+    let name = qual(&j["moduleName"]);
+    seen.insert(name.clone());
+    for i in arr(&j["imports"])? {
+        let m = qual(&i["moduleName"]);
+        if m == "Prim" || m.starts_with("Prim.") || !seen.insert(m.clone()) { continue }
+        visit(out, &out.join(&m).join("corefn.json"), seen, mods)?;
+    }
     let decls = binds(&j["decls"])?.into_iter().map(|(n, e, _)| (n, e)).collect();
-    Ok(Module { name: qual(&j["moduleName"]), decls })
+    let foreign = arr(&j["foreign"])?.iter().map(s).collect::<Result<_>>()?;
+    mods.push(Module { name, decls, foreign });
+    Ok(())
 }
 
 fn qual(j: &J) -> String {
@@ -73,7 +97,7 @@ fn lit(j: &J) -> Result<Lit> {
         Some("IntLiteral") => Lit::Int(j["value"].as_i64().ok_or_else(|| anyhow!("int"))?),
         Some("BooleanLiteral") => Lit::Bool(j["value"].as_bool().ok_or_else(|| anyhow!("bool"))?),
         Some("StringLiteral") => Lit::Str(s(&j["value"])?),
-        t => bail!("unsupported literal {t:?}"),
+        t => Lit::Other(t.unwrap_or_default().trim_end_matches("Literal").to_string()),
     })
 }
 
@@ -82,7 +106,10 @@ fn expr(j: &J) -> Result<Ex> {
     Ok(match j["type"].as_str().unwrap_or_default() {
         "Literal" if j["value"]["literalType"] == "ObjectLiteral" => Ex::Rec(fields(&j["value"]["value"], expr)?),
         "Literal" => Ex::Lit(lit(&j["value"])?),
-        "Var" => Ex::Var(j["value"].get("moduleName").map(qual), s(&j["value"]["identifier"])?),
+        "Var" => match j["value"].get("moduleName") {
+            Some(m) => Ex::Global(format!("{}.{}", qual(m), s(&j["value"]["identifier"])?)),
+            None => Ex::Var(s(&j["value"]["identifier"])?),
+        },
         "App" if j["abstraction"]["annotation"]["meta"]["metaType"] == "IsNewtype" => expr(&j["argument"])?,
         "App" => Ex::App(b("abstraction")?, b("argument")?),
         "Abs" => Ex::Abs(s(&j["argument"])?, b("body")?),
@@ -116,10 +143,10 @@ fn binder(j: &J) -> Result<Binder> {
         "LiteralBinder" => Binder::Lit(lit(&j["literal"])?),
         "NamedBinder" => Binder::Named(s(&j["identifier"])?, Box::new(binder(&j["binder"])?)),
         "ConstructorBinder" if j["annotation"]["meta"]["metaType"] == "IsNewtype" => binder(&j["binders"][0])?,
-        "ConstructorBinder" => Binder::Ctor(
-            s(&j["constructorName"]["identifier"])?,
-            arr(&j["binders"])?.iter().map(binder).collect::<Result<_>>()?,
-        ),
+        "ConstructorBinder" => {
+            let c = &j["constructorName"];
+            Binder::Ctor(format!("{}.{}", qual(&c["moduleName"]), s(&c["identifier"])?), arr(&j["binders"])?.iter().map(binder).collect::<Result<_>>()?)
+        }
         t => bail!("unsupported binder {t:?}"),
     })
 }
