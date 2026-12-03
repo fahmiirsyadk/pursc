@@ -3,6 +3,7 @@
 //! areas, and `shim` covers the imports that are plain functions in a curried world.
 pub mod aff;
 pub mod array;
+pub mod buffer;
 pub mod core;
 pub mod effect;
 pub mod http;
@@ -18,7 +19,7 @@ use crate::lower::Op;
 /// the request and response records after its arguments (see `http::SERVE_LABELS`).
 pub type Ext = (&'static str, &'static str, usize, bool);
 
-const AREAS: &[&[Ext]] = &[aff::EXT, http::EXT, node::EXT, verify::EXT];
+const AREAS: &[&[Ext]] = &[aff::EXT, http::EXT, node::EXT, buffer::EXT, verify::EXT];
 
 /// Every runtime import, in the order of the runtime's declarations. `Op::Ext` indexes this list.
 pub fn exts() -> impl Iterator<Item = &'static Ext> { AREAS.iter().flat_map(|a| a.iter()) }
