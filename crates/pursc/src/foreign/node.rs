@@ -1,4 +1,5 @@
-//! Node's `path` and `process` modules, implemented in pursrt-ext's node.rs.
+//! Node's `path` and `process` modules, the `EventEmitter` that `Node.Stream` builds on, and `Data.JSDate`, which
+//! `Node.FS.Stats`'s date accessors return.
 use super::{Ext, LIB};
 
 pub const EXT: &[Ext] = &[
@@ -21,4 +22,10 @@ pub const EXT: &[Ext] = &[
     ("Node.Process.exit", "rt_process_exit_ok", 0, false, LIB),
     ("Node.Process.pid", "rt_process_pid", 0, false, LIB),
     ("Node.Process.platformStr", "rt_process_platform", 0, false, LIB),
+    ("Node.EventEmitter.new", "rt_ee_new", 0, false, LIB),
+    ("Node.EventEmitter.unsafeOn", "rt_ee_on", 3, false, LIB),
+    ("Node.EventEmitter.unsafeOff", "rt_ee_off", 3, false, LIB),
+    ("Data.JSDate.toInstantImpl", "rt_date_to_instant", 3, false, LIB),
+    ("Data.JSDate.fromInstant", "rt_date_from_instant", 1, false, LIB),
+    ("Data.JSDate.isValid", "rt_date_is_valid", 1, false, LIB),
 ];

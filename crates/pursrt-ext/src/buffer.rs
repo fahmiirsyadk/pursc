@@ -15,7 +15,7 @@ pub(crate) unsafe fn data<'a>(b: u64) -> &'a [u8] {
     std::slice::from_raw_parts(p, n)
 }
 
-unsafe fn data_mut<'a>(b: u64) -> &'a mut [u8] {
+pub(crate) unsafe fn data_mut<'a>(b: u64) -> &'a mut [u8] {
     let (p, n) = raw(b);
     std::slice::from_raw_parts_mut(p, n)
 }

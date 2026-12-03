@@ -10,7 +10,7 @@
 ## Status
 
 - 17 of the 23 core-package test suites that exist run under pursc with the same output and exit code as Node, and 16 of them leak no cells. See [Conformance corpus](#conformance-corpus).
-- The test programs in `examples/src` (`Tests`, `AffTests`, `ParTests`, `StringTests`) match Node byte for byte, and their `--checked` builds end with 0 live cells.
+- The test programs in `examples/src` (`Tests`, `AffTests`, `ParTests`, `StringTests`, `IoTests`) match Node byte for byte, and their `--checked` builds end with 0 live cells.
 - A hello-world binary is 0.44 MB, stripped.
 
 ## Results
@@ -72,13 +72,14 @@ scripts/corpus.sh        # the conformance corpus below; name packages to run on
 - **Libraries:** `effect`, `console`, `refs`, `st`, `exceptions` (`throwException`/`catchException`), `arrays`, `strings` including `Data.String.Regex`, strict `Data.List`, `ordered-collections`, `record` (`Record.Builder`), `lazy`, `quickcheck`.
 - **Aff:** the unmodified `aff` package on one event loop per worker: `forkAff`/`joinFiber`/`killFiber`, `bracket`, `attempt`, `makeAff`, `delay`, `supervise`, and `parallel`/`sequential` through `ParAff`.
 - **HTTP:** `Pursc.HTTP.serve` (synchronous) and `serveAff` (Aff handler), one worker process per core; `fetchText` is an Aff GET of an `http://` URL over pooled keep-alive connections.
-- **Node-shaped libraries:** `Node.Path`, `Node.Process`, `Node.Buffer` and most of `Node.FS`, in a separate archive (`pursrt-ext`) that a program links only when it uses them.
+- **Native IO:** `Pursc.IO` reads and writes files and directories, stdin, stdout and stderr, and TCP sockets. Every call is an `Aff`, and failures arrive on Aff's error channel.
+- **Node-shaped libraries:** `Node.Path`, `Node.Process`, `Node.Buffer`, `Node.FS` (Sync, Async, Aff and streams) and `Node.EventEmitter`, in a separate archive (`pursrt-ext`) that a program links only when it uses them.
 
 ## Not yet
 
 - Recursive value bindings such as `Control.Lazy.fix`, which the `lists` and `aff` test suites use.
 - Packages that ship their own JavaScript FFI. Only the foreigns built into pursc are available.
-- `Node.FS` symlinks, descriptors and streams; `Node.Buffer.slice` copies where Node shares memory.
+- `Node.Buffer.slice` copies where Node shares memory, and a pursc `Error` carries no stack trace.
 - Cycles are not collected, so a self-referential value (`Ref.newWithSelf`) leaks. A caught `throwException` leaks the cells of the frames it skips; errors raised in `Aff` do not.
 - TLS for `fetchText`, a version solver for packages outside a package set, and `pursc add`.
 
@@ -88,7 +89,7 @@ Anything unsupported fails at compile time with a message naming the construct o
 
 `scripts/corpus.sh` runs the test suites of 33 core packages. Each is cloned at the tag registry 77.10.1 pins and its test `Main` built with spago and purs 0.15.16. pursc compiles it with `--checked`, and the binary's output and exit code are compared with Node's. Results go to the gitignored `corpus/results.md`.
 
-Ten packages have no `test/` directory at their tag: maybe, tuples, exceptions, assert, newtype, identity, lazy, bifunctors, functions and node-process. The other 23, at 4.3a:
+Ten packages have no `test/` directory at their tag: maybe, tuples, exceptions, assert, newtype, identity, lazy, bifunctors, functions and node-process. The other 23, at 4.4b:
 
 | Package | Status |
 |---|---|
@@ -98,5 +99,5 @@ Ten packages have no `test/` directory at their tag: maybe, tuples, exceptions, 
 | lists, aff | `Control.Lazy.fix` needs recursive value bindings |
 | arrays | missing foreign `Test.Data.UndefinedOr.defined` |
 | foldable-traversable, parallel | the test ships its own JS FFI |
-| node-fs | missing foreign `Node.FS.Sync.symlinkSyncImpl` |
+| node-fs | exit code matches; output differs only in Node's stack trace and in wall-clock times of files the test writes; 41 cells live after 6 caught throws |
 | node-buffer | runs, but `slice` copies where Node shares |

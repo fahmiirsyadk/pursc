@@ -24,10 +24,10 @@ flowchart LR
 | [pursc/src/foreign/](../crates/pursc/src/foreign/) | The foreign imports, one file per area: `core` (Booleans, coercions, shims), `number`, `string`, `array`, `effect`, `aff` (Aff, exceptions, `Partial`), `node`, `buffer`, `fs`, `http`. `mod.rs` chains them in `lookup`, and each runtime import is an `Ext` entry in its area: name, symbol, arity, whether it also takes the labels of the records it reads, and the library that provides it. |
 | [crates/registry.rs](../crates/registry.rs) | Every heap tag and every record label whose number the runtime reads, shared by all three crates through `include!`, with compile-time checks that no tag or label repeats. |
 | [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, entry point and a 1 GB-stack main thread. |
-| [pursrt/src/string.rs](../crates/pursrt/src/string.rs), [array.rs](../crates/pursrt/src/array.rs), [number.rs](../crates/pursrt/src/number.rs), [effect.rs](../crates/pursrt/src/effect.rs), [aff.rs](../crates/pursrt/src/aff.rs) | The language's own foreigns: UTF-8 strings, arrays, Int and Number, `Effect` with console output, and `Aff` with its fiber run loop, event loop and timers. |
+| [pursrt/src/string.rs](../crates/pursrt/src/string.rs), [array.rs](../crates/pursrt/src/array.rs), [number.rs](../crates/pursrt/src/number.rs), [effect.rs](../crates/pursrt/src/effect.rs), [aff.rs](../crates/pursrt/src/aff.rs), [date.rs](../crates/pursrt/src/date.rs) | The language's own foreigns: UTF-8 strings, arrays, Int and Number, `Effect` with console output, `Aff` with its fiber run loop, event loop and timers, and `Data.Date`/`Data.DateTime`'s calendar arithmetic. |
 | [pursrt/src/abi.rs](../crates/pursrt/src/abi.rs) | The C ABI the external libraries build on, and nothing else new. |
 | [pursrt-ext/src/sys.rs](../crates/pursrt-ext/src/sys.rs) | The same ABI, declared by hand: the external library depends on no Rust crate of the core. |
-| [pursrt-ext/src/](../crates/pursrt-ext/src/) | The libraries a program links only when it uses them: `node` (path and process), `buffer`, `fs`, `http`. |
+| [pursrt-ext/src/](../crates/pursrt-ext/src/) | The libraries a program links only when it uses them: `node` (path, process, `EventEmitter`), `buffer`, `fs`, `stream` (file streams), `io` (`Pursc.IO`) and `http`. |
 
 ## Libraries
 
@@ -35,7 +35,7 @@ Two static libraries, and the compiler decides which to link.
 
 - **`pursrt`** is the language: cells and reference counting, closures, numbers, strings, arrays, records, ADTs,
   dictionaries, `Effect`, `Aff`, nullable and lazy. Every program links it.
-- **`pursrt-ext`** is everything Node-shaped: `path`, `process`, `buffer`, `fs` and `Pursc.HTTP`. A program links it
+- **`pursrt-ext`** is everything Node-shaped plus the native IO surface: `path`, `process`, `buffer`, `fs`, `EventEmitter` and the file streams, `Pursc.IO` and `Pursc.HTTP`. A program links it
   only when a reachable foreign comes from it, and then only the objects it pulls in survive `--gc-sections`.
 
 The boundary is the C ABI, not a Rust dependency. `pursrt-ext` declares the core functions it calls in its own
@@ -161,6 +161,29 @@ There is no garbage collector. `rc.rs` places every `dup` and `drop` at compile 
   building this, and `--checked` builds catch it.
 - **Numbers.** A Number is a boxed f64 cell, not an immediate, so every Int stays a tagged word. Only literals and
   `delay` are supported; arithmetic on Number is a compile error.
+
+## Files, sockets and the standard streams
+
+`pursrt-ext`'s `fs.rs` implements all of `Node.FS`: `Sync`, `Async`, `Aff`, `Stats`, and the file streams. Both
+faces share one `enum Job` — plain Rust data built from the arguments on the program's thread — and one
+`fn run`, the only place a file system call happens.
+
+- **`Sync`** runs its job where it is called.
+- **`Async`** sends its job to a single file-system thread and gets the result back on the event loop, where it
+  becomes a cell and calls the callback. So a slow file never holds the loop, no PureScript value ever crosses a
+  thread, and the callbacks arrive in issue order. Node's threadpool interleaves them instead, which is the one
+  place the two backends can disagree.
+- **`Aff`** is `makeAff` over `Async`, unchanged from the package.
+
+A failure is an `Error` cell: `rt_throw` builds one and throws it, so `catchException`, `try` and Aff's error
+channel all see Node's errno text. A file stream is an emitter cell (tag `0xFFB7`) holding a listener array, a kind,
+its path and an open descriptor; `Node.EventEmitter` and `Node.Stream` both address that cell, so `pipe` is a copy
+of the file on the event loop followed by `finish` on the target and `end` on the source.
+
+`Pursc.IO` is the surface that is not Node-shaped: `readFile`, `writeFile`, `appendFile`, the directory calls, the
+three standard streams and TCP sockets, each an `Aff`. Its foreigns take a result callback and an error callback,
+and `Pursc.IO`'s PureScript half turns the pair into `makeAff`, so a failure arrives in Aff's error channel and
+nothing unwinds.
 
 ## HTTP server
 

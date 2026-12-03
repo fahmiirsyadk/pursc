@@ -61,6 +61,14 @@ pub unsafe extern "C-unwind" fn rt_cap(f: u64, i: u64) -> u64 { effect::cap(f, i
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_uncaught(p: *const u8, n: u64) -> ! { effect::uncaught(std::slice::from_raw_parts(p, n as usize)) }
 
+/// Throws an `Error` carrying `msg`, as `Effect.Exception.throwException` does: the nearest handler catches it, or the
+/// process ends. The external libraries report Node's failures this way.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_throw(p: *const u8, n: u64) -> ! {
+    let msg = string::new_str(&[std::slice::from_raw_parts(p, n as usize)]);
+    effect::throw(aff::rt_error(msg))
+}
+
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_stats_from_here() { crate::stats_from_here() }
 

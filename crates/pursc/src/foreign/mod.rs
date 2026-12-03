@@ -5,9 +5,11 @@ pub mod aff;
 pub mod array;
 pub mod buffer;
 pub mod core;
+pub mod date;
 pub mod effect;
 pub mod fs;
 pub mod http;
+pub mod io;
 pub mod lazy;
 pub mod node;
 pub mod nullable;
@@ -24,10 +26,11 @@ use crate::lower::Op;
 /// it. `None` is pursrt, which every program links; a named library is linked only when a program uses it.
 pub type Ext = (&'static str, &'static str, usize, bool, Option<&'static str>);
 
-/// The library that provides the Node-shaped areas: `path`, `process`, `buffer`, `fs` and `http`.
+/// The library that provides the Node-shaped areas and the native IO surface: `path`, `process`, `buffer`, `fs`,
+/// `http` and `Pursc.IO`.
 pub const LIB: Option<&'static str> = Some("pursrt-ext");
 
-const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, effect::EXT, http::EXT, lazy::EXT, number::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
+const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, lazy::EXT, number::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
 
 /// The record argument an import consumes, if it does (see `record::CONSUMES`).
 pub fn consumed(i: usize) -> Option<usize> { record::CONSUMES.iter().find(|c| c.0 == ext(i).0).map(|c| c.1) }
