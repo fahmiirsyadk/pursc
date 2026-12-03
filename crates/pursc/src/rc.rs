@@ -43,7 +43,7 @@ impl Rc {
     pub fn new(nvars: V) -> Self { Rc { joins: HashMap::new(), scalar: HashSet::new(), tokens: HashSet::new(), nv: nvars } }
 
     pub fn func(&mut self, f: Func) -> Func {
-        let owned = f.params.iter().copied().collect();
+        let owned = f.params.iter().copied().skip(usize::from(f.closure)).collect();
         Func { body: self.rc(f.body, owned, Ctx::default()), ..f }
     }
 
@@ -69,7 +69,8 @@ impl Rc {
         match r {
             Rhs::Imm(_) | Rhs::PrintStr(_) => (vec![], vec![]),
             Rhs::Prim(_, a) => (vec![], a.clone()),
-            Rhs::Call(_, a) | Rhs::Alloc(_, a) => (a.clone(), vec![]),
+            Rhs::Call(_, a) | Rhs::Alloc(_, a) | Rhs::Clo(_, a) => (a.clone(), vec![]),
+            Rhs::Apply(f, x) => (vec![*f, *x], vec![]),
             Rhs::AllocAt(t, _, a) => (std::iter::once(*t).chain(a.iter().copied()).collect(), vec![]),
             Rhs::Field(x, _) | Rhs::PrintInt(x) => (vec![], vec![*x]),
             Rhs::DropSpec { x, .. } => (vec![*x], vec![]),
@@ -169,7 +170,7 @@ impl Rc {
                 let mut wraps = vec![];
                 for d in owned.iter().filter(|d| **d != x).copied().collect::<Vec<_>>() { self.drop_var(d, &live, &mut ctx, None, &mut wraps); }
                 let out = wraps.into_iter().rev().fold(T::Ret(x), |k, w| w(k));
-                if ctx.parent.contains_key(&x) { T::Dup(x, bx(out)) } else { out }
+                if owned.contains(&x) { out } else { T::Dup(x, bx(out)) }
             }
             T::Tail(mut r) => {
                 let (cons, _) = self.uses(&r);

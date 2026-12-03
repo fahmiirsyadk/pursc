@@ -1,8 +1,8 @@
 //! AST -> Native IR: ANF, uncurried saturated calls, dictionary methods resolved to
-//! primitive ops, pattern matching compiled to tests + join points.
+//! primitive ops, pattern matching compiled to tests + join points, closures.
 use crate::corefn::*;
 use anyhow::{anyhow, bail, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 pub type V = u32;
 pub type Jn = u32;
@@ -15,6 +15,8 @@ pub enum Rhs {
     Imm(i64),
     Prim(Op, Vec<V>),
     Call(usize, Vec<V>),
+    Clo(usize, Vec<V>),
+    Apply(V, V),
     Alloc(u16, Vec<V>),
     AllocAt(V, u16, Vec<V>),
     Field(V, u16),
@@ -40,7 +42,7 @@ pub enum T {
     Fail,
 }
 
-pub struct Func { pub name: String, pub params: Vec<V>, pub body: T }
+pub struct Func { pub name: String, pub params: Vec<V>, pub body: T, pub closure: bool }
 pub struct Program { pub funcs: Vec<Func>, pub strings: Vec<String>, pub nvars: V }
 
 pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
@@ -51,8 +53,26 @@ pub const UNIT: i64 = imm(0);
 pub fn bx(t: T) -> Box<T> { Box::new(t) }
 
 enum G { Fn(usize, usize), Alias(Ex), Ctor(u16, u16) }
+/// A top-level function or constructor that can be called saturated, or partially applied.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Callee { Fn(usize, usize), Ctor(u16, usize) }
 type Env = HashMap<String, V>;
 type B = Vec<(V, Rhs)>;
+
+impl Callee {
+    fn arity(self) -> usize { match self { Callee::Fn(_, ar) | Callee::Ctor(_, ar) => ar } }
+}
+
+struct Lw {
+    m: String,
+    g: HashMap<String, G>,
+    nv: V,
+    nj: Jn,
+    strings: Vec<String>,
+    top: usize,
+    extra: Vec<Func>,
+    stages: HashMap<(Callee, usize), usize>,
+}
 
 fn wrap(b: B, t: T) -> T { b.into_iter().rev().fold(t, |k, (v, r)| T::Let(v, r, bx(k))) }
 
@@ -67,7 +87,45 @@ fn rebuild(h: Ex, args: Vec<Ex>) -> Ex { args.into_iter().fold(h, |f, a| Ex::App
 
 fn is_dict(e: &Ex, names: &[&str]) -> bool { matches!(e, Ex::Var(Some(_), d) if names.contains(&d.as_str())) }
 
-/// Type-class methods we compile to primitives, with the dictionaries they accept.
+fn binder_names(b: &Binder, out: &mut Vec<String>) {
+    match b {
+        Binder::Null | Binder::Lit(_) => {}
+        Binder::Var(n) => out.push(n.clone()),
+        Binder::Named(n, p) => { out.push(n.clone()); binder_names(p, out) }
+        Binder::Ctor(_, bs) => for x in bs { binder_names(x, out) },
+    }
+}
+
+/// Collects the local variables of `e` that are not bound inside it.
+fn free(e: &Ex, bound: &mut Vec<String>, out: &mut BTreeSet<String>) {
+    match e {
+        Ex::Lit(_) | Ex::Ctor(..) | Ex::Var(Some(_), _) => {}
+        Ex::Var(None, n) => { if !bound.contains(n) { out.insert(n.clone()); } }
+        Ex::App(f, a) => { free(f, bound, out); free(a, bound, out) }
+        Ex::Abs(x, b) => { bound.push(x.clone()); free(b, bound, out); bound.pop(); }
+        Ex::Let(bs, body) => {
+            let n = bound.len();
+            bound.extend(bs.iter().map(|(x, _)| x.clone()));
+            for (_, x) in bs { free(x, bound, out) }
+            free(body, bound, out);
+            bound.truncate(n);
+        }
+        Ex::Case(ss, alts) => {
+            for s in ss { free(s, bound, out) }
+            for a in alts {
+                let n = bound.len();
+                for b in &a.binders { binder_names(b, bound) }
+                match &a.body {
+                    Body::Plain(x) => free(x, bound, out),
+                    Body::Guarded(gs) => for (g, x) in gs { free(g, bound, out); free(x, bound, out) },
+                }
+                bound.truncate(n);
+            }
+        }
+    }
+}
+
+/// Expands a dictionary method to a primitive op, with the dictionaries it accepts.
 fn method(m: &str, n: &str) -> Option<(&'static [&'static str], Op)> {
     const INT: &[&str] = &["semiringInt", "ringInt", "euclideanRingInt", "ordInt"];
     const EQ: &[&str] = &["eqInt", "eqBoolean"];
@@ -94,10 +152,8 @@ fn method(m: &str, n: &str) -> Option<(&'static [&'static str], Op)> {
     })
 }
 
-struct Lw { m: String, g: HashMap<String, G>, nv: V, nj: Jn, strings: Vec<String> }
-
 pub fn lower(m: &Module) -> Result<Program> {
-    let mut lw = Lw { m: m.name.clone(), g: HashMap::new(), nv: 0, nj: 0, strings: vec![] };
+    let mut lw = Lw { m: m.name.clone(), g: HashMap::new(), nv: 0, nj: 0, strings: vec![], top: 0, extra: vec![], stages: HashMap::new() };
     let mut tags: HashMap<&str, u16> = HashMap::new();
     let mut fns = vec![];
     for (name, e) in &m.decls {
@@ -118,19 +174,21 @@ pub fn lower(m: &Module) -> Result<Program> {
             _ => { lw.g.insert(name.clone(), G::Alias(e.clone())); }
         }
     }
+    lw.top = fns.len();
     let mut funcs = vec![];
     for (name, e) in fns {
         let (mut env, mut params, mut b) = (Env::new(), vec![], e);
         while let Ex::Abs(a, x) = b { let v = lw.fresh(); env.insert(a.clone(), v); params.push(v); b = x; }
         let body = lw.tail(b, &env).map_err(|err| anyhow!("in {name}: {err}"))?;
-        funcs.push(Func { name: format!("ps_{}", name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")), params, body });
+        funcs.push(Func { name: format!("ps_{}", name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")), params, body, closure: false });
     }
     let main = &m.decls.iter().find(|(n, _)| n == "main").ok_or_else(|| anyhow!("no main"))?.1;
     let mut b = vec![];
     lw.eff(main, &Env::new(), &mut b).map_err(|err| anyhow!("in main: {err}"))?;
     let u = lw.fresh();
     b.push((u, Rhs::Imm(UNIT)));
-    funcs.push(Func { name: "pursc_main".into(), params: vec![], body: wrap(b, T::Ret(u)) });
+    funcs.extend(lw.extra);
+    funcs.push(Func { name: "pursc_main".into(), params: vec![], body: wrap(b, T::Ret(u)), closure: false });
     Ok(Program { funcs, strings: lw.strings, nvars: lw.nv })
 }
 
@@ -170,7 +228,7 @@ impl Lw {
                 let t = self.tail(e, env)?;
                 Ok(self.bind(b, Rhs::Block(bx(t))))
             }
-            Ex::Abs(..) => bail!("lambdas / closures are not supported yet"),
+            Ex::Abs(x, body) => self.closure(None, x, body, env, b),
             _ => match self.app(e, env, b)? {
                 Ok(r) => Ok(self.bind(b, r)),
                 Err(v) => Ok(v),
@@ -182,18 +240,18 @@ impl Lw {
     fn app(&mut self, e: &Ex, env: &Env, b: &mut B) -> Result<std::result::Result<Rhs, V>> {
         let (h, args) = spine(&self.resolve(e));
         let Ex::Var(Some(m), n) = &h else {
-            if args.is_empty() { return Ok(Err(self.val(&h, env, b)?)) }
-            bail!("higher-order application is not supported yet");
+            let f = self.val(&h, env, b)?;
+            return self.apply(f, &args, env, b);
         };
         if m == "Data.Boolean" && n == "otherwise" { return Ok(Ok(Rhs::Imm(TRUE))) }
         if *m == self.m {
-            return match self.g.get(n) {
-                Some(&G::Fn(i, ar)) if args.len() == ar => Ok(Ok(Rhs::Call(i, self.vals(&args, env, b)?))),
-                Some(&G::Ctor(t, 0)) if args.is_empty() => Ok(Ok(Rhs::Imm(imm(t as i64)))),
-                Some(&G::Ctor(t, nf)) if args.len() == nf as usize => Ok(Ok(Rhs::Alloc(t, self.vals(&args, env, b)?))),
-                Some(_) => bail!("partial application of {n} is not supported yet"),
-                None => bail!("unknown {n}"),
+            let callee = match self.g.get(n) {
+                Some(&G::Fn(i, ar)) => Callee::Fn(i, ar),
+                Some(&G::Ctor(t, 0)) if args.is_empty() => return Ok(Ok(Rhs::Imm(imm(t as i64)))),
+                Some(&G::Ctor(t, nf)) => Callee::Ctor(t, nf as usize),
+                _ => bail!("unknown {n}"),
             };
+            return self.global(callee, &args, env, b);
         }
         if let Some((dicts, op)) = method(m, n) {
             let arity = if matches!(op, Op::Neg | Op::Not) { 1 } else { 2 };
@@ -201,6 +259,93 @@ impl Lw {
             return Ok(Ok(Rhs::Prim(op, self.vals(&args[1..], env, b)?)));
         }
         bail!("unsupported reference {m}.{n}")
+    }
+
+    /// Saturated calls are direct; fewer arguments build a closure over the stage that waits for the rest;
+    /// extra arguments apply the call's result.
+    fn global(&mut self, c: Callee, args: &[Ex], env: &Env, b: &mut B) -> Result<std::result::Result<Rhs, V>> {
+        let ar = c.arity();
+        if args.len() < ar {
+            let caps = self.vals(args, env, b)?;
+            return Ok(Ok(Rhs::Clo(self.stage(c, args.len()), caps)));
+        }
+        let (now, rest) = args.split_at(ar);
+        let vs = self.vals(now, env, b)?;
+        let r = match c { Callee::Fn(i, _) => Rhs::Call(i, vs), Callee::Ctor(t, _) => Rhs::Alloc(t, vs) };
+        if rest.is_empty() { return Ok(Ok(r)) }
+        let f = self.bind(b, r);
+        self.apply(f, rest, env, b)
+    }
+
+    /// Applies a closure to each argument in turn; the last application is left as the result.
+    fn apply(&mut self, mut f: V, args: &[Ex], env: &Env, b: &mut B) -> Result<std::result::Result<Rhs, V>> {
+        let Some((last, init)) = args.split_last() else { return Ok(Err(f)) };
+        for a in init {
+            let x = self.val(a, env, b)?;
+            f = self.bind(b, Rhs::Apply(f, x));
+        }
+        let x = self.val(last, env, b)?;
+        Ok(Ok(Rhs::Apply(f, x)))
+    }
+
+    /// A closure over `x -> body`. Captures the free locals of the body; `me` names the closure itself
+    /// inside its own body (recursive local functions), which refers to the environment instead of a capture.
+    fn closure(&mut self, me: Option<&str>, x: &str, body: &Ex, env: &Env, b: &mut B) -> Result<V> {
+        let mut bound = vec![x.to_string()];
+        bound.extend(me.map(String::from));
+        let mut fv = BTreeSet::new();
+        free(body, &mut bound, &mut fv);
+        let caps: Vec<(String, V)> = fv.into_iter().filter_map(|n| env.get(&n).map(|&v| (n, v))).collect();
+        let idx = self.top + self.extra.len();
+        self.extra.push(Func { name: String::new(), params: vec![], body: T::Fail, closure: true });
+        let (ev, xv) = (self.fresh(), self.fresh());
+        let mut inner = Env::new();
+        let mut loads = vec![];
+        for (i, (n, _)) in caps.iter().enumerate() {
+            let f = self.fresh();
+            loads.push((f, Rhs::Field(ev, i as u16 + 1)));
+            inner.insert(n.clone(), f);
+        }
+        if let Some(s) = me { inner.insert(s.to_string(), ev); }
+        inner.insert(x.to_string(), xv);
+        let t = self.tail(body, &inner)?;
+        self.extra[idx - self.top] = Func { name: format!("pursc_lam{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true };
+        Ok(self.bind(b, Rhs::Clo(idx, caps.into_iter().map(|(_, v)| v).collect())))
+    }
+
+    /// The code of a partially applied `c` that has `k` arguments: a closure taking the next argument.
+    fn stage(&mut self, c: Callee, k: usize) -> usize {
+        if let Some(&i) = self.stages.get(&(c, k)) { return i }
+        let idx = self.top + self.extra.len();
+        self.stages.insert((c, k), idx);
+        self.extra.push(Func { name: String::new(), params: vec![], body: T::Fail, closure: true });
+        let (ev, xv) = (self.fresh(), self.fresh());
+        let caps: Vec<V> = (0..k).map(|_| self.fresh()).collect();
+        let mut loads: B = caps.iter().enumerate().map(|(i, &v)| (v, Rhs::Field(ev, i as u16 + 1))).collect();
+        let mut args = caps;
+        args.push(xv);
+        let t = if k + 1 == c.arity() {
+            T::Tail(match c { Callee::Fn(i, _) => Rhs::Call(i, args), Callee::Ctor(t, _) => Rhs::Alloc(t, args) })
+        } else {
+            let f = self.fresh();
+            loads.push((f, Rhs::Clo(self.stage(c, k + 1), args)));
+            T::Ret(f)
+        };
+        self.extra[idx - self.top] = Func { name: format!("pursc_stage{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true };
+        idx
+    }
+
+    /// `let` bindings in order. A function binding may refer to itself.
+    fn binds(&mut self, bs: &[(String, Ex)], env: &Env, b: &mut B) -> Result<Env> {
+        let mut env = env.clone();
+        for (n, e) in bs {
+            let v = match e {
+                Ex::Abs(x, body) => self.closure(Some(n.as_str()), x, body, &env, b)?,
+                _ => self.val(e, &env, b)?,
+            };
+            env.insert(n.clone(), v);
+        }
+        Ok(env)
     }
 
     fn tail(&mut self, e: &Ex, env: &Env) -> Result<T> {
@@ -211,16 +356,12 @@ impl Lw {
                 self.chain(alts, &vs, env)?
             }
             Ex::Let(bs, body) => {
-                let mut env = env.clone();
-                for (n, e) in bs {
-                    let v = self.val(e, &env, &mut b)?;
-                    env.insert(n.clone(), v);
-                }
+                let env = self.binds(bs, env, &mut b)?;
                 self.tail(body, &env)?
             }
             Ex::Lit(_) | Ex::Var(None, _) | Ex::Abs(..) => T::Ret(self.val(e, env, &mut b)?),
             _ => match self.app(e, env, &mut b)? {
-                Ok(r @ (Rhs::Call(..) | Rhs::Alloc(..))) => T::Tail(r),
+                Ok(r @ (Rhs::Call(..) | Rhs::Alloc(..) | Rhs::Apply(..))) => T::Tail(r),
                 Ok(r) => { let v = self.bind(&mut b, r); T::Ret(v) }
                 Err(v) => T::Ret(v),
             },
@@ -281,8 +422,12 @@ impl Lw {
         Ok(wrap(b, T::If(c, bx(then), bx(els))))
     }
 
-    /// `main`: a sequence of `log` / `logShow` effects joined by `discard`.
+    /// `main`: a sequence of `log` / `logShow` effects joined by `discard`, with `let` bindings.
     fn eff(&mut self, e: &Ex, env: &Env, b: &mut B) -> Result<()> {
+        if let Ex::Let(bs, body) = e {
+            let env = self.binds(bs, env, b)?;
+            return self.eff(body, &env, b);
+        }
         let (h, args) = spine(&self.resolve(e));
         let Ex::Var(Some(m), n) = &h else { bail!("unsupported effect") };
         match (m.as_str(), n.as_str(), args.as_slice()) {

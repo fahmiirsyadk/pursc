@@ -13,13 +13,16 @@ use cranelift_module::{default_libcall_names, DataDescription, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::HashMap;
 
-const RUNTIME: [(&str, usize); 5] =
-    [("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print_int", 1), ("rt_print_str", 2)];
+const RUNTIME: [(&str, usize); 6] =
+    [("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print_int", 1), ("rt_print_str", 2), ("rt_apply", 2)];
 const ALLOC: usize = 0;
 const FREE: usize = 1;
 const FREE_RAW: usize = 2;
 const PRINT_INT: usize = 3;
 const PRINT_STR: usize = 4;
+const APPLY: usize = 5;
+/// Tag of closure cells `[rc | CLO | 1 + ncaptured][code address, raw][captured...]`.
+const CLO: u16 = 0xFFFF;
 
 /// `inline_alloc`: pop/push the runtime free lists in generated code (fast). Off routes every
 /// allocation and free through the runtime, which keeps exact counts for leak checking.
@@ -271,6 +274,20 @@ impl Cg<'_, '_> {
                 let p = self.alloc(*tag, a.len());
                 self.store_fields(p, a);
                 p
+            }
+            Rhs::Clo(f, caps) => {
+                let p = self.alloc(CLO, caps.len() + 1);
+                let code = self.b.ins().func_addr(I64, self.callees[*f]);
+                self.b.ins().store(F, code, p, 8);
+                for (i, a) in caps.iter().enumerate() {
+                    let x = self.get(*a);
+                    self.b.ins().store(F, x, p, 16 + 8 * i as i32);
+                }
+                p
+            }
+            Rhs::Apply(f, x) => {
+                let (fv, xv) = (self.get(*f), self.get(*x));
+                self.rt(APPLY, &[fv, xv])
             }
             Rhs::AllocAt(tok, tag, a) => {
                 let tv = self.get(*tok);

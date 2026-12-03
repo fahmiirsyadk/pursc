@@ -17,7 +17,7 @@ flowchart LR
 | File | Role |
 |---|---|
 | [crates/pursc/src/corefn.rs](crates/pursc/src/corefn.rs) | CoreFn JSON → AST |
-| [crates/pursc/src/lower.rs](crates/pursc/src/lower.rs) | AST → Native IR (ANF, uncurried calls, dictionary methods → primops, pattern matching → tests + join points) |
+| [crates/pursc/src/lower.rs](crates/pursc/src/lower.rs) | AST → Native IR (ANF, saturated direct calls, closures and partial application, dictionary methods → primops, pattern matching → tests + join points) |
 | [crates/pursc/src/rc.rs](crates/pursc/src/rc.rs) | Perceus pass: precise dup/drop, borrowed fields, drop specialization, cell reuse |
 | [crates/pursc/src/codegen.rs](crates/pursc/src/codegen.rs) | Native IR → Cranelift → object file; inline refcount and free-list fast paths |
 | [crates/pursrt/src/lib.rs](crates/pursrt/src/lib.rs) | Runtime: allocator, refcount slow paths, printing, 1 GB-stack main thread |
@@ -42,13 +42,14 @@ Flags: `--time` (phase timings), `--dump-ir` (IR after the rc pass), `--checked`
 - **Values** are one 64-bit word. Odd = immediate (`Int n` is `n<<1|1`, Booleans, nullary constructors); even = pointer to a heap cell `[rc:u32 | tag:u16 | nfields:u16][fields…]`.
 - **Int semantics** follow PureScript: 32-bit wrapping, Euclidean `div`/`mod`, division by zero is 0.
 - **No GC.** The rc pass decides every increment and decrement at compile time: values die at their last use, fields read during pattern matching are borrowed (failed alternatives cost nothing), a dying unique cell hands its fields over without touching their counts, and its memory is reused by the next same-sized constructor.
+- **Closures** are cells tagged `0xFFFF`: `[header][code address, not refcounted][captured values…]`. Every function value takes one argument at a time: a lambda's code receives its environment borrowed and the argument owned, and `rt_apply` calls an unknown function, then releases the closure. Captured values are duplicated when a closure is built, read as borrowed fields inside its body, and duplicated again when returned or stored. Partial application of a top-level function or constructor builds a closure over a generated stage function; a local `let`/`where` function captures its free variables, and a self-reference inside its own body reads the environment instead of capturing itself, so there are no reference cycles.
 - **Tail calls** to the same function become loops; other recursion runs on a 1 GB lazily committed stack.
 
 ## Supported subset
 
-Single module · top-level functions (saturated calls) · `Int`, `Boolean` and their `Semiring`/`Ring`/`EuclideanRing`/`Eq`/`Ord`/`HeytingAlgebra` methods · ADTs and nested patterns, literals, guards, `let`, `case`, `if` · `main` as `log "…"` / `log (show <Int>)` / `logShow` joined by `do`.
+Single module · top-level functions (saturated direct calls, partial and over-application, passing them as values) · lambdas capturing their free variables · local `let`/`where` functions, including self-recursive ones · closures stored in ADT fields and returned from functions · `Int`, `Boolean` and their `Semiring`/`Ring`/`EuclideanRing`/`Eq`/`Ord`/`HeytingAlgebra` methods · ADTs and nested patterns, literals, guards, `let`, `case`, `if` · `main` as `log "…"` / `log (show <Int>)` / `logShow` joined by `do`.
 
-Not yet: lambdas/closures, partial application, higher-order functions, type classes beyond the built-in Int/Boolean instances, records, strings, arrays, imports of other user modules, `Aff`. Unsupported code fails at compile time with a message naming the construct.
+Not yet: mutually recursive local functions, self tail-call loops for local functions (they recurse through `rt_apply`), type classes beyond the built-in Int/Boolean instances, records, strings, arrays, imports of other user modules, `Aff`. Unsupported code fails at compile time with a message naming the construct.
 
 ## Results (fah-void, 8 cores, load average ≈ 6)
 
@@ -59,7 +60,7 @@ Not yet: lambdas/closures, partial application, higher-order functions, type cla
 | Compile, after `purs` | **≈ 20 ms + ≈ 0.2–0.3 s link** | ≈ 25 s backend + 1–3.5 min cargo | < 1 s |
 | Binary size (stripped) | **≈ 0.36 MB** | ≈ 0.8 MB | needs Node |
 
-`scripts/test.sh` passes: all 16 output lines of `Tests.purs` match Node byte for byte, and the checked build ends with 0 live cells. Node needs `--stack-size` and `ulimit -s unlimited` for the 100,000-element list test that the native binary runs as is.
+`scripts/test.sh` passes: all 32 output lines of `Tests.purs` match Node byte for byte, and the checked build ends with 0 live cells. Node needs `--stack-size` and `ulimit -s unlimited` for the 100,000-element list test that the native binary runs as is.
 
 ## What the numbers say
 

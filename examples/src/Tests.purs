@@ -62,6 +62,71 @@ collatz :: Int -> Int -> Int
 collatz 1 steps = steps
 collatz n steps = collatz (if n `mod` 2 == 0 then n `div` 2 else 3 * n + 1) (steps + 1)
 
+data Ls a = Emp | Ext a (Ls a)
+data Pt = Pt Int Int
+data Fns = Fns (Int -> Int)
+
+toLs :: Int -> Int -> Ls Int
+toLs a b = if a > b then Emp else Ext a (toLs (a + 1) b)
+
+myMap :: forall a b. (a -> b) -> Ls a -> Ls b
+myMap _ Emp = Emp
+myMap f (Ext x xs) = Ext (f x) (myMap f xs)
+
+myFoldr :: forall a b. (a -> b -> b) -> b -> Ls a -> b
+myFoldr _ z Emp = z
+myFoldr f z (Ext x xs) = f x (myFoldr f z xs)
+
+myFilter :: forall a. (a -> Boolean) -> Ls a -> Ls a
+myFilter _ Emp = Emp
+myFilter p (Ext x xs) = if p x then Ext x (myFilter p xs) else myFilter p xs
+
+lsSum :: Ls Int -> Int
+lsSum xs = myFoldr (\x acc -> x + acc) 0 xs
+
+comp :: forall a b c. (b -> c) -> (a -> b) -> a -> c
+comp f g x = f (g x)
+
+flip' :: forall a b c. (a -> b -> c) -> b -> a -> c
+flip' f x y = f y x
+
+konst :: forall a b. a -> b -> a
+konst x _ = x
+
+applyTwice :: forall a. (a -> a) -> a -> a
+applyTwice f x = f (f x)
+
+adder :: Int -> Int -> Int
+adder a b = a + b
+
+pick :: Int -> Int -> Int
+pick n = if n > 0 then (\x -> x + n) else (\x -> x - n)
+
+mapLin :: Int -> Int -> Ls Int -> Ls Int
+mapLin a b xs = myMap (\y -> a * y + b) xs
+
+ptVal :: Pt -> Int
+ptVal (Pt a b) = a + b
+
+ptSum :: Ls Pt -> Int
+ptSum xs = myFoldr (\p acc -> ptVal p + acc) 0 xs
+
+runFns :: Fns -> Int
+runFns (Fns f) = f 10
+
+mkSum :: Ls Int -> (Int -> Int)
+mkSum xs = let f = \k -> k + lsSum xs in f
+
+sumTo :: Int -> Int
+sumTo n = go n 0
+  where
+  go k acc = if k == 0 then acc else go (k - 1) (acc + k)
+
+scaledSum :: Int -> Ls Int -> Int
+scaledSum n xs = lsSum (myMap f xs)
+  where
+  f x = x * n
+
 main :: Effect Unit
 main = do
   log "pursc tests"
@@ -80,3 +145,20 @@ main = do
   log (show ((-7) `div` 2))
   log (show ((-7) `mod` 2))
   log (show (2147483647 + 1))
+  log (show (lsSum (myMap (\x -> x * x) (toLs 1 10))))
+  log (show (lsSum (myFilter (\x -> x `mod` 3 == 0) (toLs 1 10))))
+  log (show (lsSum (mapLin 2 1 (toLs 1 4))))
+  log (show (comp (\x -> x + 1) (\x -> x * 2) 5))
+  log (show (flip' (\a b -> a - b) 1 10))
+  log (show (konst 7 (ptVal (Pt 1 2))))
+  let add3 = adder 3
+  log (show (add3 10))
+  log (show (pick 3 4 + pick (-2) 10))
+  log (show (runFns (Fns (\x -> x * 3))))
+  log (show (sumTo 10000))
+  log (show (scaledSum 2 (toLs 1 3)))
+  log (show (ptSum (myMap (Pt 7) (toLs 1 3))))
+  log (show (mkSum (toLs 1 5) 1 + mkSum (toLs 1 5) 2))
+  log (show (applyTwice (\x -> x * 10) 3))
+  log (show (applyTwice (comp (adder 1) (adder 2)) 0))
+  log (show (lsSum (myMap (flip' adder 100) (toLs 1 3))))

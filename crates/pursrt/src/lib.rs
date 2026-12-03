@@ -31,9 +31,13 @@ unsafe fn put(p: *mut u64) {
     if n < CLASSES { *p.add(1) = FREE[n] as u64; FREE[n] = p } else { dealloc(p as *mut u8, layout(n)) }
 }
 
+const CLO: u64 = 0xFFFF;
+
 /// Decrements every pointer field; cells reaching zero are queued (no recursion, so long lists are safe).
+/// A closure's first field is its code address, which is not a pointer.
 unsafe fn release_children(p: *mut u64) {
-    for i in 1..=fields(p) {
+    let first = if (*p >> 32) & 0xFFFF == CLO { 2 } else { 1 };
+    for i in first..=fields(p) {
         let f = *p.add(i);
         if f & 1 == 0 {
             let rc = f as *mut u32;
@@ -59,6 +63,17 @@ pub unsafe extern "C" fn rt_free(p: *mut u64) -> u64 { PENDING.push(p); drain();
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_free_raw(p: *mut u64) -> u64 { if !p.is_null() { put(p) } 0 }
+
+/// Calls closure `f` (a cell owned by the caller, whose code takes the environment borrowed and the
+/// argument owned) and releases `f` afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn rt_apply(f: u64, x: u64) -> u64 {
+    let p = f as *mut u64;
+    let code: extern "C" fn(u64, u64) -> u64 = std::mem::transmute(*p.add(1));
+    let r = code(f, x);
+    if *(p as *mut u32) == 1 { rt_free(p); } else { *(p as *mut u32) -= 1; }
+    r
+}
 
 #[no_mangle]
 pub extern "C" fn rt_print_int(n: i64) -> u64 { let _ = writeln!(std::io::stdout(), "{n}"); 0 }
