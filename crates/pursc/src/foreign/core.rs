@@ -24,6 +24,7 @@ pub fn shim(k: &str) -> Option<Ex> {
     match (m, f) {
         ("Data.Function.Uncurried", "runFn0") => Some(lam("f", Ex::App(Box::new(Ex::Var("f".into())), Box::new(Ex::Raw(UNIT))))),
         ("Data.Function.Uncurried", f) if f.starts_with("mkFn") || f.starts_with("runFn") => Some(id()),
+        ("Effect.Uncurried", f) if f.starts_with("runEffectFn") || f.starts_with("mkEffectFn") => Some(id()),
         (_, "unsafeCoerce") => Some(id()),
         _ => None,
     }

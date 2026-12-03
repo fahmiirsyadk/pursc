@@ -446,7 +446,7 @@ struct Lw {
 pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
-        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().chain(foreign::array::LABELS.iter()).chain(&foreign::string::LABELS).enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
+        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().chain(foreign::array::LABELS.iter()).chain(foreign::string::LABELS.iter()).chain(foreign::node::LABELS.iter()).enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, table: None, missing: BTreeSet::new(),
     };
@@ -934,7 +934,7 @@ impl Lw {
     /// extra arguments apply the call's result.
     fn call(&mut self, c: Callee, args: &[Ex], env: &Env, b: &mut B) -> Result<Res> {
         let ar = c.arity();
-        if args.is_empty() { return Ok(Ok(Rhs::Static(self.fn_static(c)))) }
+        if args.is_empty() && ar > 0 { return Ok(Ok(Rhs::Static(self.fn_static(c)))) }
         if args.len() < ar {
             let caps = self.vals(args, env, b)?;
             return Ok(Ok(Rhs::Clo(self.stage(c, args.len()), caps)));
