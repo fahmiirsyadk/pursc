@@ -4,7 +4,6 @@
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it works: the pipeline, the value representation, reference counting, and the HTTP server.
 - [CHANGELOG.md](CHANGELOG.md) lists each milestone with what changed and what it measured.
-- The design doc that set the direction is `purs-native/DESIGN.md` in Capy Drive.
 
 ## Results (fah-void, 8 cores)
 

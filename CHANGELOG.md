@@ -5,7 +5,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 ## Background
 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
-- **Design v0.2** (`purs-native/DESIGN.md`): compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
+- **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
 ## 2.1: HTTP server (`fc72dd4`)
 

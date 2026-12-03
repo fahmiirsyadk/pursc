@@ -6,7 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 D=${D:-15}
-ES=${NODE_ES:-/home/fah/.capy/work/purust-ws/server-js/server.es.mjs}
+ES=${NODE_ES:-}
 cargo build --release -q
 (cd examples/server && spago build -q)
 mkdir -p examples/server/bin
@@ -39,6 +39,6 @@ run() { # variant path conns cmd...
     set -- $cfg
     run pursc "$1" "$2" examples/server/bin/server
     run node-same "$1" "$2" node -e "import('./examples/server/output/Server/index.js').then(m => m.main())"
-    run node-es "$1" "$2" node "$ES"
+    [ -n "$ES" ] && run node-es "$1" "$2" node "$ES"
   done
 } | tee $csv
