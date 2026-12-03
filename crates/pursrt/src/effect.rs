@@ -7,6 +7,12 @@ use crate::string::{new_str, utf8};
 use std::io::Write;
 use std::time::Instant;
 
+/// The prelude test's `throwErr`: an effect that ends the program with the message.
+extern "C" fn throw_err_code(f: u64, _: u64) -> u64 { unsafe { crate::node::uncaught(&String::from_utf8_lossy(&utf8(cap(f, 0)))) } }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_test_throw_err(msg: u64) -> u64 { effect(throw_err_code, &[msg]) }
+
 /// `Effect.Random.random`: a generator seeded from the clock (xorshift64), giving a Number in [0, 1).
 static mut RNG: u64 = 0;
 

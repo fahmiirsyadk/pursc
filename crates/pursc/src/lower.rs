@@ -601,6 +601,7 @@ impl Lw {
     }
 
     fn resolve_global(&mut self, k: &str, args: Vec<Ex>) -> Result<Ex> {
+        if let (true, [Ex::Lit(Lit::Num(x))]) = (k.starts_with("Data.Ring.negate<"), args.as_slice()) { return Ok(Ex::Lit(Lit::Num(-x))) }
         match self.kind(k) {
             Kind::Val if !self.busy(k) => {
                 if let G::Alias(a) = self.global(k)? { return self.resolve(&rebuild(a, args)) }

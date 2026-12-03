@@ -173,6 +173,20 @@ pub unsafe extern "C" fn rt_num_ord(lt: u64, eq: u64, gt: u64, a: u64, b: u64) -
     if x < y { lt } else if x == y { eq } else { gt }
 }
 
+/** The Number ordering operators, which are JavaScript's comparisons: every comparison with NaN is false, where `compare`
+has to answer GT. */
+#[no_mangle]
+pub unsafe extern "C" fn rt_num_lt(a: u64, b: u64) -> u64 { boolean(num(a) < num(b)) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_num_gt(a: u64, b: u64) -> u64 { boolean(num(a) > num(b)) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_num_le(a: u64, b: u64) -> u64 { boolean(num(a) <= num(b)) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_num_ge(a: u64, b: u64) -> u64 { boolean(num(a) >= num(b)) }
+
 #[no_mangle]
 pub unsafe extern "C" fn rt_num_is_nan(x: u64) -> u64 { boolean(num(x).is_nan()) }
 
@@ -198,6 +212,10 @@ pub unsafe extern "C" fn rt_int_from_num(_: u64, _: u64, n: u64) -> u64 {
     let x = num(n);
     if x.fract() == 0.0 && (i32::MIN as f64..=i32::MAX as f64).contains(&x) { just(word(x as i64)) } else { NOTHING }
 }
+
+/// `intDegree`: the magnitude of an Int, capped at the largest Int.
+#[no_mangle]
+pub unsafe extern "C" fn rt_int_degree(x: u64) -> u64 { word((x as i64 >> 1).abs().min(i32::MAX as i64)) }
 
 /// Quickcheck's `float32ToInt32`: the bits of `n` rounded to a 32-bit float, read as a signed Int.
 #[no_mangle]

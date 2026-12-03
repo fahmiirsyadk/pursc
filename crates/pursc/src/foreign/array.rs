@@ -6,6 +6,7 @@ use crate::lower::Op;
 
 pub const EXT: &[Ext] = &[
     ("Data.Array.rangeImpl", "rt_arr_range", 2, false),
+    ("Test.Main.makeArray", "rt_test_make_array", 1, false),
     ("Data.Array.replicateImpl", "rt_arr_replicate", 2, false),
     ("Data.Array.fromFoldableImpl", "rt_arr_from_foldable", 2, false),
     ("Data.Array.unconsImpl", "rt_arr_uncons", 3, false),

@@ -90,7 +90,7 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 
 | Package | Status at 4.0 |
 |---|---|
-| prelude | no: foreign import Data.Show.Generic.intercalate is not implemented |
+| prelude | no: matches Node, but its `--checked` build leaks 1 cell |
 | arrays | no: foreign import Test.Data.UndefinedOr.defined is not implemented |
 | strings | no: foreign import Data.String.Regex.test is not implemented |
 | integers | passes: output and exit code match Node, no leaks |
@@ -99,8 +99,8 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 | either | passes: output and exit code match Node, no leaks |
 | tuples | no test/ directory at v7.0.0 |
 | foldable-traversable | no: foreign import Test.Main.arrayFrom1UpTo is not implemented |
-| lists | no: foreign import Data.Lazy.defer is not implemented |
-| ordered-collections | no: unbound go |
+| lists | no: foreign import Test.Assert.checkThrows is not implemented |
+| ordered-collections | passes: output and exit code match Node, no leaks |
 | unfoldable | passes: output and exit code match Node, no leaks |
 | control | passes: output and exit code match Node, no leaks |
 | tailrec | passes: output and exit code match Node, no leaks |

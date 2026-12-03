@@ -54,6 +54,7 @@ pub const EXT: &[Ext] = &[
     ("Data.String.Common.toUpper", "rt_str_to_upper", 1, false),
     ("Data.String.Common.trim", "rt_str_trim", 1, false),
     ("Data.String.Common.joinWith", "rt_str_join_with", 2, false),
+    ("Data.Show.Generic.intercalate", "rt_str_join_with", 2, false),
 ];
 
 /// `toCharCode` is the identity on a Char, which is already its code unit.

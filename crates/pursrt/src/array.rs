@@ -119,6 +119,15 @@ pub unsafe extern "C" fn rt_arr_range(a: u64, b: u64) -> u64 {
     p as u64
 }
 
+/// The prelude test's `makeArray`: `[0, 1, .., n - 1]`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_test_make_array(n: u64) -> u64 {
+    let n = (n as i64 >> 1).max(0) as usize;
+    let p = new_arr(n);
+    for k in 0..n { *p.add(2 + k) = imm(k as i64) }
+    p as u64
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rt_arr_replicate(n: u64, x: u64) -> u64 {
     let k = (n as i64 >> 1).max(0) as usize;
