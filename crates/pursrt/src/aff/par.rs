@@ -17,13 +17,11 @@ const FIBER_L: u64 = label::FIBER;
 const SUPERVISOR_L: u64 = label::SUPERVISOR;
 
 const ROOT: usize = 0;
-const FID: usize = 1;
-const FIBERS: usize = 2;
-const KID: usize = 3;
-const KILLS: usize = 4;
-const INTR: usize = 5;
-const CB: usize = 6;
-const SUP: usize = 7;
+const KID: usize = 1;
+const KILLS: usize = 2;
+const INTR: usize = 3;
+const CB: usize = 4;
+const SUP: usize = 5;
 
 unsafe fn raw(c: u64, i: usize) -> u64 { *(c as *const u64).add(1 + i) }
 
@@ -65,18 +63,16 @@ unsafe fn is_left(v: u64) -> bool { v & 1 == 0 && tagof(v) == LEFT }
 
 unsafe fn early() -> Own { node(ERR, [Own(new_str(&[&b"[ParAff] Early exit"[..]]))]) }
 
-unsafe fn kill_walk(s: u64, error: Own, par: Own, cb: Own) -> Own {
+unsafe fn kill_walk(error: Own, par: Own, cb: Own) -> Own {
     let count = node(BOX, [Own::int(0)]);
-    let mut kills: Vec<Own> = vec![];
+    let mut fibers: Vec<Own> = vec![];
     let (mut step, mut head, mut tail) = (par, nul(), nul());
     loop {
         match tagof(step.raw()) {
             FORKED => {
                 if raw(step.raw(), 2) == EMPTY {
-                    let fib = al_find(raw(s, FIBERS), num(step.raw(), 0)).expect("pursc: forked fiber");
                     set_num(count.raw(), 0, num(count.raw(), 0) + 1);
-                    let kcb = clo(kill_count_k, &[count.raw(), cb.raw()]);
-                    kills.push(kill(&Fib(fib), error.clone(), kcb));
+                    fibers.push(at(step.raw(), 0));
                 }
                 if head.raw() == NUL { break }
                 step = at(head.raw(), 1);
@@ -100,12 +96,9 @@ unsafe fn kill_walk(s: u64, error: Own, par: Own, cb: Own) -> Own {
     }
     if num(count.raw(), 0) == 0 {
         run_eff(apply(cb, right(Own(UNIT))));
-    } else {
-        for kid in 0..kills.len() {
-            let e = std::mem::replace(&mut kills[kid], nul());
-            kills[kid] = run_eff(e);
-        }
+        return nul();
     }
+    let kills: Vec<Own> = fibers.into_iter().map(|fib| kill(&Fib(fib), error.clone(), clo(kill_count_k, &[count.raw(), cb.raw()]))).collect();
     kills.into_iter().rev().fold(nul(), |t, k| cons(k, t))
 }
 
@@ -130,7 +123,7 @@ unsafe fn cancel_side(s: u64, value: Own, tail: &Own, other: u64) -> bool {
     set_num(s, KID, kid + 1);
     let flag = node(BOX, [Own::int(1)]);
     let k = clo(join_cont_k, &[s, imm(kid), flag.raw(), value.raw(), tail.raw()]);
-    let table = kill_walk(s, early(), Own::share(other), k);
+    let table = kill_walk(early(), Own::share(other), k);
     put(s, KILLS, al_add(at(s, KILLS), kid, table));
     if num(flag.raw(), 0) == 1 {
         set_num(flag.raw(), 0, 0);
@@ -233,7 +226,6 @@ extern "C-unwind" fn resolve_eff(c: u64, _: u64) -> u64 {
     unsafe {
         let (s, forked) = (cap(c, 0), cap(c, 1));
         let result = Own::share(cap(c, 2));
-        put(s, FIBERS, al_del(at(s, FIBERS), num(forked, 0)));
         put(forked, 2, result.clone());
         let stack = at(forked, 1);
         put(forked, 1, nul());
@@ -242,7 +234,7 @@ extern "C-unwind" fn resolve_eff(c: u64, _: u64) -> u64 {
     }
 }
 
-unsafe fn build(s: u64, par: Own) {
+unsafe fn build(s: u64, par: Own, fibers: &mut Vec<Fib>) {
     let (mut status, mut step, mut head, mut tail) = (CONTINUE, par, nul(), nul());
     loop {
         match status {
@@ -258,15 +250,13 @@ unsafe fn build(s: u64, par: Own) {
                     step = at(step.raw(), 0);
                 }
                 _ => {
-                    let fid = num(s, FID);
-                    set_num(s, FID, fid + 1);
                     status = RETURN;
-                    let fork = node(FORKED, [Own::int(fid), cons(head.clone(), tail.clone()), Own(EMPTY)]);
                     let fib = Fib::new(std::mem::replace(&mut step, nul()), at(s, SUP));
+                    let fork = node(FORKED, [fib.0.clone(), cons(head.clone(), tail.clone()), Own(EMPTY)]);
                     drop(on_complete(&fib, false, clo(resolve_k, &[s, fork.raw()])));
-                    put(s, FIBERS, al_add(at(s, FIBERS), fid, fib.0.clone()));
                     let sup = at(s, SUP);
                     if sup.raw() != NUL { register(&sup, &fib) }
+                    fibers.push(fib);
                     step = fork;
                 }
             },
@@ -296,14 +286,10 @@ unsafe fn build(s: u64, par: Own) {
 }
 
 unsafe fn run_par(sup: Own, par: Own, cb: Own) -> Own {
-    let s = node(BOX, [nul(), Own::int(0), nul(), Own::int(0), nul(), nul(), cb, sup]);
-    build(s.raw(), par);
-    let fibers = at(s.raw(), FIBERS);
-    let mut l = fibers.raw();
-    while l != NUL {
-        fiber_run(&Fib(at(raw(l, 0), 1)));
-        l = raw(l, 1);
-    }
+    let s = node(BOX, [nul(), Own::int(0), nul(), nul(), cb, sup]);
+    let mut fibers = vec![];
+    build(s.raw(), par, &mut fibers);
+    for fib in &fibers { fiber_run(fib) }
     clo(canceler_k, &[s.raw()])
 }
 
@@ -338,7 +324,7 @@ unsafe fn cancel(s: u64, error: Own, cb: Own) -> Own {
         l = raw(l, 1);
     }
     put(s, KILLS, nul());
-    let table = kill_walk(s, error, at(s, ROOT), cb);
+    let table = kill_walk(error, at(s, ROOT), cb);
     Own(clo(cancel_k, &[table.raw()]).into_raw())
 }
 

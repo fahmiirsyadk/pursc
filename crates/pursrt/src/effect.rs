@@ -261,6 +261,15 @@ pub unsafe extern "C-unwind" fn rt_throw_exception(e: u64, _: u64) -> u64 {
     throw(e)
 }
 
+/// A pattern match that no clause accepts. Node throws an `Error`, so a `checkThrows` or `catchException`
+/// around the match catches it; with neither open the program ends with status 1.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_pattern_fail() -> u64 {
+    let p = rt_alloc(ERR, 1);
+    *p.add(1) = new_str(&[b"Failed pattern match"]) as u64;
+    throw(p as u64)
+}
+
 /// Errors have no stack trace, so `showErrorImpl` gives the first line Node prints for one.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_show_error(e: u64) -> u64 { new_str(&[b"Error: ", &utf8(*(e as *const u64).add(1))]) }

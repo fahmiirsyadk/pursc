@@ -140,6 +140,9 @@ const TREE_NODES: usize = 16;
 /// Nodes a small function may have, counted by `leaf`, to be inlined at its saturated calls.
 const INLINE_NODES: i32 = 120;
 
+/// Label of the one-field record that holds a recursive value (see `binds`).
+const BOX: &str = "$rec";
+
 /// The shape of a declaration, read without compiling it.
 enum Kind { Fn(usize), Ctor(u16), Fx(Option<Fx>), Val }
 
@@ -157,7 +160,12 @@ impl Callee {
 struct Lfn { idx: usize, caps: Vec<V>, ar: usize }
 
 #[derive(Clone)]
-enum Local { Val(V), Fn(Lfn) }
+enum Local { Val(V), Fn(Lfn), Cell(V) }
+
+impl Local {
+    /// The word a captured local passes on: a cell is captured as itself, so its reader loads it later.
+    fn cell(&self) -> V { match self { Local::Val(v) | Local::Cell(v) => *v, Local::Fn(_) => unreachable!() } }
+}
 
 type Env = HashMap<String, Local>;
 type B = Vec<(V, Rhs)>;
@@ -968,10 +976,12 @@ impl Lw {
         self.call(c, &args, env, b)
     }
 
-    /// A lifted local function's value: a closure over its captured values.
+    /// A lifted local function's value: a closure over its captured values. A recursive value is read from
+    /// its cell, so a reader sees what the binding writes after this point.
     fn local(&mut self, l: &Local, b: &mut B) -> V {
         match l {
             Local::Val(v) => *v,
+            Local::Cell(v) => { let k = self.label(BOX); self.bind(b, Rhs::Select(*v, k)) }
             Local::Fn(f) => { let r = Rhs::Clo(self.stage(Callee::Fn(f.idx, f.ar), f.caps.len()), f.caps.clone()); self.bind(b, r) }
         }
     }
@@ -1076,22 +1086,25 @@ impl Lw {
         let (ev, xv) = (self.fresh(), self.fresh());
         let mut inner = Env::new();
         let mut loads = vec![];
-        for (i, (n, _)) in caps.iter().enumerate() {
+        for (i, (n, c)) in caps.iter().enumerate() {
             let f = self.fresh();
             loads.push((f, Rhs::Field(ev, i as u16 + 1, None)));
-            inner.insert(n.clone(), Local::Val(f));
+            inner.insert(n.clone(), match c { Local::Cell(_) => Local::Cell(f), _ => Local::Val(f) });
         }
         inner.insert(x.to_string(), Local::Val(xv));
         let t = self.tail(body, &inner, false)?;
         self.funcs[idx] = Func { name: format!("pursc_lam{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true };
-        Ok(self.bind(b, Rhs::Clo(idx, caps.into_iter().map(|(_, v)| v).collect())))
+        Ok(self.bind(b, Rhs::Clo(idx, caps.into_iter().map(|(_, l)| l.cell()).collect())))
     }
 
     /// The free locals of a closure that are in scope, as values (a lifted function is made a closure here).
-    fn captures(&mut self, fv: BTreeSet<String>, env: &Env, b: &mut B) -> Vec<(String, V)> {
+    fn captures(&mut self, fv: BTreeSet<String>, env: &Env, b: &mut B) -> Vec<(String, Local)> {
         let mut caps = vec![];
         for n in fv {
-            if let Some(l) = env.get(&n).cloned() { let v = self.local(&l, b); caps.push((n, v)) }
+            if let Some(l) = env.get(&n).cloned() {
+                let c = match l { Local::Cell(v) => Local::Cell(v), l => Local::Val(self.local(&l, b)) };
+                caps.push((n, c));
+            }
         }
         caps
     }
@@ -1103,7 +1116,7 @@ impl Lw {
         let mut fv = BTreeSet::new();
         for (_, e) in fs { free(e, &mut names.clone(), &mut fv) }
         let caps = self.captures(fv, env, b);
-        let capv: Vec<V> = caps.iter().map(|c| c.1).collect();
+        let capv: Vec<V> = caps.iter().map(|c| c.1.cell()).collect();
         let idxs: Vec<usize> = fs.iter().map(|_| self.reserve()).collect();
         let lfns: Vec<Lfn> = fs.iter().zip(&idxs).map(|((_, e), &idx)| {
             let mut ar = capv.len();
@@ -1114,7 +1127,7 @@ impl Lw {
         for ((_, e), lfn) in fs.iter().zip(&lfns) {
             let params: Vec<V> = (0..lfn.ar).map(|_| self.fresh()).collect();
             let mut scope = Env::new();
-            for ((n, _), &p) in caps.iter().zip(&params) { scope.insert(n.clone(), Local::Val(p)); }
+            for ((n, c), &p) in caps.iter().zip(&params) { scope.insert(n.clone(), match c { Local::Cell(_) => Local::Cell(p), _ => Local::Val(p) }); }
             if rec {
                 for ((n, _), g) in fs.iter().zip(&lfns) { scope.insert(n.clone(), Local::Fn(Lfn { caps: params[..capv.len()].to_vec(), ..g.clone() })); }
             }
@@ -1150,6 +1163,8 @@ impl Lw {
     }
 
     /// `let` bindings in order. A recursive group of functions is lifted together, so its members may refer to each other.
+    /// A recursive value is bound to a mutable cell that its right side reads and that is filled once the right side is
+    /// lowered, which is what `go = pure unit >>= \_ -> f go` needs.
     fn binds(&mut self, bs: &[(String, Ex, bool)], env: &Env, b: &mut B) -> Result<Env> {
         let mut env = env.clone();
         let mut i = 0;
@@ -1171,7 +1186,33 @@ impl Lw {
                 for ((n, _), l) in fs.iter().zip(lfns) { env.insert(n.clone(), Local::Fn(l)); }
                 continue;
             }
+            let mut cells = HashMap::new();
+            if group[0].2 {
+                let names: Vec<String> = group.iter().map(|g| g.0.clone()).collect();
+                let mut used = BTreeSet::new();
+                for (_, e, _) in group {
+                    let mut fv = BTreeSet::new();
+                    free(e, &mut vec![], &mut fv);
+                    used.extend(fv.into_iter().filter(|n| names.contains(n)));
+                }
+                let k = self.label(BOX);
+                for ((n, _, _), f) in group.iter().zip(&funs) {
+                    if f.is_none() && used.contains(n) {
+                        let l = self.bind(b, Rhs::Imm(k));
+                        let u = self.bind(b, Rhs::Imm(UNIT));
+                        let v = self.bind(b, Rhs::Alloc(REC, vec![l, u]));
+                        cells.insert(n.clone(), v);
+                        env.insert(n.clone(), Local::Cell(v));
+                    }
+                }
+            }
             for ((n, e, rec), f) in group.iter().zip(funs) {
+                if let Some(&v) = cells.get(n) {
+                    let k = self.label(BOX);
+                    let x = self.val(e, &env, b)?;
+                    b.push((v, Rhs::Set(v, k, x)));
+                    continue;
+                }
                 let l = match f {
                     Some(f) => Local::Fn(self.lift(&[(n.clone(), f)], *rec, &env, b)?.remove(0)),
                     None => Local::Val(self.val(e, &env, b)?),
