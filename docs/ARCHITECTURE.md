@@ -59,16 +59,20 @@ What `lower.rs` does, in order:
    - A method of a known instance becomes that instance's function, lifted to the top level.
    - A function that takes dictionaries is specialized on them, for example `Data.Ord.max<ordInt>`.
    - Small leaf functions are inlined at saturated calls, up to 120 nodes (`INLINE_NODES`). So `balance` is inlined into `ins`, and the matched cell that `ins` consumes is reused for the cell `balance` builds.
+   - A spine whose head is a lambda is beta-reduced with the arguments that are closed or a local the body cannot capture, so the rest of the arguments apply to the body rather than one at a time to a closure.
+   - A nested instance's dictionary, `Tag (List a)` built from `Tag a`, needs no lookup either: a dictionary is a lambda value, so the method applied to it is beta-reduced at the call.
+   - A nullary constructor is an immediate at every use, including a partially applied one.
    - So `x < y` on `Int` compiles to one compare instruction, with no dictionary lookup.
 3. **Maps foreign imports through `foreign/`.** `foreign::lookup` asks the runtime imports first, then each area's `foreign` function. Each foreign becomes either a primop (`intAdd` becomes `Add`) or a runtime function. A reachable foreign that no area knows is a compile error naming it, or with `--list-missing` it is listed and lowering goes on.
 4. **Compiles functions.**
    - Saturated calls are direct calls, and self tail calls become loops.
    - `let`/`where` functions are lifted to top-level functions, with their free variables as extra parameters.
    - Partial application builds a closure over a generated stage function.
+   - A top-level value whose resolved body is a lambda chain is a function, not a constant, so its calls are direct. This is what makes `unsafeNode = mkFn4 \k v l r -> ...` in the ordered-collections maps a real four-argument function instead of a CAF holding a closure that every call has to run through `rt_apply`.
    - Unknown functions are applied one argument at a time through `rt_apply`.
 5. **Compiles pattern matching** to a decision tree over the scrutinees, Maranget style. Each test on a path runs once: a constructor already ruled out on the path is not tested again, and the last constructor of a type is not tested at all. Every clause body is a join point that loads its own bindings from the scrutinees, so bodies are never duplicated. A guard that fails jumps to a tree over the remaining clauses. A join point that is jumped to once is inlined at that jump. If the tree would exceed 16 nodes per clause, `case` falls back to testing the clauses one by one.
 6. **Runs `Effect`s inline where it can.** An `Effect` is a closure applied to `unit`. Where one is run directly, as in `main`'s `do` block, binds compile to straight-line code with no closures.
-7. **Builds top-level constants once.** Constant data becomes static data in the binary. Every other top-level constant is evaluated once before `main`.
+7. **Builds top-level constants once.** Constant data becomes static data in the binary. Every other top-level value that is not a function is evaluated once before `main`.
 
 ## Values
 
@@ -79,7 +83,7 @@ Every value is one 64-bit word:
 
 | Cell | Layout |
 |---|---|
-| Constructor | tag = constructor index, fields = arguments |
+| Constructor | tag = constructor index, fields = arguments. A type with one constructor and one field has no cell at all: the constructor is its field, and a pattern on it binds the scrutinee. |
 | Closure `0xFFFF` | `[code address][captured values…]` |
 | Record `0xFFFE` | `[label, value]` pairs. An accessor first probes the slot where its label was last found, then scans inline. |
 | String `0xFFFD` | `[length][capacity][UTF-8 bytes]` |
@@ -98,6 +102,8 @@ Int semantics follow PureScript: 32-bit wrapping, Euclidean `div`/`mod`, and div
 - **Ints.** A variable is an Int when only Int sources reach it, so codegen keeps it untagged in a register.
 
 Flow runs along edges: from arguments to parameters, from returns to call results, from constructor arguments to the field of that constructor, and from matched fields to the variables that read them. Constructor fields are keyed by (tag, arity, index) over the whole program, so a field is scalar only if every allocation stores a scalar there. Allocations, closures, records, statics, globals, unknown calls and foreign results are pointer sources. Int literals (`Rhs::Int`), `+ - * / mod` results are Int sources, and booleans, nullary constructors and unit are non-Int immediates. A value read from a constructor field stays tagged, so an Int that is stored and read back costs no conversion.
+
+A comparison used only as a branch condition is never materialized: `if x < y` branches on the compare's own flags, so no tag, no shift and no second compare against `true`.
 
 Untagged Ints are tagged where they escape: into a constructor, closure, record, a tagged parameter or return, and the runtime. `Int` comparisons compare the two operands directly, untagged only when both are untagged.
 

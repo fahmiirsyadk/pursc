@@ -46,6 +46,30 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.3b: ADT and dictionary specialization (uncommitted)
+
+- **Top-level values that are functions.** A declaration written as a value whose body resolves to a lambda (the `mkFnN`/`runFnN` style ordered-collections uses: `unsafeNode = mkFn4 \k v l r -> ...`, where `mkFn4` is an identity shim) was classified as a top-level constant, so it became a CAF holding a closure and every call went through `rt_apply`. Such a value now resolves (floating the closed lets the shim leaves behind), becomes a real top-level function, and its saturated calls are direct.
+- **Beta reduction in `resolve`.** `runFn4 f a b c d` is `f a b c d` once the shim is inlined, but the head stayed a lambda, so lowering applied it one argument at a time. The head of a spine is now reduced with the arguments that are closed or locals the body cannot capture; the rest are applied as before. This is what turned the calls inside `unsafeBalancedNode`/`unsafeNode`/`rotateLeft` into direct calls to the lifted local functions.
+- **Wrapper constructors cost nothing.** A type with exactly one constructor and one field (`data Id a = Id a`, `data Fns = Fns (Int -> Int)`) no longer has a cell: the constructor is its field and a pattern on it binds that field to the scrutinee. `newtype` already erased this way through `purs`; now a plain one-constructor one-field `data` does too. `Identity`-style wrappers, `Pair`-like two-field types are unaffected (they still need their cell).
+- **Nullary constructors as immediates, everywhere.** A nullary constructor was already `imm(tag)` at a saturated use, but `call` still allocated a zero-field cell for the value path, and a partially applied one built a closure. Both now yield the immediate. Booleans used only as a branch condition are no longer materialized: `T::If` on a variable bound by a comparison branches on its flags, saving the tag (`uextend`, `shl`, `or`) and the compare against `TRUE`.
+- **Callgrind instructions** (base is the main binary at `6f14e21`; every program is the same CoreFn, compiled by both):
+
+  | program | main | 4.3b | ratio |
+  |---|---|---|---|
+  | Hello | 275,587 | 274,545 | 0.996 |
+  | Fib | 180,030,595 | 180,029,546 | 1.000 |
+  | ListOps | 643,625,248 | 633,624,454 | 0.984 |
+  | MapBench | 7,692,513,642 | 1,795,713,734 | 0.233 |
+  | RBTree | 3,171,872,970 | 3,166,872,169 | 0.998 |
+  | Records | 5,362,859,247 | 5,262,858,382 | 0.981 |
+
+  MapBench is where the dictionaries were: it is 76.7% cheaper and its wall time went from 2.35 s to 0.58 s. The profile before this change was 34% `rt_free` and 8% `rt_apply`, both from the closure every `unsafeNode` call allocated and freed; after it, `rt_apply` is gone from the map path entirely. The four smaller gains come from the branch-on-flags change (ListOps 1.6%, Records 1.9%, MapBench a further 2.3%, RBTree 0.16%).
+- **Binary size** went down, since the CAF closures and their stages are gone: RBTree 476,064 to 443,296 bytes (-6.9%), MapBench 488,400 to 472,016 (-3.4%). Compile time for `Tests` is unchanged (ir 487 ms against 524 ms, codegen 521 against 485 ms, both within run-to-run noise on a loaded machine).
+- **Checks.** `scripts/test.sh` prints `ok: output matches Node, no leaked cells`. `scripts/bench-suite.sh` has all six programs matching Node with 0 leaks. `scripts/corpus.sh` passes the same packages as before (see below). `cargo build --release` has 0 warnings.
+- **Tried and reverted: untagged Int constructor fields.** Storing a field that `repr.rs` proves always an Int as a raw word (no tag) removed the tag on store and the untag on load, and it compiled, but it is unsound as designed: the runtime's free path walks every field word of a dying cell (`children` in `pursrt`), so an untagged even Int looks like a pointer and decrements an address. It crashed MapBench. A correct version needs a field mask in the cell header, which the header has no room for today; the field word stays tagged, as `docs/ARCHITECTURE.md` already says.
+- **Tried and reverted: `select`-based boolean tagging.** Replacing `to_bool`'s `uextend`/`shl`/`or` with a two-constant `select` was 4.7% *worse* on RBTree (3.32G against 3.17G); branching on the comparison flags instead is what pays.
+- **Limits.** Only the head of a spine is beta-reduced, and only with arguments that are closed or unshadowed locals, so an argument the callee uses more than once is never duplicated. A top-level value is only classified as a function when its resolved body is literally a lambda chain; a partial application stored in a value (`f = g a`) stays a constant. The decision-tree match compiler still re-tests the same constructors where `balance` is inlined four times into `ins`, which is most of RBTree's remaining cost.
+
 ## 4.1a: Effect, Ref, ST, exceptions, assert, console, Record.Unsafe (`1ab1e64`)
 
 - **Effects as arguments.** A foreign that returns an `Effect` takes its `unit` as one more argument. Applied to its other arguments it is a closure, so `Effect` values, `ST` values and partial applications share one path. The runtime op does the work when the closure runs.

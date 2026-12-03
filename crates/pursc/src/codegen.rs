@@ -134,7 +134,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let lp = b.create_block();
-        let mut cg = Cg { b, funcs: &p.funcs, vars: HashMap::new(), rt, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints };
+        let mut cg = Cg { b, funcs: &p.funcs, vars: HashMap::new(), rt, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
             let var = cg.var(*v);
@@ -165,6 +165,7 @@ struct Cg<'a, 'p> {
     lp: Block,
     free: Option<GlobalValue>,
     hints: GlobalValue,
+    cond: Option<(V, Value)>,
 }
 
 const F: MemFlagsData = MemFlagsData::trusted();
@@ -227,7 +228,14 @@ impl Cg<'_, '_> {
     fn t(&mut self, t: &T, k: Option<Block>) {
         match t {
             T::Let(v, r, body) => {
-                let (x, raw) = self.rhs(r);
+                let (x, raw) = match r {
+                    Rhs::Prim(op @ (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge), a) => {
+                        let cond = self.icmp(*op, a);
+                        self.cond = Some((*v, cond));
+                        (self.to_bool(cond), false)
+                    }
+                    r => { self.cond = None; self.rhs(r) }
+                };
                 let x = self.conv(x, raw, self.rc.raw.contains(v));
                 let var = self.var(*v);
                 self.b.def_var(var, x);
@@ -260,11 +268,14 @@ impl Cg<'_, '_> {
                 self.ret(x, k);
             }
             T::If(c, a, b) => {
-                let cv = self.get(*c);
-                let cond = self.b.ins().icmp_imm_s(IntCC::Equal, cv, TRUE);
+                let cond = match self.cond.take() {
+                    Some((v, cond)) if v == *c => cond,
+                    _ => { let cv = self.get(*c); self.b.ins().icmp_imm_s(IntCC::Equal, cv, TRUE) }
+                };
                 self.branch(cond, a, b, k);
             }
             T::IsCtor(x, tag, nf, a, b) => {
+                self.cond = None;
                 let xv = self.get(*x);
                 if *nf == 0 {
                     let cond = self.b.ins().icmp_imm_s(IntCC::Equal, xv, imm(*tag as i64));
@@ -286,6 +297,7 @@ impl Cg<'_, '_> {
             }
             T::Join(j, jb, m) => {
                 let bj = self.b.create_block();
+                self.cond = None;
                 self.joins.insert(*j, bj);
                 self.t(m, k);
                 self.b.switch_to_block(bj);
@@ -302,6 +314,7 @@ impl Cg<'_, '_> {
 
     fn branch(&mut self, cond: Value, a: &T, b: &T, k: Option<Block>) {
         let (ba, bb) = (self.b.create_block(), self.b.create_block());
+        self.cond = None;
         self.b.ins().brif(cond, ba, &[], bb, &[]);
         self.b.switch_to_block(ba);
         self.t(a, k);
@@ -561,6 +574,13 @@ impl Cg<'_, '_> {
     fn ordering(&mut self, lt: Value, eq: Value, ords: [Value; 3]) -> Value {
         let ge = self.b.ins().select(eq, ords[1], ords[2]);
         self.b.ins().select(lt, ords[0], ge)
+    }
+
+    /// The untagged comparison of `a`'s two operands, as a condition for a branch.
+    fn icmp(&mut self, op: Op, a: &[V]) -> Value {
+        let (x, y) = self.cmp_operands(a[0], a[1]);
+        let cc = match op { Op::Eq => IntCC::Equal, Op::Ne => IntCC::NotEqual, Op::Lt => IntCC::SignedLessThan, Op::Le => IntCC::SignedLessThanOrEqual, Op::Gt => IntCC::SignedGreaterThan, _ => IntCC::SignedGreaterThanOrEqual };
+        self.b.ins().icmp(cc, x, y)
     }
 
     /// Two Int operands for a comparison: untagged when both are, else tagged, which orders the same way.

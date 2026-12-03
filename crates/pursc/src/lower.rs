@@ -144,11 +144,12 @@ const INLINE_NODES: i32 = 120;
 enum Kind { Fn(usize), Ctor(u16), Fx(Option<Fx>), Val }
 
 /// A top-level function, constructor, or foreign op that can be called saturated, or partially applied.
+/// `Wrap` is the constructor of a one-constructor, one-field type, which is its field and allocates nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Callee { Fn(usize, usize), Ctor(u16, usize), Op(Op) }
+enum Callee { Fn(usize, usize), Ctor(u16, usize), Wrap, Op(Op) }
 
 impl Callee {
-    fn arity(self) -> usize { match self { Callee::Fn(_, ar) | Callee::Ctor(_, ar) => ar, Callee::Op(op) => op.arity() } }
+    fn arity(self) -> usize { match self { Callee::Fn(_, ar) | Callee::Ctor(_, ar) => ar, Callee::Wrap => 1, Callee::Op(op) => op.arity() } }
 }
 
 /// A lifted local function: a declaration taking its captured values first, then its arguments.
@@ -579,10 +580,21 @@ impl Lw {
             Kind::Fx(None) => bail!("unknown {k}"),
             Kind::Val => {
                 self.g.insert(k.to_string(), G::Busy);
-                let r = self.resolve(&self.decls[k].clone())?;
+                let mut r = self.resolve(&self.decls[k].clone())?;
+                for _ in 0..3 {
+                    if !matches!(r, Ex::Let(..) | Ex::App(..)) { break }
+                    r = self.resolve(&float(r))?;
+                }
+                let ar = arity(&r);
                 if self.inline(&r) { G::Alias(r) }
                 else if self.is_const(&r)? { G::Const(r) }
                 else if self.specs.contains(k) { G::Alias(r) }
+                else if ar > 0 && matches!(r, Ex::Abs(..)) {
+                    self.decls.insert(k.to_string(), r);
+                    let i = self.reserve();
+                    self.work.push((k.to_string(), i));
+                    G::Fn(i, ar)
+                }
                 else { G::Caf(r) }
             }
         };
@@ -591,6 +603,9 @@ impl Lw {
     }
 
     fn busy(&self, k: &str) -> bool { matches!(self.g.get(k), Some(G::Busy)) }
+
+    /// A constructor of a type with one constructor and one field: the value is the field, with no cell.
+    fn wrap(&self, k: &str) -> bool { matches!((self.tags.get(k), self.family.get(k)), (Some(&(_, 1)), Some(&1))) }
 
     /// Rewrites the head of an application as far as compile-time knowledge allows: aliases, fields of
     /// static records (so methods of known instances), selectors, specialization, small functions.
@@ -613,6 +628,15 @@ impl Lw {
                 }
             }
             Ex::Global(k) => self.resolve_global(k, args),
+            Ex::Abs(..) if !args.is_empty() => {
+                let (e, rest) = self.beta(h.clone(), &args);
+                if rest.len() < args.len() {
+                    let e = rebuild(e, rest.to_vec());
+                    self.resolve(&e)
+                } else {
+                    Ok(rebuild(h, args))
+                }
+            }
             _ => Ok(rebuild(h, args)),
         }
     }
@@ -739,6 +763,26 @@ impl Lw {
         if binds.is_empty() { body } else { Ex::Let(binds, Box::new(body)) }
     }
 
+    /// Reduces a lambda applied to arguments that need no evaluation and cannot be captured, returning the
+    /// body and the arguments the lambda did not take.
+    fn beta<'a>(&mut self, e: Ex, args: &'a [Ex]) -> (Ex, &'a [Ex]) {
+        let mut names = vec![];
+        all_binders(&e, &mut names);
+        let (mut m, mut k, mut body) = (HashMap::new(), 0, e);
+        while let Ex::Abs(p, b) = body {
+            let plain = |a: &Ex| match a {
+                Ex::Global(_) | Ex::Raw(_) | Ex::Lit(_) => true,
+                Ex::Var(n) => !names.contains(n),
+                _ => false,
+            };
+            let Some(a) = args.get(k).filter(|a| plain(a)) else { body = Ex::Abs(p, b); break };
+            k += 1;
+            m.insert(p, a.clone());
+            body = *b;
+        }
+        (if m.is_empty() { body } else { subst(&body, &m) }, &args[k..])
+    }
+
     /// Values that stay inlined at each use: immediates, references to other globals, partial
     /// applications (so saturated uses stay direct calls).
     fn inline(&self, r: &Ex) -> bool {
@@ -805,6 +849,8 @@ impl Lw {
             Ex::Global(k) => match self.global(k)? {
                 G::Const(_) => return Ok(SVal::Ref(self.static_of(k)?)),
                 G::Ctor(t, 0) => return Ok(SVal::Imm(imm(t as i64))),
+                G::Ctor(_, 1) if self.wrap(k) && !args.is_empty() => return self.constant(&args[0]),
+                G::Ctor(_, 1) if self.wrap(k) => Callee::Wrap,
                 G::Ctor(t, nf) => Callee::Ctor(t, nf as usize),
                 G::Fn(i, ar) => Callee::Fn(i, ar),
                 G::Fx(Fx::Imm(n)) => return Ok(SVal::Imm(n)),
@@ -904,9 +950,14 @@ impl Lw {
                 return self.apply(f, &args, env, b);
             }
         };
+        if !args.is_empty() && self.wrap(k) {
+            let v = self.val(&args[0], env, b)?;
+            return self.apply(v, &args[1..], env, b);
+        }
         let c = match self.global(k)? {
             G::Fn(i, ar) => Callee::Fn(i, ar),
             G::Ctor(t, 0) if args.is_empty() => return Ok(Ok(Rhs::Imm(imm(t as i64)))),
+            G::Ctor(_, 1) if self.wrap(k) => Callee::Wrap,
             G::Ctor(t, nf) => Callee::Ctor(t, nf as usize),
             G::Fx(Fx::Op(op)) => Callee::Op(op),
             G::Fx(Fx::Imm(n)) => { let f = self.bind(b, Rhs::Imm(n)); return self.apply(f, &args, env, b) }
@@ -946,14 +997,21 @@ impl Lw {
     /// extra arguments apply the call's result.
     fn call(&mut self, c: Callee, args: &[Ex], env: &Env, b: &mut B) -> Result<Res> {
         let ar = c.arity();
-        if args.is_empty() && ar > 0 { return Ok(Ok(Rhs::Static(self.fn_static(c)))) }
+        if args.is_empty() {
+            if let Callee::Ctor(t, 0) = c { return Ok(Ok(Rhs::Imm(imm(t as i64)))) }
+            if ar > 0 { return Ok(Ok(Rhs::Static(self.fn_static(c)))) }
+        }
+        if c == Callee::Wrap {
+            let v = self.val(&args[0], env, b)?;
+            return self.apply(v, &args[1..], env, b);
+        }
         if args.len() < ar {
             let caps = self.vals(args, env, b)?;
             return Ok(Ok(Rhs::Clo(self.stage(c, args.len()), caps)));
         }
         let (now, rest) = args.split_at(ar);
         let vs = self.vals(now, env, b)?;
-        let r = match c { Callee::Fn(i, _) => Rhs::Call(i, vs), Callee::Ctor(t, _) => Rhs::Alloc(t, vs), Callee::Op(op) => self.prim(op, vs, b) };
+        let r = match c { Callee::Fn(i, _) => Rhs::Call(i, vs), Callee::Ctor(t, _) => Rhs::Alloc(t, vs), Callee::Wrap => Rhs::Imm(UNIT), Callee::Op(op) => self.prim(op, vs, b) };
         if rest.is_empty() { return Ok(Ok(r)) }
         let f = self.bind(b, r);
         self.apply(f, rest, env, b)
@@ -1082,6 +1140,8 @@ impl Lw {
         let t = match c {
             _ if k + 1 < c.arity() => { loads.push((r, Rhs::Clo(self.stage(c, k + 1), args))); T::Ret(r) }
             Callee::Fn(i, _) => T::Tail(Rhs::Call(i, args)),
+            Callee::Wrap => T::Ret(xv),
+            Callee::Ctor(t, 0) => { loads.push((r, Rhs::Imm(imm(t as i64)))); T::Ret(r) }
             Callee::Ctor(t, _) => T::Tail(Rhs::Alloc(t, args)),
             Callee::Op(op) => { let p = self.prim(op, args, &mut loads); loads.push((r, p)); T::Ret(r) }
         };
@@ -1287,6 +1347,9 @@ impl Lw {
                 if names.contains(n) { env.insert(n.clone(), Local::Val(x)); }
                 self.bind_pat(q, x, names, env, items)?;
             }
+            Binder::Ctor(c, args) if self.wrap(c) => {
+                if let Some(a) = args.first() { self.bind_pat(a, x, names, env, items)? }
+            }
             Binder::Ctor(c, args) => {
                 let (tag, nf, _) = self.ctor(c)?;
                 if nf > 0 { items.push(Item::Cell(x, tag, nf)) }
@@ -1350,6 +1413,15 @@ impl Lw {
     fn ctor_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, name: &str) -> Result<T> {
         let (tag, nf, fam) = self.ctor(name)?;
         let x = cols[c];
+        if (nf, fam) == (1, 1) {
+            let tags = &self.tags;
+            let (yes, _) = split(rows, c, 1, |p| match p {
+                Binder::Null => Spec::Any,
+                Binder::Ctor(n, args) if tags[n].0 == tag => Spec::Only(args.iter().map(strip).collect()),
+                _ => Spec::No,
+            });
+            return self.tree(yes, splice(cols, c, vec![x]), excl, cx);
+        }
         let vs: Vec<V> = (0..nf).map(|_| self.fresh()).collect();
         let tags = &self.tags;
         let (yes, no) = split(rows, c, nf as usize, |p| match p {
@@ -1526,6 +1598,10 @@ impl Lw {
                 let k = self.matches(sub, env, body, j, run)?;
                 let (len, want, ok) = (self.fresh(), self.fresh(), self.fresh());
                 wrap(vec![(len, Rhs::Prim(Op::ALen, vec![x])), (want, Rhs::Imm(imm(n))), (ok, Rhs::Prim(Op::Eq, vec![len, want]))], T::If(ok, bx(wrap(loads, k)), bx(T::Jump(j))))
+            }
+            Binder::Ctor(c, args) if self.wrap(&c) => {
+                if let Some(a) = args.first() { pats.insert(0, (a.clone(), x)) }
+                self.matches(pats, env, body, j, run)?
             }
             Binder::Ctor(c, args) => {
                 let G::Ctor(tag, nf) = self.global(&c)? else { bail!("{c} is not a constructor") };
