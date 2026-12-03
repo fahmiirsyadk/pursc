@@ -15,6 +15,7 @@ mod node;
 mod nullable;
 mod number;
 mod record;
+mod regex;
 mod path;
 mod string;
 

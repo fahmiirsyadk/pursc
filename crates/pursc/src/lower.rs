@@ -446,7 +446,7 @@ struct Lw {
 pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
-        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().chain(foreign::array::LABELS.iter()).chain(foreign::string::LABELS.iter()).chain(foreign::node::LABELS.iter()).enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
+        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().chain(foreign::array::LABELS.iter()).chain(foreign::string::LABELS.iter()).chain(foreign::node::LABELS.iter()).enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).chain(foreign::regex::LABELS.iter().map(|&(s, l)| (s.to_string(), l))).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, table: None, missing: BTreeSet::new(),
     };
@@ -517,7 +517,7 @@ impl Lw {
     fn bind(&mut self, b: &mut B, r: Rhs) -> V { let v = self.fresh(); b.push((v, r)); v }
 
     fn label(&mut self, s: &str) -> i64 {
-        let n = self.labels.len() as i64 + 1;
+        let n = self.labels.values().copied().max().unwrap_or(0) + 1;
         imm(*self.labels.entry(s.to_string()).or_insert(n))
     }
 
