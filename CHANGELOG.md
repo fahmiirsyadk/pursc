@@ -7,7 +7,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 2.2: multi-core serving (`TBD`)
+## 2.2: multi-core serving (`4b60260`)
 
 - `Pursc.HTTP.serve` runs one worker process per core (`PURSC_WORKERS`, default the core count, at most 64). The port is bound once per worker with SO_REUSEPORT before the first fork, so the kernel spreads connections over the workers with no dispatcher. Each worker is the 2.1 server on its own heap, so RC stays non-atomic and the generated fast paths are unchanged.
 - Children die with the parent (`PR_SET_PDEATHSIG`). The parent forwards SIGINT and SIGTERM, reaps its children, and stops the server with status 1 when a worker crashes, logging which one. `PURSC_WORKERS=1` forks nothing.
