@@ -6,17 +6,26 @@ use std::borrow::Cow;
 
 const DOLLAR: u16 = b'$' as u16;
 
-/// The units of a string, borrowed.
-pub(crate) enum Units<'a> { Narrow(&'a [u8]), Wide(&'a [u16]) }
+/// The units of a string, borrowed. `Char` is a Char immediate in a String position, which `unsafeCoerce` from Char
+/// to String produces: JavaScript coerces it to a one-unit string, so the string operations read it as one.
+pub(crate) enum Units<'a> { Narrow(&'a [u8]), Wide(&'a [u16]), Char(u16) }
 
 impl Units<'_> {
-    pub(crate) fn len(&self) -> usize { match self { Units::Narrow(b) => b.len(), Units::Wide(w) => w.len() } }
-    pub(crate) fn at(&self, i: usize) -> u16 { match self { Units::Narrow(b) => b[i] as u16, Units::Wide(w) => w[i] } }
+    pub(crate) fn len(&self) -> usize { match self { Units::Narrow(b) => b.len(), Units::Wide(w) => w.len(), Units::Char(_) => 1 } }
+    pub(crate) fn at(&self, i: usize) -> u16 {
+        match self {
+            Units::Narrow(b) => b[i] as u16,
+            Units::Wide(w) => w[i],
+            Units::Char(c) => { assert!(i == 0, "unit index past a coerced Char"); *c }
+        }
+    }
     pub(crate) fn iter(&self) -> impl Iterator<Item = u16> + '_ { (0..self.len()).map(move |i| self.at(i)) }
     pub(crate) fn to_vec(&self) -> Vec<u16> { self.iter().collect() }
+    fn is_wide(&self) -> bool { matches!(self, Units::Wide(_)) }
 }
 
 pub(crate) unsafe fn units<'a>(s: u64) -> Units<'a> {
+    if s & 1 == 1 { return Units::Char((s >> 1) as u16) }
     let p = s as *mut u64;
     let (n, d) = (*p.add(1) as usize, p.add(3) as *const u8);
     if tag(p) == WSTR { Units::Wide(std::slice::from_raw_parts(d as *const u16, n)) } else { Units::Narrow(std::slice::from_raw_parts(d, n)) }
@@ -27,6 +36,7 @@ pub(crate) unsafe fn text(s: u64) -> String {
     match units(s) {
         Units::Narrow(b) => b.iter().map(|&c| c as char).collect(),
         Units::Wide(w) => char::decode_utf16(w.iter().copied()).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)).collect(),
+        Units::Char(c) => char::decode_utf16([c]).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)).collect(),
     }
 }
 
@@ -81,6 +91,7 @@ unsafe fn sub(s: u64, from: usize, to: usize) -> u64 {
     match units(s) {
         Units::Narrow(b) => from_bytes(&b[from..to]),
         Units::Wide(w) => from_units(&w[from..to]),
+        Units::Char(c) => from_units(&[c][from..to]),
     }
 }
 
@@ -120,9 +131,9 @@ fn rfind(h: &Units, n: &Units, from: usize) -> Option<usize> { (0..=from.min(h.l
 pub unsafe extern "C-unwind" fn rt_str_append(a: u64, b: u64) -> u64 {
     let (ua, ub) = (units(a), units(b));
     let n = ua.len() + ub.len();
-    let wide = tag(a as *mut u64) == WSTR || tag(b as *mut u64) == WSTR;
+    let wide = ua.is_wide() || ub.is_wide();
     let p = a as *mut u64;
-    let unique = *(p as *mut u32) == 1;
+    let unique = a & 1 == 0 && *(p as *mut u32) == 1;
     if unique && a != b && *p.add(2) as usize >= n && (tag(p) == WSTR || !wide) {
         put(p, ua.len(), &ub);
         *p.add(1) = n as u64;
@@ -142,7 +153,7 @@ pub unsafe extern "C-unwind" fn rt_str_eq(a: u64, b: u64) -> u64 {
     let eq = match (units(a), units(b)) {
         (Units::Narrow(x), Units::Narrow(y)) => x == y,
         (Units::Wide(x), Units::Wide(y)) => x == y,
-        _ => false,
+        (x, y) => x.len() == y.len() && x.iter().eq(y.iter()),
     };
     if eq { 3 } else { 1 }
 }
