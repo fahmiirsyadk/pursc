@@ -7,7 +7,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 3.3: bump allocation for fresh cells (TBD)
+## 3.3: bump allocation for fresh cells (`c17e3eb`)
 
 - New cells in the free-list size classes come from a 1 MB bump chunk when their free list is empty, so a net-new cell costs no malloc call. Freed cells still go back to their free list.
 - Callgrind instructions: ListOps -38% (1,015.6M to 630.2M), RBTree -5.7% (3,364.8M to 3,171.8M), MapBench -0.8%, Fib and Records unchanged. Wall time: ListOps 0.35 s to 0.20 s and 62 to 48 MB; RBTree 47 to 40 MB.
