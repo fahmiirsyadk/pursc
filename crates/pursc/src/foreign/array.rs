@@ -4,9 +4,6 @@ use super::{Ext, Fx};
 use crate::corefn::Ex;
 use crate::lower::Op;
 
-/// Labels of the records the runtime builds (`partition`, `toAssocArray`), registered after Aff's.
-pub const LABELS: [&str; 4] = ["yes", "no", "value", "index"];
-
 pub const EXT: &[Ext] = &[
     ("Data.Array.rangeImpl", "rt_arr_range", 2, false),
     ("Data.Array.replicateImpl", "rt_arr_replicate", 2, false),

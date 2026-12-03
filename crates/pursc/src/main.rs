@@ -1,4 +1,8 @@
 //! pursc: PureScript CoreFn -> native binary (stage 0 spike).
+#[allow(dead_code)]
+mod registry {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../pursrt/src/registry.rs"));
+}
 mod codegen;
 mod corefn;
 mod foreign;

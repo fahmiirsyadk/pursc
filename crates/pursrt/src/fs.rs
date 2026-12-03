@@ -10,16 +10,12 @@ use std::path::PathBuf;
 use std::fs::{self, Metadata, OpenOptions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-const ENCODING: i64 = 19;
-const RECURSIVE: i64 = 20;
-const FORCE: i64 = 21;
-
-unsafe fn field(r: u64, label: i64) -> Option<u64> {
+unsafe fn field(r: u64, label: u64) -> Option<u64> {
     let p = r as *mut u64;
-    (0..fields(p) / 2).map(|i| 1 + 2 * i).find(|&k| *p.add(k) == imm(label)).map(|k| *p.add(k + 1))
+    (0..fields(p) / 2).map(|i| 1 + 2 * i).find(|&k| *p.add(k) == label).map(|k| *p.add(k + 1))
 }
 
-unsafe fn flag(r: u64, label: i64) -> bool { field(r, label).is_some_and(|v| v == TRUE) }
+unsafe fn flag(r: u64, label: u64) -> bool { field(r, label).is_some_and(|v| v == TRUE) }
 
 unsafe fn path(p: u64) -> PathBuf { OsString::from_encoded_bytes_unchecked(utf8(p).into_owned()).into() }
 
@@ -42,7 +38,7 @@ fn io_fail(e: std::io::Error, syscall: &str, path: u64) -> ! {
 /// The bytes a write stores: a string in the `encoding` option (UTF-8 by default), or a buffer as it is.
 unsafe fn payload(v: u64, opts: u64) -> Vec<u8> {
     if tag(v as *mut u64) == STR {
-        let enc = field(opts, ENCODING).map_or(encoding(b"utf8"), |e| encoding(&utf8(e)));
+        let enc = field(opts, label::ENCODING).map_or(encoding(b"utf8"), |e| encoding(&utf8(e)));
         encode(&utf8(v), enc)
     } else {
         data(v).to_vec()
@@ -78,7 +74,7 @@ unsafe fn mode_is(s: u64, kind: u32) -> u64 { if stat_field(s, 2) as u32 & 0o170
 
 crate::effect_fn!(rt_fs_read_file, read_file_code(p, opts) {
     match fs::read(path(p)) {
-        Ok(b) => match field(opts, ENCODING) {
+        Ok(b) => match field(opts, label::ENCODING) {
             Some(e) => new_str(&[&decode(&b, encoding(&utf8(e)))]),
             None => new_buf(&[&b]),
         },
@@ -117,7 +113,7 @@ crate::effect_fn!(rt_fs_lstat, lstat_code(p) {
 });
 
 crate::effect_fn!(rt_fs_mkdir, mkdir_code(p, opts) {
-    let r = if flag(opts, RECURSIVE) { fs::create_dir_all(path(p)) } else { fs::create_dir(path(p)) };
+    let r = if flag(opts, label::RECURSIVE) { fs::create_dir_all(path(p)) } else { fs::create_dir(path(p)) };
     if let Err(e) = r { io_fail(e, "mkdir", p) }
     UNIT
 });
@@ -149,13 +145,13 @@ crate::effect_fn!(rt_fs_rmdir, rmdir_code(p) {
 
 crate::effect_fn!(rt_fs_rm, rm_code(p, opts) {
     let r = match fs::symlink_metadata(path(p)) {
-        Ok(m) if m.is_dir() && flag(opts, RECURSIVE) => fs::remove_dir_all(path(p)),
+        Ok(m) if m.is_dir() && flag(opts, label::RECURSIVE) => fs::remove_dir_all(path(p)),
         Ok(m) if m.is_dir() => fs::remove_dir(path(p)),
         Ok(_) => fs::remove_file(path(p)),
         Err(e) => Err(e),
     };
     match r {
-        Err(e) if !(flag(opts, FORCE) && e.kind() == std::io::ErrorKind::NotFound) => io_fail(e, "rm", p),
+        Err(e) if !(flag(opts, label::FORCE) && e.kind() == std::io::ErrorKind::NotFound) => io_fail(e, "rm", p),
         _ => UNIT,
     }
 });

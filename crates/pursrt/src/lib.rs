@@ -8,6 +8,8 @@ use std::collections::HashSet;
 mod aff;
 mod array;
 mod buffer;
+#[allow(dead_code)]
+mod registry;
 mod effect;
 mod fs;
 mod http;
@@ -18,10 +20,9 @@ mod record;
 mod path;
 mod string;
 
+use registry::*;
+
 const CLASSES: usize = 16;
-/// Tags of record cells (`[label, value]` pairs) and boxed Numbers (one raw field, the f64 bits).
-pub const REC: u64 = 0xFFFE;
-const NUM: u64 = 0xFFD0;
 /// Free list heads per field count. Generated code pops/pushes these inline (see codegen).
 #[no_mangle]
 pub static mut FREE: [*mut u64; CLASSES] = [std::ptr::null_mut(); CLASSES];
@@ -35,16 +36,6 @@ static mut BASE: ([u64; 3], usize) = ([0; 3], 0);
 /// Heap cells made immortal as values of top-level constants.
 static mut ROOTS: Vec<*mut u64> = Vec::new();
 
-const CLO: u64 = 0xFFFF;
-const STR: u64 = 0xFFFD;
-/// Two-byte strings: the same cell with UTF-16 units (see string.rs).
-const WSTR: u64 = 0xFFFB;
-const ARR: u64 = 0xFFFC;
-/// Tag of buffer cells `[rc | BUF | 1 + bytes/8][byte length, raw][bytes...]`. Bytes are raw, never counted.
-const BUF: u64 = 0xFFF3;
-/// Mutable arrays: a buffer `[header][length, raw][capacity, raw][elements...]` and the wrapper that points at it.
-const STA: u64 = 0xFFF0;
-const STW: u64 = 0xFFF1;
 /// Reference count of static data and top-level constants. It never comes down to 1, so these cells are
 /// never freed and inc/dec on them need no check.
 const IMMORTAL: u32 = 1 << 30;

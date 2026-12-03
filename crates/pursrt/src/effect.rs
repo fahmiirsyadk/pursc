@@ -7,9 +7,6 @@ use crate::string::{new_str, utf8};
 use std::io::Write;
 use std::time::Instant;
 
-/// Tag of ref cells `[rc | REF | 1][value]`: a mutable box, as `ST` and `Ref` values are.
-const REF: u64 = 0xFFCF;
-
 /// The indentation of `console.group`, in spaces.
 static mut INDENT: usize = 0;
 static mut TIMERS: Vec<(Vec<u8>, Instant)> = Vec::new();

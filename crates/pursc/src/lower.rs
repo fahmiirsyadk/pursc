@@ -101,18 +101,12 @@ pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
 pub const TRUE: i64 = imm(1);
 pub const FALSE: i64 = imm(0);
 pub const UNIT: i64 = imm(0);
-/// Tag of closure cells `[rc | CLO | 1 + ncaptured][code address, raw][captured...]`.
-pub const CLO: u16 = 0xFFFF;
-/// Tag of record cells `[rc | REC | 2n][label0, value0, label1, value1, ...]`; labels are immediates.
-pub const REC: u16 = 0xFFFE;
-/// Tag of one-byte string cells `[rc | STR | words][length in units, raw][capacity, raw][units, one byte each...]`.
-pub const STR: u16 = 0xFFFD;
-/// Tag of two-byte string cells, the same layout with UTF-16 units (every string of two-byte width has a unit of 256 or more).
-pub const WSTR: u16 = 0xFFFB;
-/// Tag of array cells `[rc | ARR | 1 + len][len raw][elements...]`.
-pub const ARR: u16 = 0xFFFC;
-/// Tag of boxed Numbers `[rc | NUM | 1][f64 bits, raw]`.
-pub const NUM: u16 = 0xFFD0;
+pub const CLO: u16 = crate::registry::CLO as u16;
+pub const REC: u16 = crate::registry::REC as u16;
+pub const STR: u16 = crate::registry::STR as u16;
+pub const WSTR: u16 = crate::registry::WSTR as u16;
+pub const ARR: u16 = crate::registry::ARR as u16;
+pub const NUM: u16 = crate::registry::NUM as u16;
 
 pub fn bx(t: T) -> Box<T> { Box::new(t) }
 
@@ -446,7 +440,7 @@ struct Lw {
 pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
-        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().chain(foreign::array::LABELS.iter()).chain(foreign::string::LABELS.iter()).chain(foreign::node::LABELS.iter()).enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
+        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, table: None, missing: BTreeSet::new(),
     };
@@ -505,7 +499,7 @@ pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
     if let Some(t) = lw.table {
         let mut labels: Vec<(String, i64)> = lw.labels.iter().map(|(s, &l)| (s.clone(), l)).collect();
         labels.sort();
-        let ws = labels.iter().flat_map(|(s, l)| [SVal::Ref(lw.str_static(&s.encode_utf16().collect::<Vec<u16>>())), SVal::Imm(imm(*l))]).collect();
+        let ws = labels.iter().flat_map(|(s, l)| [SVal::Ref(lw.str_static(&s.encode_utf16().collect::<Vec<u16>>())), SVal::Imm(*l)]).collect();
         lw.statics[t] = Static::Cell(REC, ws);
     }
     Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing })
@@ -517,8 +511,8 @@ impl Lw {
     fn bind(&mut self, b: &mut B, r: Rhs) -> V { let v = self.fresh(); b.push((v, r)); v }
 
     fn label(&mut self, s: &str) -> i64 {
-        let n = self.labels.len() as i64 + 1;
-        imm(*self.labels.entry(s.to_string()).or_insert(n))
+        let n = imm((crate::registry::DYNAMIC_LABELS as usize + self.labels.len() - crate::registry::label::ALL.len()) as i64);
+        *self.labels.entry(s.to_string()).or_insert(n)
     }
 
     fn vals(&mut self, es: &[Ex], env: &Env, b: &mut B) -> Result<Vec<V>> {

@@ -6,12 +6,6 @@ use super::*;
 use crate::effect::{cap, effect};
 use crate::string::{from_units, units};
 
-const LIST: u64 = 0xFFF2;
-/// Labels of the records the runtime builds, registered after Aff's labels (see pursc's foreign/array.rs).
-const YES: u64 = imm(8);
-const NO: u64 = imm(9);
-const VALUE: u64 = imm(10);
-const INDEX: u64 = imm(11);
 
 /// Arrays are `[header][length, raw][elements...]`. Callbacks take their function borrowed.
 pub unsafe fn elems<'a>(a: u64) -> &'a [u64] {
@@ -279,15 +273,15 @@ pub unsafe extern "C" fn rt_arr_filter(f: u64, xs: u64) -> u64 {
     share(&kept)
 }
 
-/// The record `{ yes, no }`, with the labels the runtime is given (see `YES` and `NO`).
+/// The record `{ yes, no }`, with the labels the runtime is given (see `label::YES` and `label::NO`).
 #[no_mangle]
 pub unsafe extern "C" fn rt_arr_partition(f: u64, xs: u64) -> u64 {
     let (mut yes, mut no) = (vec![], vec![]);
     for &x in elems(xs) { if truthy(f, x) { yes.push(x) } else { no.push(x) } }
     let p = rt_alloc(REC, 4);
-    *p.add(1) = YES;
+    *p.add(1) = label::YES;
     *p.add(2) = share(&yes);
-    *p.add(3) = NO;
+    *p.add(3) = label::NO;
     *p.add(4) = share(&no);
     p as u64
 }
@@ -739,9 +733,9 @@ pub unsafe extern "C" fn rt_st_arr_sort_by(cmp: u64, fo: u64, w: u64) -> u64 {
 pub unsafe extern "C" fn rt_st_arr_to_assoc(w: u64) -> u64 {
     let v: Vec<u64> = slots(cell(w)).iter().enumerate().map(|(i, &x)| {
         let r = rt_alloc(REC, 4);
-        *r.add(1) = VALUE;
+        *r.add(1) = label::VALUE;
         *r.add(2) = borrowed(x);
-        *r.add(3) = INDEX;
+        *r.add(3) = label::INDEX;
         *r.add(4) = imm(i as i64);
         r as u64
     }).collect();
