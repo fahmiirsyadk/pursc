@@ -116,6 +116,11 @@ pub const NUM: u16 = 0xFFD0;
 
 pub fn bx(t: T) -> Box<T> { Box::new(t) }
 
+/// Equality of two boxed Numbers, the runtime's `eqNumberImpl`, for Number literal patterns.
+fn num_eq() -> Op {
+    match foreign::lookup("Data.Eq.eqNumberImpl") { Some(Fx::Op(op)) => op, _ => unreachable!("eqNumberImpl is a runtime import") }
+}
+
 #[derive(Clone)]
 enum G { Fn(usize, usize), Ctor(u16, u16), Fx(Fx), Alias(Ex), Const(Ex), Caf(Ex), Busy }
 
@@ -1245,9 +1250,9 @@ impl Lw {
             Binder::Lit(Lit::Bool(b)) => self.bool_node(&rows, &cols, c, excl, cx, b),
             Binder::Lit(Lit::Int(n)) => self.int_node(&rows, &cols, c, excl, cx, n),
             Binder::Lit(Lit::Str(s)) => self.str_node(&rows, &cols, c, excl, cx, &s),
+            Binder::Lit(Lit::Num(n)) => self.num_node(&rows, &cols, c, excl, cx, n),
             Binder::Arr(bs) => self.arr_node(&rows, &cols, c, excl, cx, bs.len()),
             Binder::Rec(_) => self.rec_node(&rows, &cols, c, excl, cx),
-            Binder::Lit(Lit::Num(_)) => bail!("Number patterns are not supported yet"),
             Binder::Lit(Lit::Other(t)) => bail!("{t} patterns are not supported yet"),
             _ => unreachable!("refutable patterns only"),
         }
@@ -1321,6 +1326,19 @@ impl Lw {
         Ok(wrap(vec![(i, Rhs::Static(lit)), (t, Rhs::Prim(Op::SEq, vec![x, i]))], T::If(t, bx(then_t), bx(else_t))))
     }
 
+    fn num_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, n: f64) -> Result<T> {
+        let x = cols[c];
+        let (yes, no) = split(rows, c, 0, |p| match p {
+            Binder::Null => Spec::Any,
+            Binder::Lit(Lit::Num(m)) if *m == n => Spec::Only(vec![]),
+            _ => Spec::No,
+        });
+        let then_t = self.tree(yes, splice(cols, c, vec![]), excl, cx)?;
+        let else_t = self.tree(no, cols.to_vec(), excl, cx)?;
+        let (lit, i, t) = (self.num_static(n), self.fresh(), self.fresh());
+        Ok(wrap(vec![(i, Rhs::Static(lit)), (t, Rhs::Prim(num_eq(), vec![x, i]))], T::If(t, bx(then_t), bx(else_t))))
+    }
+
     fn arr_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, len: usize) -> Result<T> {
         let x = cols[c];
         let (yes, no) = split(rows, c, len, |p| match p {
@@ -1383,12 +1401,17 @@ impl Lw {
                 wrap(vec![(i, Rhs::Int(n as i32 as i64)), (c, Rhs::Prim(Op::Eq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
             }
             Binder::Lit(Lit::Other(t)) => bail!("{t} patterns are not supported yet"),
-            Binder::Lit(Lit::Num(_)) => bail!("Number patterns are not supported yet"),
             Binder::Lit(Lit::Str(s)) => {
                 let k = self.matches(pats, env, body, j, run)?;
                 let (i, c) = (self.fresh(), self.fresh());
                 let lit = self.str_static(&s);
                 wrap(vec![(i, Rhs::Static(lit)), (c, Rhs::Prim(Op::SEq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
+            }
+            Binder::Lit(Lit::Num(n)) => {
+                let k = self.matches(pats, env, body, j, run)?;
+                let (i, c) = (self.fresh(), self.fresh());
+                let lit = self.num_static(n);
+                wrap(vec![(i, Rhs::Static(lit)), (c, Rhs::Prim(num_eq(), vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
             }
             Binder::Rec(fs) => {
                 let (mut loads, mut sub) = (vec![], vec![]);
