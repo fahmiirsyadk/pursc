@@ -15,13 +15,17 @@ pub type Jn = u32;
 pub enum Op {
     Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge, Max, Min, And, Or, Not, OrdInt, SAppend, SEq, OrdStr, ShowInt, ShowStr,
     PureE, BindE, UntilE, WhileE, ForE, Log,
-    ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen,
+    ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen, Serve,
 }
+
+/// Labels of the request and response records that `serve` reads and writes, passed to the runtime after
+/// its two arguments in this order.
+const SERVE_LABELS: [&str; 7] = ["method", "path", "body", "status", "headers", "name", "value"];
 
 impl Op {
     /// The result is a new heap value; every other op yields an immediate.
     pub fn allocates(self) -> bool {
-        matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr)
+        matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::Serve)
     }
     fn arity(self) -> usize {
         match self {
@@ -146,6 +150,7 @@ fn foreign(k: &str) -> Option<Fx> {
         "Effect.whileE" => Op::WhileE,
         "Effect.forE" => Op::ForE,
         "Effect.Console.log" => Op::Log,
+        "Pursc.HTTP.serve" => Op::Serve,
         _ => return None,
     }))
 }
@@ -861,10 +866,21 @@ impl Lw {
         }
         let (now, rest) = args.split_at(ar);
         let vs = self.vals(now, env, b)?;
-        let r = match c { Callee::Fn(i, _) => Rhs::Call(i, vs), Callee::Ctor(t, _) => Rhs::Alloc(t, vs), Callee::Op(op) => Rhs::Prim(op, vs) };
+        let r = match c { Callee::Fn(i, _) => Rhs::Call(i, vs), Callee::Ctor(t, _) => Rhs::Alloc(t, vs), Callee::Op(op) => self.prim(op, vs, b) };
         if rest.is_empty() { return Ok(Ok(r)) }
         let f = self.bind(b, r);
         self.apply(f, rest, env, b)
+    }
+
+    /// A foreign op on `vs`. `serve` gets the labels of its records after its arguments.
+    fn prim(&mut self, op: Op, mut vs: Vec<V>, b: &mut B) -> Rhs {
+        if op == Op::Serve {
+            for l in SERVE_LABELS {
+                let k = self.label(l);
+                vs.push(self.bind(b, Rhs::Imm(k)));
+            }
+        }
+        Rhs::Prim(op, vs)
     }
 
     fn str_static(&mut self, s: &str) -> usize {
@@ -961,7 +977,7 @@ impl Lw {
             _ if k + 1 < c.arity() => { loads.push((r, Rhs::Clo(self.stage(c, k + 1), args))); T::Ret(r) }
             Callee::Fn(i, _) => T::Tail(Rhs::Call(i, args)),
             Callee::Ctor(t, _) => T::Tail(Rhs::Alloc(t, args)),
-            Callee::Op(op) => { loads.push((r, Rhs::Prim(op, args))); T::Ret(r) }
+            Callee::Op(op) => { let p = self.prim(op, args, &mut loads); loads.push((r, p)); T::Ret(r) }
         };
         self.funcs[idx] = Func { name: format!("pursc_stage{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true };
         idx

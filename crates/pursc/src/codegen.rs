@@ -13,11 +13,12 @@ use cranelift_module::{default_libcall_names, DataDescription, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::HashMap;
 
-const RUNTIME: [(&str, usize); 24] = [
+const RUNTIME: [(&str, usize); 25] = [
     ("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print", 1), ("rt_apply", 2), ("rt_copy", 1),
     ("rt_immortal", 1), ("rt_str_append", 2), ("rt_str_eq", 2), ("rt_str_cmp", 2), ("rt_show_int", 1), ("rt_show_str", 1),
     ("rt_pure_e", 1), ("rt_bind_e", 2), ("rt_until_e", 1), ("rt_while_e", 2), ("rt_for_e", 3), ("rt_log_e", 1),
     ("rt_arr_map", 2), ("rt_arr_bind", 2), ("rt_arr_concat", 2), ("rt_show_arr", 2), ("rt_arr_eq", 3), ("rt_arr_ord", 3),
+    ("rt_serve", 9),
 ];
 const ALLOC: usize = 0;
 const FREE: usize = 1;
@@ -43,6 +44,7 @@ const ARR_CONCAT: usize = 20;
 const SHOW_ARR: usize = 21;
 const ARR_EQ: usize = 22;
 const ARR_ORD: usize = 23;
+const SERVE: usize = 24;
 /// Entries of the record slot hints (see `field_slot`).
 const HINTS: usize = 4096;
 /// Reference count of static cells (see the runtime): high enough that it never comes down to 1.
@@ -574,6 +576,7 @@ impl Cg<'_, '_> {
             Op::ShowArr => self.rt(SHOW_ARR, x),
             Op::ArrEq => self.rt(ARR_EQ, x),
             Op::ArrOrd => self.rt(ARR_ORD, x),
+            Op::Serve => self.rt(SERVE, x),
             Op::ALen => {
                 let n = self.b.ins().load(I64, F, x[0], 8);
                 let n = self.b.ins().ishl_imm_s(n, 1);

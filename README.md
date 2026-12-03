@@ -21,6 +21,7 @@ flowchart LR
 | [crates/pursc/src/rc.rs](crates/pursc/src/rc.rs) | Perceus pass: precise dup/drop, borrowed fields, drop specialization, cell reuse |
 | [crates/pursc/src/codegen.rs](crates/pursc/src/codegen.rs) | Native IR → Cranelift → object file; inline refcount and free-list fast paths |
 | [crates/pursrt/src/lib.rs](crates/pursrt/src/lib.rs) | Runtime: allocator, refcount slow paths, strings, `Effect` foreigns, printing, 1 GB-stack main thread |
+| [crates/pursrt/src/http.rs](crates/pursrt/src/http.rs) | `Pursc.HTTP.serve`: hyper 1 HTTP/1 server on a tokio current-thread runtime |
 
 ## Quick start
 
@@ -33,6 +34,8 @@ target/release/pursc examples/output/RBTree/corefn.json -o rbtree --time
 ./rbtree                      # 1000000
 scripts/test.sh               # output must match Node; --checked build must leak 0 cells
 scripts/bench-suite.sh        # six benchmark programs: pursc vs Node, median of 3 time and RSS
+scripts/server-test.sh        # examples/server on hyper: both routes, exits after 4 requests, 0 leaked cells
+scripts/load-bench.sh         # wrk against pursc, the same server on Node, and node-es (see the server section)
 ```
 
 Flags: `--time` (phase timings), `--dump-ir` (IR after the rc pass), `--checked` (all allocation through the runtime so `PURSC_STATS=1` reports exact live cells at exit).
@@ -73,6 +76,30 @@ Not yet: mutually recursive local functions, `Char`, `Number`, `Array` functions
 Before this round, pursc had Records at 3.98 s, ListOps at 2.21 s and 703 MB, and MapBench at 2.28 s. Hello, Fib and RBTree were unchanged within noise (Fib re-timed at 0.05 s).
 
 Compiling Records takes about 40 ms plus 0.2 s to link; the 400-line test program takes about 0.5 s, mostly Cranelift codegen. The Rust-source route takes seconds to minutes for the same programs.
+
+## HTTP server
+
+`examples/server/src/Server.purs` serves `/` (`Hello, World!`) and `/work` (`{"size":N}`, a 2000-node tree built per request) through `Pursc.HTTP`:
+
+```purescript
+foreign import serve :: Int -> (Request -> Effect Response) -> Effect Unit
+```
+
+`Pursc.HTTP.serve` is a foreign op like `log`. The runtime (`crates/pursrt/src/http.rs`) runs hyper's HTTP/1 server on a tokio `current_thread` runtime with a `LocalSet`, on the program's own thread, so PureScript values are only ever touched there and RC and the allocator need no locks. Each connection is a task; a request is read in full, then handled synchronously: the request record is built, the handler is applied (its closure is incremented first, since `rt_apply` consumes it), the resulting effect is run, and the response's status, headers and body are copied out and released before the response is written. No PureScript value is held across an await. Record labels come from the compiler: the `serve` op gets the seven labels it reads and writes (`method`, `path`, `body`, `status`, `headers`, `name`, `value`) as immediates after its arguments, so the runtime needs no label table. `PURSC_MAX_REQUESTS=N` stops the server after the N-th response (that response closes its connection), which lets a `--checked` build prove it leaks nothing.
+
+The same `Server.purs` also runs on Node through `examples/server/src/Pursc/HTTP.js` (plain `node:http`), so the comparison is one program on two backends. `scripts/load-bench.sh` pins the server to cores 0–3 and runs `wrk -t2` on cores 6–7 for 15 s per run, as purust's `load-bench.sh` did. The numbers below are one run each, taken in one session, and purust is cited from its own `load-results.csv`, not rerun.
+
+| route, conns | pursc | Node, same program | node-es (rerun) | purust (cited) |
+|---|---|---|---|---|
+| `/`, 50 | **56,570 req/s**, 0.90 ms avg, 4.0 ms p99; 2 MB idle, 3 MB peak | 29,567 req/s, 1.88 ms, 4.0 ms; 69 MB idle, 101 MB peak | 26,932 req/s, 2.13 ms, 4.5 ms; 73 / 101 MB | 1,098 req/s, 12 / 100 MB |
+| `/work`, 50 | **2,055 req/s**, 24 ms avg, 35 ms p99; 2 / 3 MB | 689 req/s, 91 ms, 977 ms p99; 70 / 215 MB | 686 req/s, 95 ms, 1.02 s p99; 74 / 207 MB | 411 req/s, 12 / 55 MB |
+| `/`, 200 | **58,584 req/s**, 3.3 ms avg, 5.7 ms p99; 2 / 4 MB | 25,984 req/s, 18 ms, 463 ms p99; 70 / 102 MB | 21,990 req/s, 20 ms, 503 ms p99; 74 / 106 MB | 3,115 req/s, 12 / 270 MB |
+
+CPU stays near one core for pursc (94–100%) because the server is one thread, against 104–106% for Node, which runs a second thread for GC. The Node `/work` rows had wrk timeouts (wrk's 2 s limit: 7 and 3 requests), and purust's rows had read errors; no pursc run had any error. Threads: pursc 2 (the main thread and the 1 GB-stack thread), Node 7.
+
+Sizes: `Hello` stays at 369,576 bytes, since `--gc-sections` drops hyper and tokio when `serve` is unreachable. `examples/server` is 775,264 bytes. `libpursrt.a` grew from 41.2 MB to 44.1 MB with hyper, tokio and http-body-util.
+
+Limits: the handler is synchronous and the server has one thread, so `/work` uses one core where Node could use more; a handler cannot await; the whole request body is read with no size limit; `path` excludes the query string on both backends; only HTTP/1, only 127.0.0.1, no TLS; an invalid status or header from the handler becomes a 500.
 
 ## What the numbers say
 

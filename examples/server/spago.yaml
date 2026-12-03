@@ -1,0 +1,8 @@
+package:
+  name: pursc-server
+  dependencies:
+    - prelude
+    - effect
+workspace:
+  packageSet:
+    registry: 77.10.1

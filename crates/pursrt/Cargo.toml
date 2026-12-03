@@ -5,3 +5,9 @@ edition = "2021"
 
 [lib]
 crate-type = ["staticlib"]
+
+[dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "macros"] }

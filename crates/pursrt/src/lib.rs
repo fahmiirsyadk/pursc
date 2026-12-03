@@ -5,6 +5,8 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::collections::HashSet;
 use std::io::Write;
 
+mod http;
+
 const CLASSES: usize = 16;
 /// Free list heads per field count. Generated code pops/pushes these inline (see codegen).
 #[no_mangle]

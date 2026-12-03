@@ -5,3 +5,6 @@ examples/bin/
 examples/bench/output/
 examples/bench/.spago/
 examples/bench/bin/
+examples/server/output/
+examples/server/.spago/
+examples/server/bin/
