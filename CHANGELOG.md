@@ -7,7 +7,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 5.0: pursc install/build/run without spago or Node (`TBD`)
+## 5.0: pursc install/build/run without spago or Node (`799db75`)
 
 - **Commands.** `pursc init`, `install`, `build [--release] [-o dir]`, `check`, `run [-- args]` and `test`. The single-file invocation is unchanged. Each module in `src/` with a `main` becomes `bin/<Module>`, and `run` and `test` run their one entry, with the exit code passed through.
 - **Packages.** `spago.yaml` (or `purs.json` in the same shape) gives the name, dependencies, test dependencies and the package set. Resolution walks each tarball's `purs.json` breadth-first, checks each range against the set, and verifies every sha256 against the registry's metadata. Tarballs are fetched in parallel into `~/.cache/pursc` (`PURSC_HOME` overrides). `pursc.lock` records the purs version, the set version and each package's sha256, and a matching lock builds offline from the cache.
