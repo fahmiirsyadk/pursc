@@ -7,6 +7,17 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 3.1: typed values and cheaper RC (hash TBD)
+
+- **Representation analysis** (`repr.rs`) over the lowered IR finds the variables, parameters, returns and constructor fields that are always immediates (scalars), and the ones that are always Ints. Flow runs through calls, returns, constructor arguments and matched fields, with fields keyed by (tag, arity, index).
+- **Scalars skip reference counting.** A scalar variable gets no `dup` or `drop`, and drop specialization skips scalar fields.
+- **Borrowed parameters.** A parameter the body only reads is borrowed: callers don't dup it and the callee doesn't drop it. A fixpoint over the call graph decides; matched and tail-called parameters stay owned.
+- **Untagged Ints.** An Int stays in a register untagged and is tagged only where it escapes into a constructor, closure, record or the runtime. Literal patterns and comparisons compare untagged operands directly.
+- Callgrind instructions, base to final, same machine state for all rows: Fib 232.9M to 180.0M (-23%), RBTree 4.28G to 4.26G (-0.7%), ListOps 1.057G to 1.043G (-1.3%), MapBench 7.63G to 7.41G (-2.9%), Records 6.14G to 5.84G (-4.9%).
+- Untagged Ints alone took Fib from 204.7M to 180.0M. Making fields tagged-only kept RBTree at 4.26G, against 4.19G for the scalar step alone.
+- Wall medians of three, under load average 8: Fib 0.05 s both, RBTree 1.32 s to 1.30 s, Records 1.22 s to 1.28 s (noise), ListOps 0.52 s to 0.43 s, MapBench 2.88 s to 2.48 s.
+- `test.sh`, `bench-suite.sh` and `server-test.sh` pass, with 0 live cells in `--checked` builds.
+
 ## 2.3: async handlers with Aff (`c319070`)
 
 - `Effect.Aff` from the unmodified `aff` package runs on the program's event loop. `aff.rs` implements its foreign imports: Aff.js's fiber state machine ported over heap cells, with timers on tokio, `makeAff`, `bracket`, `forkAff`, `joinFiber` and `killFiber`. Not implemented: `parallel`/`sequential`, `supervise`, `throwException`, and Number arithmetic (literals and `delay` work).

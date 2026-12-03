@@ -7,7 +7,7 @@
 
 ## Results (fah-void, 8 cores)
 
-These are compute benchmarks, median of 3. Node runs the `purs` JS output. purust is the earlier route that generates Rust source.
+These are compute benchmarks, median of 3. Node runs the `purs` JS output. purust is the earlier route that generates Rust source. The 3.1 changes (typed scalars, untagged Ints, borrowed parameters) cut Fib's instructions by 23%, and the rows below are from before them; see [CHANGELOG.md](CHANGELOG.md) for the instruction counts.
 
 | Program | pursc | Node | purust |
 |---|---|---|---|

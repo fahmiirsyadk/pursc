@@ -7,6 +7,7 @@
 //!   over without touching their counts; only a shared parent pays.
 //! - Reuse: a dying unique cell becomes the memory of the next same-sized allocation.
 use crate::lower::*;
+use crate::repr::Repr;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 type S = BTreeSet<V>;
@@ -14,7 +15,7 @@ type Wrap = Box<dyn FnOnce(T) -> T>;
 
 #[derive(Clone, Default)]
 struct Ctx {
-    cells: HashMap<V, u16>,            // var -> field count, inside a successful IsCtor
+    cells: HashMap<V, (u16, u16)>,     // var -> (tag, field count), inside a successful IsCtor
     fields: HashMap<V, Vec<(V, u16)>>, // parent -> borrowed (field var, index)
     parent: HashMap<V, V>,             // borrowed field var -> parent
 }
@@ -37,13 +38,75 @@ impl Ctx {
     }
 }
 
-pub struct Rc { joins: HashMap<Jn, S>, pub scalar: HashSet<V>, pub tokens: HashSet<V>, nv: V }
+pub struct Rc { joins: HashMap<Jn, S>, pub scalar: HashSet<V>, pub raw: HashSet<V>, pub ret_raw: Vec<bool>, pub tokens: HashSet<V>, nv: V, fields: HashSet<(u16, u16, u16)>, sig: Vec<Vec<bool>> }
 
 impl Rc {
-    pub fn new(nvars: V) -> Self { Rc { joins: HashMap::new(), scalar: HashSet::new(), tokens: HashSet::new(), nv: nvars } }
+    pub fn new(nvars: V, repr: Repr, funcs: &[Func]) -> Self {
+        let sig = funcs.iter().map(|f| f.params.iter().enumerate().map(|(k, _)| f.closure && k > 0).collect()).collect();
+        let mut rc = Rc { joins: HashMap::new(), scalar: repr.vars, raw: repr.raw, ret_raw: repr.ret_raw, tokens: HashSet::new(), nv: nvars, fields: repr.fields, sig };
+        rc.signatures(funcs);
+        rc
+    }
 
-    pub fn func(&mut self, f: Func) -> Func {
-        let owned = f.params.iter().copied().skip(usize::from(f.closure)).collect();
+    /// Borrow inference. A parameter is owned when the body consumes it (passes it to an owned parameter,
+    /// stores it, returns it, or matches it, since a matched cell is reused), or when a tail call passes
+    /// to it, because a frame that is gone cannot release a borrowed argument. Everything else is borrowed:
+    /// callers keep their reference and release it after the call. Owned sets only grow, so this terminates.
+    fn signatures(&mut self, funcs: &[Func]) {
+        for f in funcs { self.tails(&f.body) }
+        loop {
+            let mut consumed = S::new();
+            for f in funcs { self.consumed(&f.body, &mut consumed) }
+            let mut changed = false;
+            for (i, f) in funcs.iter().enumerate().filter(|(_, f)| !f.closure) {
+                for (k, p) in f.params.iter().enumerate() {
+                    if !self.sig[i][k] && consumed.contains(p) { self.sig[i][k] = true; changed = true }
+                }
+            }
+            if !changed { return }
+        }
+    }
+
+    fn tails(&mut self, t: &T) {
+        match t {
+            T::Let(_, Rhs::Block(b), k) => { self.tails(b); self.tails(k) }
+            T::Let(_, _, k) => self.tails(k),
+            T::Tail(Rhs::Call(g, a)) => self.sig[*g] = vec![true; a.len()],
+            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { self.tails(a); self.tails(b) }
+            T::Dup(_, b) | T::Drop(_, b) => self.tails(b),
+        }
+    }
+
+    fn consumed(&mut self, t: &T, out: &mut S) {
+        match t {
+            T::Let(_, r, b) => { self.consumed_rhs(r, out); self.consumed(b, out) }
+            T::Tail(r) => self.consumed_rhs(r, out),
+            T::Ret(x) => { out.insert(*x); }
+            T::IsCtor(x, _, nf, a, b) => {
+                if *nf > 0 { out.insert(*x); }
+                self.consumed(a, out);
+                self.consumed(b, out);
+            }
+            T::If(_, a, b) | T::Join(_, a, b) => { self.consumed(a, out); self.consumed(b, out) }
+            T::Dup(..) | T::Drop(..) | T::Jump(_) | T::Fail => {}
+        }
+    }
+
+    fn consumed_rhs(&mut self, r: &Rhs, out: &mut S) {
+        match r {
+            Rhs::Block(t) => self.consumed(t, out),
+            r => out.extend(self.uses(r).0),
+        }
+    }
+
+    /// Scalar fields of a constructor, as bits: their words are immediates, so releasing them needs no test.
+    fn mask(&self, tag: u16, nf: u16) -> u64 {
+        (0..nf.min(64)).filter(|&i| self.fields.contains(&(tag, nf, i))).fold(0, |m, i| m | 1 << i)
+    }
+
+    pub fn func(&mut self, i: usize, f: Func) -> Func {
+        let owned = f.params.iter().copied().zip(&self.sig[i]).filter(|(_, o)| **o).map(|(p, _)| p).collect();
         Func { body: self.rc(f.body, owned, Ctx::default()), ..f }
     }
 
@@ -67,15 +130,19 @@ impl Rc {
     /// (consumed, borrowed) operands. Each consumed occurrence transfers one reference.
     fn uses(&mut self, r: &Rhs) -> (Vec<V>, Vec<V>) {
         match r {
-            Rhs::Imm(_) | Rhs::Static(_) | Rhs::Global(_) => (vec![], vec![]),
+            Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Global(_) => (vec![], vec![]),
             Rhs::SetGlobal(_, v) => (vec![*v], vec![]),
             Rhs::Prim(Op::SAppend, a) => (vec![a[0]], vec![a[1]]),
             Rhs::Prim(_, a) => (vec![], a.clone()),
-            Rhs::Call(_, a) | Rhs::Alloc(_, a) | Rhs::Clo(_, a) => (a.clone(), vec![]),
+            Rhs::Call(g, a) => {
+                let (owned, borrowed) = a.iter().zip(&self.sig[*g]).partition::<Vec<_>, _>(|(_, o)| **o);
+                (owned.into_iter().map(|(x, _)| *x).collect(), borrowed.into_iter().map(|(x, _)| *x).collect())
+            }
+            Rhs::Alloc(_, a) | Rhs::Clo(_, a) => (a.clone(), vec![]),
             Rhs::Apply(f, x) => (vec![*f, *x], vec![]),
             Rhs::AllocAt(t, _, a) => (std::iter::once(*t).chain(a.iter().copied()).collect(), vec![]),
             Rhs::Copy(x) => (vec![*x], vec![]),
-            Rhs::Field(x, _) | Rhs::Select(x, _) | Rhs::Print(x) => (vec![], vec![*x]),
+            Rhs::Field(x, ..) | Rhs::Select(x, _) | Rhs::Print(x) => (vec![], vec![*x]),
             Rhs::Set(r, _, v) => (vec![*r, *v], vec![]),
             Rhs::DropSpec { x, .. } => (vec![*x], vec![]),
             Rhs::Block(t) => (self.fv(t).into_iter().collect(), vec![]),
@@ -96,11 +163,11 @@ impl Rc {
         let needed = ctx.needed(live);
         let kept: Vec<(V, u16)> = ctx.fields.remove(&x).unwrap_or_default().into_iter().filter(|(f, _)| needed.contains(f)).collect();
         for (f, _) in &kept { ctx.parent.remove(f); }
-        match ctx.cells.get(&x) {
-            Some(&nf) => {
+        match ctx.cells.get(&x).copied() {
+            Some((tag, nf)) => {
                 let res = tok.unwrap_or_else(|| { let d = self.fresh(); self.scalar.insert(d); d });
-                let kept2 = kept.clone();
-                wraps.push(Box::new(move |k| T::Let(res, Rhs::DropSpec { x, nf, kept: kept2, reuse: tok.is_some() }, bx(k))));
+                let (kept2, mask) = (kept.clone(), self.mask(tag, nf));
+                wraps.push(Box::new(move |k| T::Let(res, Rhs::DropSpec { x, nf, kept: kept2, reuse: tok.is_some(), mask }, bx(k))));
             }
             None => {
                 let dups: Vec<V> = kept.iter().map(|(f, _)| *f).collect();
@@ -117,7 +184,7 @@ impl Rc {
     /// Like `drop_var`, but a matched cell donates its memory to a same-sized allocation in `body`.
     fn drop_reusing(&mut self, x: V, live: &S, ctx: &mut Ctx, body: &mut T, wraps: &mut Vec<Wrap>) -> Vec<V> {
         let mut tok = None;
-        if let Some(&nf) = ctx.cells.get(&x) {
+        if let Some(&(_, nf)) = ctx.cells.get(&x) {
             let t = self.fresh();
             if assign(body, t, nf) { self.tokens.insert(t); tok = Some(t); }
         }
@@ -128,7 +195,7 @@ impl Rc {
 
     fn rc(&mut self, t: T, mut owned: S, mut ctx: Ctx) -> T {
         match t {
-            T::Let(v, Rhs::Field(x, i), body) => {
+            T::Let(v, Rhs::Field(x, i, sh), body) if !self.scalar.contains(&v) => {
                 ctx.parent.insert(v, x);
                 ctx.fields.entry(x).or_default().push((v, i));
                 let mut body = *body;
@@ -139,12 +206,9 @@ impl Rc {
                     next.extend(self.drop_reusing(d, &live, &mut ctx, &mut body, &mut wraps));
                 }
                 let out = self.rc(body, next, ctx);
-                T::Let(v, Rhs::Field(x, i), bx(wraps.into_iter().rev().fold(out, |k, w| w(k))))
+                T::Let(v, Rhs::Field(x, i, sh), bx(wraps.into_iter().rev().fold(out, |k, w| w(k))))
             }
             T::Let(v, r, body) => {
-                if matches!(r, Rhs::Imm(_) | Rhs::Print(_) | Rhs::SetGlobal(..)) || matches!(r, Rhs::Prim(op, _) if !op.allocates()) {
-                    self.scalar.insert(v);
-                }
                 // Static data and top-level constants are immortal: a reference to one is borrowed, never dropped.
                 let immortal = matches!(r, Rhs::Static(_) | Rhs::Global(_));
                 let mut body = *body;
@@ -191,7 +255,7 @@ impl Rc {
                 let (cons, _) = self.uses(&r);
                 let live: S = cons.iter().copied().collect();
                 let reuse = match &r {
-                    Rhs::Alloc(_, a) => owned.iter().copied().find(|d| !live.contains(d) && ctx.cells.get(d) == Some(&(a.len() as u16))),
+                    Rhs::Alloc(_, a) => owned.iter().copied().find(|d| !live.contains(d) && ctx.cells.get(d).map(|c| c.1) == Some(a.len() as u16)),
                     _ => None,
                 };
                 let mut wraps = vec![];
@@ -208,7 +272,7 @@ impl Rc {
             T::If(c, a, b) => T::If(c, bx(self.branch(*a, &owned, ctx.clone())), bx(self.branch(*b, &owned, ctx))),
             T::IsCtor(x, tag, nf, a, b) => {
                 let mut inner = ctx.clone();
-                if nf > 0 { inner.cells.insert(x, nf); }
+                if nf > 0 { inner.cells.insert(x, (tag, nf)); }
                 T::IsCtor(x, tag, nf, bx(self.branch(*a, &owned, inner)), bx(self.branch(*b, &owned, ctx)))
             }
             T::Join(j, jb, m) => {

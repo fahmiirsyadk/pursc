@@ -3,6 +3,7 @@ mod codegen;
 mod corefn;
 mod lower;
 mod rc;
+mod repr;
 
 use anyhow::{bail, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
@@ -19,8 +20,9 @@ fn main() -> Result<()> {
     let modules = corefn::load(Path::new(input))?;
     let tl = Instant::now();
     let prog = lower::lower(&modules)?;
-    let mut rc = rc::Rc::new(prog.nvars);
-    let prog = lower::Program { funcs: prog.funcs.into_iter().map(|f| rc.func(f)).collect(), ..prog };
+    let repr = repr::analyze(&prog);
+    let mut rc = rc::Rc::new(prog.nvars, repr, &prog.funcs);
+    let prog = lower::Program { funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(), ..prog };
     if flag("--dump-ir") {
         for f in &prog.funcs { eprintln!("fn {}({:?}) =\n{:#?}\n", f.name, f.params, f.body); }
     }

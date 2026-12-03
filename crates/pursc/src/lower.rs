@@ -69,6 +69,8 @@ impl Op {
 #[derive(Clone, Debug)]
 pub enum Rhs {
     Imm(i64),
+    /// An Int, sign-extended from 32 bits and not tagged. Codegen tags it where it escapes.
+    Int(i64),
     /// Arguments borrowed; the result is owned when the op allocates.
     Prim(Op, Vec<V>),
     Call(usize, Vec<V>),
@@ -76,7 +78,8 @@ pub enum Rhs {
     Apply(V, V),
     Alloc(u16, Vec<V>),
     AllocAt(V, u16, Vec<V>),
-    Field(V, u16),
+    /// Field of a cell. The shape (tag, arity) is known when the cell is a matched constructor.
+    Field(V, u16, Option<(u16, u16)>),
     /// Field of a record by label (an immediate). Owned result.
     Select(V, i64),
     /// A record to update (consumed): itself when unique, else a shallow copy. Owned result.
@@ -92,7 +95,8 @@ pub enum Rhs {
     SetGlobal(usize, V),
     /// Release a matched cell. Unique: hand `kept` fields over, dec the rest, then reuse or free the
     /// cell. Shared: inc `kept`, dec the cell. Yields the cell as a reuse token (or 0).
-    DropSpec { x: V, nf: u16, kept: Vec<(V, u16)>, reuse: bool },
+    /// `mask` marks the scalar fields, which are not released.
+    DropSpec { x: V, nf: u16, kept: Vec<(V, u16)>, reuse: bool, mask: u64 },
     Print(V),
 }
 
@@ -790,7 +794,7 @@ impl Lw {
 
     fn val(&mut self, e: &Ex, env: &Env, b: &mut B) -> Result<V> {
         match e {
-            Ex::Lit(Lit::Int(n)) => Ok(self.bind(b, Rhs::Imm(imm(*n as i32 as i64)))),
+            Ex::Lit(Lit::Int(n)) => Ok(self.bind(b, Rhs::Int(*n as i32 as i64))),
             Ex::Lit(Lit::Bool(x)) => Ok(self.bind(b, Rhs::Imm(if *x { TRUE } else { FALSE }))),
             Ex::Lit(Lit::Str(s)) => { let i = self.str_static(s); Ok(self.bind(b, Rhs::Static(i))) }
             Ex::Lit(Lit::Num(x)) => { let i = self.num_static(*x); Ok(self.bind(b, Rhs::Static(i))) }
@@ -965,7 +969,7 @@ impl Lw {
         let mut loads = vec![];
         for (i, (n, _)) in caps.iter().enumerate() {
             let f = self.fresh();
-            loads.push((f, Rhs::Field(ev, i as u16 + 1)));
+            loads.push((f, Rhs::Field(ev, i as u16 + 1, None)));
             inner.insert(n.clone(), Local::Val(f));
         }
         inner.insert(x.to_string(), Local::Val(xv));
@@ -1011,7 +1015,7 @@ impl Lw {
         self.stages.insert((c, k), idx);
         let (ev, xv) = (self.fresh(), self.fresh());
         let caps: Vec<V> = (0..k).map(|_| self.fresh()).collect();
-        let mut loads: B = caps.iter().enumerate().map(|(i, &v)| (v, Rhs::Field(ev, i as u16 + 1))).collect();
+        let mut loads: B = caps.iter().enumerate().map(|(i, &v)| (v, Rhs::Field(ev, i as u16 + 1, None))).collect();
         let mut args = caps;
         args.push(xv);
         let r = self.fresh();
@@ -1136,7 +1140,7 @@ impl Lw {
             Binder::Lit(Lit::Int(n)) => {
                 let k = self.matches(pats, env, body, j, run)?;
                 let (i, c) = (self.fresh(), self.fresh());
-                wrap(vec![(i, Rhs::Imm(imm(n))), (c, Rhs::Prim(Op::Eq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
+                wrap(vec![(i, Rhs::Int(n as i32 as i64)), (c, Rhs::Prim(Op::Eq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
             }
             Binder::Lit(Lit::Other(t)) => bail!("{t} patterns are not supported yet"),
             Binder::Lit(Lit::Num(_)) => bail!("Number patterns are not supported yet"),
@@ -1165,7 +1169,7 @@ impl Lw {
                 for (i, a) in bs.into_iter().enumerate() {
                     if matches!(a, Binder::Null) { continue }
                     let f = self.fresh();
-                    loads.push((f, Rhs::Field(x, i as u16 + 1)));
+                    loads.push((f, Rhs::Field(x, i as u16 + 1, None)));
                     sub.push((a, f));
                 }
                 sub.extend(pats);
@@ -1179,7 +1183,7 @@ impl Lw {
                 for (i, a) in args.into_iter().enumerate() {
                     if matches!(a, Binder::Null) { continue }
                     let f = self.fresh();
-                    loads.push((f, Rhs::Field(x, i as u16)));
+                    loads.push((f, Rhs::Field(x, i as u16, Some((tag, nf)))));
                     sub.push((a, f));
                 }
                 sub.extend(pats);

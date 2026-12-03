@@ -128,7 +128,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let lp = b.create_block();
-        let mut cg = Cg { b, vars: HashMap::new(), rt, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints };
+        let mut cg = Cg { b, funcs: &p.funcs, vars: HashMap::new(), rt, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
             let var = cg.var(*v);
@@ -146,6 +146,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
 
 struct Cg<'a, 'p> {
     b: FunctionBuilder<'a>,
+    funcs: &'p [Func],
     vars: HashMap<V, Variable>,
     rt: Vec<FuncRef>,
     callees: Vec<FuncRef>,
@@ -169,8 +170,6 @@ impl Cg<'_, '_> {
         self.vars.insert(v, x);
         x
     }
-
-    fn get(&mut self, v: V) -> Value { let x = self.var(v); self.b.use_var(x) }
 
     fn call(&mut self, f: FuncRef, args: &[Value]) -> Value {
         let c = self.b.ins().call(f, args);
@@ -222,27 +221,38 @@ impl Cg<'_, '_> {
     fn t(&mut self, t: &T, k: Option<Block>) {
         match t {
             T::Let(v, r, body) => {
-                let x = self.rhs(r);
+                let (x, raw) = self.rhs(r);
+                let x = self.conv(x, raw, self.rc.raw.contains(v));
                 let var = self.var(*v);
                 self.b.def_var(var, x);
                 self.t(body, k);
             }
             T::Dup(v, body) => {
-                if !self.rc.scalar.contains(v) { let x = self.get(*v); self.inc(x); }
+                if !self.rc.scalar.contains(v) { let x = self.nat(*v); self.inc(x); }
                 self.t(body, k);
             }
             T::Drop(v, body) => {
-                let x = self.get(*v);
+                let x = self.nat(*v);
                 if self.rc.tokens.contains(v) { self.rt(FREE_RAW, &[x]); } else if !self.rc.scalar.contains(v) { self.dec(x); }
                 self.t(body, k);
             }
-            T::Ret(v) => { let x = self.get(*v); self.ret(x, k); }
+            T::Ret(v) => {
+                let x = self.nat(*v);
+                let x = self.conv(x, self.rc.raw.contains(v), self.ret_raw(k));
+                self.ret(x, k);
+            }
             T::Tail(Rhs::Call(f, args)) if *f == self.me && k.is_none() => {
-                let xs: Vec<Value> = args.iter().map(|a| self.get(*a)).collect();
-                for (p, x) in self.params.iter().zip(xs) { let var = self.var(*p); self.b.def_var(var, x); }
+                let params = self.params;
+                let want: Vec<bool> = params.iter().map(|p| self.rc.raw.contains(p)).collect();
+                let xs = self.vals(args, &want);
+                for (p, x) in params.iter().zip(xs) { let var = self.var(*p); self.b.def_var(var, x); }
                 self.b.ins().jump(self.lp, &[]);
             }
-            T::Tail(r) => { let x = self.rhs(r); self.ret(x, k); }
+            T::Tail(r) => {
+                let (x, raw) = self.rhs(r);
+                let x = self.conv(x, raw, self.ret_raw(k));
+                self.ret(x, k);
+            }
             T::If(c, a, b) => {
                 let cv = self.get(*c);
                 let cond = self.b.ins().icmp_imm_s(IntCC::Equal, cv, TRUE);
@@ -279,6 +289,9 @@ impl Cg<'_, '_> {
             T::Fail => { self.b.ins().trap(TrapCode::unwrap_user(1)); }
         }
     }
+
+    /// Whether a value returned to `k` is untagged: only a function's own return can be, a block gets a tagged value.
+    fn ret_raw(&self, k: Option<Block>) -> bool { k.is_none() && self.rc.ret_raw[self.me] }
 
     fn branch(&mut self, cond: Value, a: &T, b: &T, k: Option<Block>) {
         let (ba, bb) = (self.b.create_block(), self.b.create_block());
@@ -375,15 +388,45 @@ impl Cg<'_, '_> {
         }
     }
 
-    fn rhs(&mut self, r: &Rhs) -> Value {
+    /// A variable's value as it is stored: untagged for Ints, tagged otherwise.
+    fn nat(&mut self, v: V) -> Value { let x = self.var(v); self.b.use_var(x) }
+
+    /// A variable's value, tagged.
+    fn get(&mut self, v: V) -> Value { let x = self.nat(v); self.conv(x, self.rc.raw.contains(&v), false) }
+
+    /// A variable's value, untagged. Only for Ints.
+    fn rw(&mut self, v: V) -> Value { let x = self.nat(v); self.conv(x, self.rc.raw.contains(&v), true) }
+
+    /// Converts between the untagged and tagged form of an Int.
+    fn conv(&mut self, x: Value, from_raw: bool, to_raw: bool) -> Value {
+        match (from_raw, to_raw) {
+            (true, false) => { let n = self.b.ins().ishl_imm_s(x, 1); self.b.ins().bor_imm_s(n, 1) }
+            (false, true) => self.b.ins().sshr_imm_s(x, 1),
+            _ => x,
+        }
+    }
+
+    /// The values of `vs`, each in the form `want` says.
+    fn vals(&mut self, vs: &[V], want: &[bool]) -> Vec<Value> {
+        vs.iter().zip(want).map(|(v, &w)| { let x = self.nat(*v); self.conv(x, self.rc.raw.contains(v), w) }).collect()
+    }
+
+    /// The value of `r` and whether it is untagged.
+    fn rhs(&mut self, r: &Rhs) -> (Value, bool) {
         match r {
-            Rhs::Imm(n) => self.b.ins().iconst(I64, *n),
-            Rhs::Prim(op, a) => { let xs: Vec<Value> = a.iter().map(|v| self.get(*v)).collect(); self.prim(*op, &xs) }
-            Rhs::Call(f, a) => { let xs: Vec<Value> = a.iter().map(|v| self.get(*v)).collect(); self.call(self.callees[*f], &xs) }
+            Rhs::Imm(n) => (self.b.ins().iconst(I64, *n), false),
+            Rhs::Int(n) => (self.b.ins().iconst(I64, *n), true),
+            Rhs::Prim(op, a) => self.prim(*op, a),
+            Rhs::Call(f, a) => {
+                let funcs = self.funcs;
+                let want: Vec<bool> = funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
+                let xs = self.vals(a, &want);
+                (self.call(self.callees[*f], &xs), self.rc.ret_raw[*f])
+            }
             Rhs::Alloc(tag, a) => {
                 let p = self.alloc(*tag, a.len());
                 self.store_fields(p, a);
-                p
+                (p, false)
             }
             Rhs::Clo(f, caps) => {
                 let p = self.alloc(CLO, caps.len() + 1);
@@ -393,18 +436,18 @@ impl Cg<'_, '_> {
                     let x = self.get(*a);
                     self.b.ins().store(F, x, p, 16 + 8 * i as i32);
                 }
-                p
+                (p, false)
             }
             Rhs::Apply(f, x) => {
                 let (fv, xv) = (self.get(*f), self.get(*x));
-                self.rt(APPLY, &[fv, xv])
+                (self.rt(APPLY, &[fv, xv]), false)
             }
             Rhs::Select(x, k) => {
                 let xv = self.get(*x);
                 let s = self.field_slot(xv, *k);
                 let v = self.b.ins().load(I64, F, s, 0);
                 self.inc(v);
-                v
+                (v, false)
             }
             Rhs::Copy(x) => {
                 let xv = self.get(*x);
@@ -419,7 +462,7 @@ impl Cg<'_, '_> {
                 let c = self.rt(COPY, &[xv]);
                 self.b.ins().jump(done, &[c.into()]);
                 self.b.switch_to_block(done);
-                self.b.block_params(done)[0]
+                (self.b.block_params(done)[0], false)
             }
             Rhs::Set(r, k, v) => {
                 let (rv, vv) = (self.get(*r), self.get(*v));
@@ -427,7 +470,7 @@ impl Cg<'_, '_> {
                 let old = self.b.ins().load(I64, F, s, 0);
                 self.b.ins().store(F, vv, s, 0);
                 self.dec(old);
-                rv
+                (rv, false)
             }
             Rhs::AllocAt(tok, tag, a) => {
                 let tv = self.get(*tok);
@@ -444,17 +487,17 @@ impl Cg<'_, '_> {
                 self.b.switch_to_block(done);
                 let p = self.b.block_params(done)[0];
                 self.store_fields(p, a);
-                p
+                (p, false)
             }
-            Rhs::Field(x, i) => { let xv = self.get(*x); self.b.ins().load(I64, F, xv, 8 + 8 * *i as i32) }
+            Rhs::Field(x, i, _) => { let xv = self.get(*x); (self.b.ins().load(I64, F, xv, 8 + 8 * *i as i32), false) }
             Rhs::Block(t) => {
                 let done = self.b.create_block();
                 self.b.append_block_param(done, I64);
                 self.t(t, Some(done));
                 self.b.switch_to_block(done);
-                self.b.block_params(done)[0]
+                (self.b.block_params(done)[0], false)
             }
-            Rhs::DropSpec { x, nf, kept, reuse } => {
+            Rhs::DropSpec { x, nf, kept, reuse, mask } => {
                 let xv = self.get(*x);
                 let (uniq, shared, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
                 self.b.append_block_param(done, I64);
@@ -462,7 +505,7 @@ impl Cg<'_, '_> {
                 let one = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
                 self.b.ins().brif(one, uniq, &[], shared, &[]);
                 self.b.switch_to_block(uniq);
-                for i in (0..*nf).filter(|i| !kept.iter().any(|(_, k)| k == i)) {
+                for i in (0..*nf).filter(|i| !kept.iter().any(|(_, k)| k == i) && mask >> i & 1 == 0) {
                     let f = self.b.ins().load(I64, F, xv, 8 + 8 * i as i32);
                     self.dec(f);
                 }
@@ -475,91 +518,117 @@ impl Cg<'_, '_> {
                 let zero = self.b.ins().iconst(I64, 0);
                 self.b.ins().jump(done, &[zero.into()]);
                 self.b.switch_to_block(done);
-                self.b.block_params(done)[0]
+                (self.b.block_params(done)[0], false)
             }
             Rhs::Print(x) => {
                 let xv = self.get(*x);
                 self.rt(PRINT, &[xv]);
-                self.b.ins().iconst(I64, UNIT)
+                (self.b.ins().iconst(I64, UNIT), false)
             }
-            Rhs::Static(i) => self.b.ins().symbol_value(I64, self.statics[*i]),
+            Rhs::Static(i) => (self.b.ins().symbol_value(I64, self.statics[*i]), false),
             Rhs::Global(k) => {
                 let a = self.b.ins().symbol_value(I64, self.cafs[*k]);
-                self.b.ins().load(I64, F, a, 0)
+                (self.b.ins().load(I64, F, a, 0), false)
             }
             Rhs::SetGlobal(k, v) => {
                 let (a, x) = (self.b.ins().symbol_value(I64, self.cafs[*k]), self.get(*v));
                 self.b.ins().store(F, x, a, 0);
                 self.rt(IMMORTAL, &[x]);
-                self.b.ins().iconst(I64, UNIT)
+                (self.b.ins().iconst(I64, UNIT), false)
             }
         }
     }
 
-    /// Int ops follow PureScript semantics: 32-bit wrapping, Euclidean div/mod, x/0 = 0.
-    fn prim(&mut self, op: Op, x: &[Value]) -> Value {
-        let untag = |s: &mut Self, v: Value| s.b.ins().sshr_imm_s(v, 1);
-        let tag = |s: &mut Self, n: Value| {
-            let n32 = s.b.ins().ireduce(I32, n);
-            let n = s.b.ins().sextend(I64, n32);
-            let n = s.b.ins().ishl_imm_s(n, 1);
-            s.b.ins().bor_imm_s(n, 1)
-        };
-        let to_bool = |s: &mut Self, c: Value| {
-            let c = s.b.ins().uextend(I64, c);
-            let c = s.b.ins().ishl_imm_s(c, 1);
-            s.b.ins().bor_imm_s(c, 1)
-        };
-        let boolean = |s: &mut Self, cc: IntCC| { let c = s.b.ins().icmp(cc, x[0], x[1]); to_bool(s, c) };
-        let ordering = |s: &mut Self, lt: Value, eq: Value| {
-            let ge = s.b.ins().select(eq, x[1], x[2]);
-            s.b.ins().select(lt, x[0], ge)
-        };
+    fn wrap32(&mut self, n: Value) -> Value {
+        let n32 = self.b.ins().ireduce(I32, n);
+        self.b.ins().sextend(I64, n32)
+    }
+
+    fn to_bool(&mut self, c: Value) -> Value {
+        let c = self.b.ins().uextend(I64, c);
+        let c = self.b.ins().ishl_imm_s(c, 1);
+        self.b.ins().bor_imm_s(c, 1)
+    }
+
+    /// Selects one of three tagged orderings (LT, EQ, GT) by the comparison flags.
+    fn ordering(&mut self, lt: Value, eq: Value, ords: [Value; 3]) -> Value {
+        let ge = self.b.ins().select(eq, ords[1], ords[2]);
+        self.b.ins().select(lt, ords[0], ge)
+    }
+
+    /// Two Int operands for a comparison: untagged when both are, else tagged, which orders the same way.
+    fn cmp_operands(&mut self, u: V, v: V) -> (Value, Value) {
+        if self.rc.raw.contains(&u) && self.rc.raw.contains(&v) { (self.nat(u), self.nat(v)) } else { (self.get(u), self.get(v)) }
+    }
+
+    /// Int ops follow PureScript semantics: 32-bit wrapping, Euclidean div/mod, x/0 = 0. Returns the value and
+    /// whether it is an untagged Int.
+    fn prim(&mut self, op: Op, a: &[V]) -> (Value, bool) {
         match op {
             Op::Add | Op::Sub | Op::Mul => {
-                let (a, b) = (untag(self, x[0]), untag(self, x[1]));
-                let n = match op { Op::Add => self.b.ins().iadd(a, b), Op::Sub => self.b.ins().isub(a, b), _ => self.b.ins().imul(a, b) };
-                tag(self, n)
+                let (x, y) = (self.rw(a[0]), self.rw(a[1]));
+                let n = match op { Op::Add => self.b.ins().iadd(x, y), Op::Sub => self.b.ins().isub(x, y), _ => self.b.ins().imul(x, y) };
+                (self.wrap32(n), true)
             }
             Op::Div | Op::Mod => {
-                let (a, b) = (untag(self, x[0]), untag(self, x[1]));
+                let (x, b) = (self.rw(a[0]), self.rw(a[1]));
                 let zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
                 let one = self.b.ins().iconst(I64, 1);
                 let bs = self.b.ins().select(zero, one, b);
-                let r = self.b.ins().srem(a, bs);
+                let r = self.b.ins().srem(x, bs);
                 let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
                 let ab = self.b.ins().iabs(bs);
                 let radj = self.b.ins().iadd(r, ab);
                 let r = self.b.ins().select(neg, radj, r);
-                let n = if matches!(op, Op::Mod) { r } else { let d = self.b.ins().isub(a, r); self.b.ins().sdiv(d, bs) };
+                let n = if matches!(op, Op::Mod) { r } else { let d = self.b.ins().isub(x, r); self.b.ins().sdiv(d, bs) };
                 let z = self.b.ins().iconst(I64, 0);
                 let n = self.b.ins().select(zero, z, n);
-                tag(self, n)
+                (self.wrap32(n), true)
             }
-            Op::Eq => boolean(self, IntCC::Equal),
-            Op::Ne => boolean(self, IntCC::NotEqual),
-            Op::Lt => boolean(self, IntCC::SignedLessThan),
-            Op::Le => boolean(self, IntCC::SignedLessThanOrEqual),
-            Op::Gt => boolean(self, IntCC::SignedGreaterThan),
-            Op::Ge => boolean(self, IntCC::SignedGreaterThanOrEqual),
             Op::Max | Op::Min => {
+                let (x, y) = self.cmp_operands(a[0], a[1]);
+                let raw = self.rc.raw.contains(&a[0]) && self.rc.raw.contains(&a[1]);
                 let cc = if matches!(op, Op::Max) { IntCC::SignedGreaterThan } else { IntCC::SignedLessThan };
-                let c = self.b.ins().icmp(cc, x[0], x[1]);
-                self.b.ins().select(c, x[0], x[1])
+                let c = self.b.ins().icmp(cc, x, y);
+                (self.b.ins().select(c, x, y), raw)
             }
+            Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+                let (x, y) = self.cmp_operands(a[0], a[1]);
+                let cc = match op { Op::Lt => IntCC::SignedLessThan, Op::Le => IntCC::SignedLessThanOrEqual, Op::Gt => IntCC::SignedGreaterThan, _ => IntCC::SignedGreaterThanOrEqual };
+                let c = self.b.ins().icmp(cc, x, y);
+                (self.to_bool(c), false)
+            }
+            Op::Eq | Op::Ne => {
+                let (x, y) = self.cmp_operands(a[0], a[1]);
+                let cc = if matches!(op, Op::Eq) { IntCC::Equal } else { IntCC::NotEqual };
+                let c = self.b.ins().icmp(cc, x, y);
+                (self.to_bool(c), false)
+            }
+            Op::OrdInt => {
+                let (x, y) = self.cmp_operands(a[3], a[4]);
+                let lt = self.b.ins().icmp(IntCC::SignedLessThan, x, y);
+                let eq = self.b.ins().icmp(IntCC::Equal, x, y);
+                let ords = [self.get(a[0]), self.get(a[1]), self.get(a[2])];
+                (self.ordering(lt, eq, ords), false)
+            }
+            _ => {
+                let x: Vec<Value> = a.iter().map(|v| self.get(*v)).collect();
+                (self.prim_tagged(op, &x), false)
+            }
+        }
+    }
+
+    fn prim_tagged(&mut self, op: Op, x: &[Value]) -> Value {
+        match op {
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt => unreachable!("prim handles {op:?}"),
             Op::And => self.b.ins().band(x[0], x[1]),
             Op::Or => self.b.ins().bor(x[0], x[1]),
             Op::Not => self.b.ins().bxor_imm_s(x[0], 2),
-            Op::OrdInt => {
-                let lt = self.b.ins().icmp(IntCC::SignedLessThan, x[3], x[4]);
-                let eq = self.b.ins().icmp(IntCC::Equal, x[3], x[4]);
-                ordering(self, lt, eq)
-            }
             Op::OrdStr => {
                 let r = self.rt(STR_CMP, &x[3..]);
                 let lt = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
                 let eq = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
-                ordering(self, lt, eq)
+                self.ordering(lt, eq, [x[0], x[1], x[2]])
             }
             Op::SAppend => self.rt(STR_APPEND, x),
             Op::SEq => self.rt(STR_EQ, x),

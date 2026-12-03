@@ -17,7 +17,8 @@ flowchart LR
 |---|---|
 | [pursc/src/corefn.rs](../crates/pursc/src/corefn.rs) | Loads `output/<Module>/corefn.json` for Main and its imports, dependencies first. Turns JSON into an AST with module-qualified names and erases newtypes. |
 | [pursc/src/lower.rs](../crates/pursc/src/lower.rs) | Turns the AST into Native IR. Details below. |
-| [pursc/src/rc.rs](../crates/pursc/src/rc.rs) | Inserts every reference count increment and decrement at compile time. |
+| [pursc/src/repr.rs](../crates/pursc/src/repr.rs) | Representation analysis: which values are always immediates, and which are always Ints. |
+| [pursc/src/rc.rs](../crates/pursc/src/rc.rs) | Inserts every reference count increment and decrement at compile time, and infers which parameters are borrowed. |
 | [pursc/src/codegen.rs](../crates/pursc/src/codegen.rs) | Emits a Cranelift object. Allocation, refcounting and record access are inline machine code. |
 | [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, strings, arrays, `Effect` foreigns, and a 1 GB-stack main thread. |
 | [pursrt/src/http.rs](../crates/pursrt/src/http.rs) | `Pursc.HTTP.serve` and `serveAsync`: hyper and tokio, one process per worker, and the `fetchText` client. |
@@ -63,6 +64,17 @@ Every value is one 64-bit word:
 
 Int semantics follow PureScript: 32-bit wrapping, Euclidean `div`/`mod`, and division by zero gives 0.
 
+### Representation analysis
+
+`repr.rs` runs on the lowered IR before reference counting. It finds two sets of variables, with no type information from `purs`:
+
+- **Scalars.** A variable is scalar when no pointer can reach it. Every value is an immediate, so it needs no reference counting.
+- **Ints.** A variable is an Int when only Int sources reach it, so codegen keeps it untagged in a register.
+
+Flow runs along edges: from arguments to parameters, from returns to call results, from constructor arguments to the field of that constructor, and from matched fields to the variables that read them. Constructor fields are keyed by (tag, arity, index) over the whole program, so a field is scalar only if every allocation stores a scalar there. Allocations, closures, records, statics, globals, unknown calls and foreign results are pointer sources. Int literals (`Rhs::Int`), `+ - * / mod` results are Int sources, and booleans, nullary constructors and unit are non-Int immediates. A value read from a constructor field stays tagged, so an Int that is stored and read back costs no conversion.
+
+Untagged Ints are tagged where they escape: into a constructor, closure, record, a tagged parameter or return, and the runtime. `Int` comparisons compare the two operands directly, untagged only when both are untagged.
+
 ## Memory: Perceus reference counting
 
 There is no garbage collector. `rc.rs` places every `dup` and `drop` at compile time:
@@ -73,6 +85,8 @@ There is no garbage collector. `rc.rs` places every `dup` and `drop` at compile 
 - The memory of that dying cell is reused for the next constructor of the same size, so `ins` in a tree rebuilds nodes in place.
 - A record update on a unique record writes in place, and `<>` on a unique string appends in place with doubling capacity.
 - Static data and top-level constants get a reference count of 2^30. They never reach zero, so the inline fast path needs no special check for them.
+- Scalar variables get no `dup` or `drop`, and a drop specialization skips the scalar fields of a matched cell, so `T color left key right` in a red-black tree only refcounts `left` and `right`.
+- **Borrowed parameters.** A parameter is borrowed unless the body consumes it, matches it as a constructor (so its cell can be reused), or a tail call passes to it. Callers keep their reference and release it after the call; the callee neither dups nor drops a borrowed parameter. The inference is a fixpoint over the call graph.
 
 `--checked` builds count every cell, and every test script requires 0 live cells at exit. This is how each milestone proved it leaks nothing.
 
@@ -152,7 +166,7 @@ The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load 
 
 ## Known gaps
 
-- **Ints are tagged and fields untyped.** Every refcount checks whether the word is a pointer. Typed, unboxed values are the fix, and would close the 1.7x gap with purust on RBTree.
+- **Fields are untyped.** A constructor field holds a tagged word, so an Int in a field is untagged on each load. RBTree still takes about 1.9x purust's wall time: most of its instructions are in `balance`'s pattern tests, which a decision-tree match compiler would share.
 - **Workers share nothing.** Each worker is single-threaded with its own heap, so any state a handler keeps lives in one process. A shared-state design comes next if a server needs one.
 - **Aff gaps.** `parallel` and `sequential` (`ParAff`), `supervise`, `throwException` (an Effect that throws), and `onComplete` are not implemented, so reachable use is a compile error. Async work started before `serve` with more than one worker is refused, because the event loop would be shared across the fork.
 - **Cranelift only.** An LLVM release mode is planned.
