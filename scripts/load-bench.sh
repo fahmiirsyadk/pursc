@@ -39,6 +39,6 @@ run() { # variant path conns cmd...
     set -- $cfg
     run pursc "$1" "$2" examples/server/bin/server
     run node-same "$1" "$2" node -e "import('./examples/server/output/Server/index.js').then(m => m.main())"
-    [ -n "$ES" ] && run node-es "$1" "$2" node "$ES"
+    if [ -n "$ES" ]; then run node-es "$1" "$2" node "$ES"; fi
   done
 } | tee $csv
