@@ -31,7 +31,9 @@ pub enum Binder { Null, Var(String), Lit(Lit), Named(String, Box<Binder>), Ctor(
 pub struct Module { pub name: String, pub decls: Vec<(String, Ex)> }
 
 pub fn parse(src: &str) -> Result<Module> {
-    let j: J = serde_json::from_str(src)?;
+    let mut de = serde_json::Deserializer::from_str(src);
+    de.disable_recursion_limit();
+    let j: J = de.into_iter().next().ok_or_else(|| anyhow!("empty CoreFn file"))??;
     let decls = binds(&j["decls"])?.into_iter().map(|(n, e, _)| (n, e)).collect();
     Ok(Module { name: qual(&j["moduleName"]), decls })
 }

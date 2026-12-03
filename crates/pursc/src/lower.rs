@@ -1,6 +1,7 @@
 //! AST -> Native IR: ANF, saturated direct calls, closures and partial application, records,
 //! type classes resolved at compile time where the dictionary is a known instance, dictionary
-//! methods resolved to primitive ops, pattern matching compiled to tests + join points.
+//! methods resolved to primitive ops, pattern matching compiled to tests + join points, top-level
+//! constants as static data or evaluated once before `main`.
 use crate::corefn::*;
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeSet, HashMap};
@@ -9,7 +10,16 @@ pub type V = u32;
 pub type Jn = u32;
 
 #[derive(Clone, Copy, Debug)]
-pub enum Op { Add, Sub, Mul, Div, Mod, Neg, Eq, Ne, Lt, Le, Gt, Ge, Max, Min, And, Or, Not }
+pub enum Op {
+    Add, Sub, Mul, Div, Mod, Neg, Eq, Ne, Lt, Le, Gt, Ge, Max, Min, And, Or, Not, Cmp,
+    SAppend, SEq, SNe, SLt, SLe, SGt, SGe, SCmp, ShowInt, ShowStr,
+}
+
+impl Op {
+    /// The result is a new heap value (a string); every other op yields an immediate.
+    pub fn allocates(self) -> bool { matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr) }
+    fn arity(self) -> usize { if matches!(self, Op::Neg | Op::Not | Op::ShowInt | Op::ShowStr) { 1 } else { 2 } }
+}
 
 #[derive(Clone, Debug)]
 pub enum Rhs {
@@ -28,11 +38,17 @@ pub enum Rhs {
     /// Replaces a field of an owned record in place; yields the record.
     Set(V, i64, V),
     Block(Box<T>),
+    /// Address of static data, borrowed.
+    Static(usize),
+    /// Value of a top-level constant, borrowed.
+    Global(usize),
+    /// Stores the value of a top-level constant (consumed) and makes it immortal.
+    SetGlobal(usize, V),
     /// Release a matched cell. Unique: hand `kept` fields over, dec the rest, then reuse or free the
     /// cell. Shared: inc `kept`, dec the cell. Yields the cell as a reuse token (or 0).
     DropSpec { x: V, nf: u16, kept: Vec<(V, u16)>, reuse: bool },
     PrintInt(V),
-    PrintStr(usize),
+    Print(V),
 }
 
 #[derive(Clone, Debug)]
@@ -50,18 +66,29 @@ pub enum T {
 }
 
 pub struct Func { pub name: String, pub params: Vec<V>, pub body: T, pub closure: bool }
-pub struct Program { pub funcs: Vec<Func>, pub strings: Vec<String>, pub nvars: V }
+/// A word of static data: an immediate, the address of another static cell, or a function address.
+#[derive(Clone, Copy, Debug)]
+pub enum SVal { Imm(i64), Ref(usize), Code(usize) }
+#[derive(Debug)]
+pub enum Static { Cell(u16, Vec<SVal>), Str(String) }
+pub struct Program { pub funcs: Vec<Func>, pub statics: Vec<Static>, pub ncafs: usize, pub nvars: V }
 
 pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
 pub const TRUE: i64 = imm(1);
 pub const FALSE: i64 = imm(0);
 pub const UNIT: i64 = imm(0);
+/// Tag of closure cells `[rc | CLO | 1 + ncaptured][code address, raw][captured...]`.
+pub const CLO: u16 = 0xFFFF;
 /// Tag of record cells `[rc | REC | 2n][label0, value0, label1, value1, ...]`; labels are immediates.
-const REC: u16 = 0xFFFE;
+pub const REC: u16 = 0xFFFE;
+/// Tag of string cells `[rc | STR | words][byte length, raw][UTF-8 bytes...]`.
+pub const STR: u16 = 0xFFFD;
+/// `Data.Ordering` constructors, in declaration order: `LT | GT | EQ`.
+const ORDERING: [&str; 3] = ["LT", "GT", "EQ"];
 
 pub fn bx(t: T) -> Box<T> { Box::new(t) }
 
-enum G { Fn(usize, usize), Alias(Ex), Ctor(u16, u16) }
+enum G { Fn(usize, usize), Alias(Ex), Ctor(u16, u16), Static(usize), Caf(usize) }
 /// A top-level function or constructor that can be called saturated, or partially applied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Callee { Fn(usize, usize), Ctor(u16, usize) }
@@ -82,10 +109,16 @@ struct Lw {
     labels: HashMap<String, i64>,
     nv: V,
     nj: Jn,
-    strings: Vec<String>,
     top: usize,
     extra: Vec<Func>,
     stages: HashMap<(Callee, usize), usize>,
+    statics: Vec<Static>,
+    /// Static cells of string literals and of top-level functions used as values.
+    strs: HashMap<String, usize>,
+    fstatics: HashMap<Callee, usize>,
+    /// Fields of static top-level records, so accessors on them resolve at compile time.
+    recs: HashMap<String, Vec<(String, Ex)>>,
+    cafs: Vec<Ex>,
 }
 
 fn wrap(b: B, t: T) -> T { b.into_iter().rev().fold(t, |k, (v, r)| T::Let(v, r, bx(k))) }
@@ -99,7 +132,9 @@ fn spine(e: &Ex) -> (Ex, Vec<Ex>) {
 
 fn rebuild(h: Ex, args: Vec<Ex>) -> Ex { args.into_iter().fold(h, |f, a| Ex::App(Box::new(f), Box::new(a))) }
 
-fn is_dict(e: &Ex, names: &[&str]) -> bool { matches!(e, Ex::Var(Some(_), d) if names.contains(&d.as_str())) }
+fn is_dict(e: &Ex, names: &[&str]) -> bool { dict(e).is_some_and(|d| names.contains(&d)) }
+
+fn dict(e: &Ex) -> Option<&str> { if let Ex::Var(Some(_), d) = e { Some(d) } else { None } }
 
 fn binder_names(b: &Binder, out: &mut Vec<String>) {
     match b {
@@ -182,29 +217,39 @@ fn lift(m: &str, decls: &[(String, Ex)]) -> Vec<(String, Ex)> {
     out
 }
 
-/// Expands dictionary method to a primitive op, with the dictionaries it accepts.
-fn method(m: &str, n: &str) -> Option<(&'static [&'static str], Op)> {
-    const INT: &[&str] = &["semiringInt", "ringInt", "euclideanRingInt", "ordInt"];
-    const EQ: &[&str] = &["eqInt", "eqBoolean"];
-    const BOOL: &[&str] = &["heytingAlgebraBoolean"];
+/// A Prelude class method at a dictionary we compile to a primitive op.
+fn method(m: &str, n: &str, d: &str) -> Option<Op> {
+    let int = matches!(d, "semiringInt" | "ringInt" | "euclideanRingInt" | "ordInt");
+    let (eq, ord_s) = (matches!(d, "eqInt" | "eqBoolean"), d == "ordString");
     Some(match (m, n) {
-        ("Data.Semiring", "add") => (INT, Op::Add),
-        ("Data.Semiring", "mul") => (INT, Op::Mul),
-        ("Data.Ring", "sub") => (INT, Op::Sub),
-        ("Data.Ring", "negate") => (INT, Op::Neg),
-        ("Data.EuclideanRing", "div") => (INT, Op::Div),
-        ("Data.EuclideanRing", "mod") => (INT, Op::Mod),
-        ("Data.Eq", "eq") => (EQ, Op::Eq),
-        ("Data.Eq", "notEq") => (EQ, Op::Ne),
-        ("Data.Ord", "lessThan") => (INT, Op::Lt),
-        ("Data.Ord", "lessThanOrEq") => (INT, Op::Le),
-        ("Data.Ord", "greaterThan") => (INT, Op::Gt),
-        ("Data.Ord", "greaterThanOrEq") => (INT, Op::Ge),
-        ("Data.Ord", "max") => (INT, Op::Max),
-        ("Data.Ord", "min") => (INT, Op::Min),
-        ("Data.HeytingAlgebra", "conj") => (BOOL, Op::And),
-        ("Data.HeytingAlgebra", "disj") => (BOOL, Op::Or),
-        ("Data.HeytingAlgebra", "not") => (BOOL, Op::Not),
+        ("Data.Semiring", "add") if int => Op::Add,
+        ("Data.Semiring", "mul") if int => Op::Mul,
+        ("Data.Ring", "sub") if int => Op::Sub,
+        ("Data.Ring", "negate") if int => Op::Neg,
+        ("Data.EuclideanRing", "div") if int => Op::Div,
+        ("Data.EuclideanRing", "mod") if int => Op::Mod,
+        ("Data.Eq", "eq") if eq => Op::Eq,
+        ("Data.Eq", "notEq") if eq => Op::Ne,
+        ("Data.Eq", "eq") if d == "eqString" => Op::SEq,
+        ("Data.Eq", "notEq") if d == "eqString" => Op::SNe,
+        ("Data.Ord", "compare") if int => Op::Cmp,
+        ("Data.Ord", "lessThan") if int => Op::Lt,
+        ("Data.Ord", "lessThanOrEq") if int => Op::Le,
+        ("Data.Ord", "greaterThan") if int => Op::Gt,
+        ("Data.Ord", "greaterThanOrEq") if int => Op::Ge,
+        ("Data.Ord", "max") if int => Op::Max,
+        ("Data.Ord", "min") if int => Op::Min,
+        ("Data.Ord", "compare") if ord_s => Op::SCmp,
+        ("Data.Ord", "lessThan") if ord_s => Op::SLt,
+        ("Data.Ord", "lessThanOrEq") if ord_s => Op::SLe,
+        ("Data.Ord", "greaterThan") if ord_s => Op::SGt,
+        ("Data.Ord", "greaterThanOrEq") if ord_s => Op::SGe,
+        ("Data.HeytingAlgebra", "conj") if d == "heytingAlgebraBoolean" => Op::And,
+        ("Data.HeytingAlgebra", "disj") if d == "heytingAlgebraBoolean" => Op::Or,
+        ("Data.HeytingAlgebra", "not") if d == "heytingAlgebraBoolean" => Op::Not,
+        ("Data.Semigroup", "append") if d == "semigroupString" => Op::SAppend,
+        ("Data.Show", "show") if d == "showInt" => Op::ShowInt,
+        ("Data.Show", "show") if d == "showString" => Op::ShowStr,
         _ => return None,
     })
 }
@@ -212,8 +257,10 @@ fn method(m: &str, n: &str) -> Option<(&'static [&'static str], Op)> {
 pub fn lower(m: &Module) -> Result<Program> {
     let mut lw = Lw {
         m: m.name.clone(), g: HashMap::new(), sels: HashMap::new(), thin: HashMap::new(), labels: HashMap::new(),
-        nv: 0, nj: 0, strings: vec![], top: 0, extra: vec![], stages: HashMap::new(),
+        nv: 0, nj: 0, top: 0, extra: vec![], stages: HashMap::new(),
+        statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(), recs: HashMap::new(), cafs: vec![],
     };
+    for (t, c) in ORDERING.iter().enumerate() { lw.g.insert(c.to_string(), G::Ctor(t as u16, 0)); }
     let decls = lift(&m.name, &m.decls);
     let mut tags: HashMap<&str, u16> = HashMap::new();
     let mut fns = vec![];
@@ -238,6 +285,19 @@ pub fn lower(m: &Module) -> Result<Program> {
         }
     }
     lw.top = fns.len();
+    for (name, _) in &decls {
+        let Some(G::Alias(e)) = lw.g.get(name) else { continue };
+        let r = lw.resolve(e);
+        if name == "main" || lw.inline(&r) { continue }
+        match lw.constant(&r) {
+            Some(SVal::Ref(i)) => {
+                if let Ex::Rec(fs) = &r { lw.recs.insert(name.clone(), fs.clone()); }
+                lw.g.insert(name.clone(), G::Static(i));
+            }
+            Some(_) => {}
+            None => { lw.g.insert(name.clone(), G::Caf(lw.cafs.len())); lw.cafs.push(r); }
+        }
+    }
     let mut funcs = vec![];
     for (name, e) in fns {
         let (mut env, mut params, mut b) = (Env::new(), vec![], e);
@@ -247,12 +307,17 @@ pub fn lower(m: &Module) -> Result<Program> {
     }
     let main = &decls.iter().find(|(n, _)| n == "main").ok_or_else(|| anyhow!("no main"))?.1;
     let mut b = vec![];
+    let cafs = std::mem::take(&mut lw.cafs);
+    for (k, e) in cafs.iter().enumerate() {
+        let v = lw.val(e, &Env::new(), &mut b).map_err(|err| anyhow!("in a top-level constant: {err}"))?;
+        lw.bind(&mut b, Rhs::SetGlobal(k, v));
+    }
     lw.eff(main, &Env::new(), &mut b).map_err(|err| anyhow!("in main: {err}"))?;
     let u = lw.fresh();
     b.push((u, Rhs::Imm(UNIT)));
     funcs.extend(lw.extra);
     funcs.push(Func { name: "pursc_main".into(), params: vec![], body: wrap(b, T::Ret(u)), closure: false });
-    Ok(Program { funcs, strings: lw.strings, nvars: lw.nv })
+    Ok(Program { funcs, statics: lw.statics, ncafs: cafs.len(), nvars: lw.nv })
 }
 
 impl Lw {
@@ -274,13 +339,18 @@ impl Lw {
     fn resolve(&self, e: &Ex) -> Ex {
         let (h, args) = spine(e);
         match &h {
-            Ex::Accessor(l, inner) => match self.resolve(inner) {
-                Ex::Rec(fs) => match fs.iter().find(|(k, _)| k == l) {
+            Ex::Accessor(l, inner) => {
+                let r = self.resolve(inner);
+                let fs = match &r {
+                    Ex::Rec(fs) => Some(fs),
+                    Ex::Var(Some(m), n) if *m == self.m => self.recs.get(n),
+                    _ => None,
+                };
+                match fs.and_then(|fs| fs.iter().find(|(k, _)| k == l)) {
                     Some((_, x)) => self.resolve(&rebuild(x.clone(), args)),
-                    None => rebuild(Ex::Accessor(l.clone(), Box::new(Ex::Rec(fs))), args),
-                },
-                r => rebuild(Ex::Accessor(l.clone(), Box::new(r)), args),
-            },
+                    None => rebuild(Ex::Accessor(l.clone(), Box::new(r)), args),
+                }
+            }
             Ex::Var(Some(m), n) if *m == self.m => {
                 if let Some(G::Alias(a)) = self.g.get(n) { return self.resolve(&rebuild(a.clone(), args)) }
                 if let (Some(l), Some((d, rest))) = (self.sels.get(n), args.split_first()) {
@@ -304,7 +374,7 @@ impl Lw {
         match e {
             Ex::Lit(Lit::Int(n)) => Ok(self.bind(b, Rhs::Imm(imm(*n as i32 as i64)))),
             Ex::Lit(Lit::Bool(x)) => Ok(self.bind(b, Rhs::Imm(if *x { TRUE } else { FALSE }))),
-            Ex::Lit(Lit::Str(_)) => bail!("strings are only supported as log arguments"),
+            Ex::Lit(Lit::Str(s)) => { let i = self.str_static(s); Ok(self.bind(b, Rhs::Static(i))) }
             Ex::Var(None, n) => env.get(n).copied().ok_or_else(|| anyhow!("unbound {n}")),
             Ex::Case(..) | Ex::Let(..) => {
                 let t = self.tail(e, env)?;
@@ -354,27 +424,31 @@ impl Lw {
         };
         if m == "Data.Boolean" && n == "otherwise" { return Ok(Ok(Rhs::Imm(TRUE))) }
         if m == "Prim" && n == "undefined" { return Ok(Ok(Rhs::Imm(UNIT))) }
+        if let Some(t) = ORDERING.iter().position(|c| c == n).filter(|_| m == "Data.Ordering") { return Ok(Ok(Rhs::Imm(imm(t as i64)))) }
         if *m == self.m {
             let callee = match self.g.get(n) {
                 Some(&G::Fn(i, ar)) => Callee::Fn(i, ar),
                 Some(&G::Ctor(t, 0)) if args.is_empty() => return Ok(Ok(Rhs::Imm(imm(t as i64)))),
                 Some(&G::Ctor(t, nf)) => Callee::Ctor(t, nf as usize),
+                Some(&G::Static(i)) => { let f = self.bind(b, Rhs::Static(i)); return self.apply(f, &args, env, b) }
+                Some(&G::Caf(k)) => { let f = self.bind(b, Rhs::Global(k)); return self.apply(f, &args, env, b) }
                 _ => bail!("unknown {n}"),
             };
             return self.global(callee, &args, env, b);
         }
-        if let Some((dicts, op)) = method(m, n) {
-            let arity = if matches!(op, Op::Neg | Op::Not) { 1 } else { 2 };
-            if args.len() != arity + 1 || !is_dict(&args[0], dicts) { bail!("{m}.{n} is only supported saturated at Int/Boolean") }
+        let d = args.first().and_then(dict);
+        if let Some(op) = d.and_then(|d| method(m, n, d)) {
+            if args.len() != op.arity() + 1 { bail!("{m}.{n} is only supported saturated") }
             return Ok(Ok(Rhs::Prim(op, self.vals(&args[1..], env, b)?)));
         }
-        bail!("unsupported reference {m}.{n}")
+        bail!("unsupported reference {m}.{n}{}", d.map(|d| format!(" at {d}")).unwrap_or_default())
     }
 
     /// Saturated calls are direct; fewer arguments build a closure over the stage that waits for the rest;
     /// extra arguments apply the call's result.
     fn global(&mut self, c: Callee, args: &[Ex], env: &Env, b: &mut B) -> Result<std::result::Result<Rhs, V>> {
         let ar = c.arity();
+        if args.is_empty() { return Ok(Ok(Rhs::Static(self.fn_static(c)))) }
         if args.len() < ar {
             let caps = self.vals(args, env, b)?;
             return Ok(Ok(Rhs::Clo(self.stage(c, args.len()), caps)));
@@ -385,6 +459,82 @@ impl Lw {
         if rest.is_empty() { return Ok(Ok(r)) }
         let f = self.bind(b, r);
         self.apply(f, rest, env, b)
+    }
+
+    fn str_static(&mut self, s: &str) -> usize {
+        if let Some(&i) = self.strs.get(s) { return i }
+        self.statics.push(Static::Str(s.to_string()));
+        self.strs.insert(s.to_string(), self.statics.len() - 1);
+        self.statics.len() - 1
+    }
+
+    /// A top-level function or constructor used as a value: a static closure with no captures.
+    fn fn_static(&mut self, c: Callee) -> usize {
+        if let Some(&i) = self.fstatics.get(&c) { return i }
+        let code = self.stage(c, 0);
+        self.statics.push(Static::Cell(CLO, vec![SVal::Code(code)]));
+        self.fstatics.insert(c, self.statics.len() - 1);
+        self.statics.len() - 1
+    }
+
+    /// Top-level values that stay inlined at each use: immediates, references to other globals,
+    /// partial applications (so saturated uses stay direct calls), and unsaturated Prelude methods.
+    fn inline(&self, r: &Ex) -> bool {
+        let (h, args) = spine(r);
+        match &h {
+            Ex::Lit(Lit::Int(_) | Lit::Bool(_)) => true,
+            Ex::Var(Some(m), n) if *m == self.m => match self.g.get(n) {
+                Some(&G::Fn(_, ar)) => args.len() < ar,
+                Some(&G::Ctor(_, nf)) => nf == 0 || args.len() < nf as usize,
+                Some(G::Static(_) | G::Caf(_)) => args.is_empty(),
+                _ => false,
+            },
+            Ex::Var(Some(m), n) => match args.first().and_then(dict).and_then(|d| method(m, n, d)) {
+                Some(op) => args.len() < op.arity() + 1,
+                None => true,
+            },
+            _ => false,
+        }
+    }
+
+    /// Emits `e` as static data when it is built only from literals, constructors, records, strings,
+    /// and top-level functions; `None` when it needs evaluation.
+    fn constant(&mut self, e: &Ex) -> Option<SVal> {
+        let e = self.resolve(e);
+        let (h, args) = spine(&e);
+        let (c, args) = match &h {
+            Ex::Lit(Lit::Int(n)) => return Some(SVal::Imm(imm(*n as i32 as i64))),
+            Ex::Lit(Lit::Bool(x)) => return Some(SVal::Imm(if *x { TRUE } else { FALSE })),
+            Ex::Lit(Lit::Str(s)) => return Some(SVal::Ref(self.str_static(s))),
+            Ex::Rec(fs) => {
+                let mut ws = vec![];
+                for (l, x) in fs {
+                    ws.push(SVal::Imm(self.label(l)));
+                    ws.push(self.constant(x)?);
+                }
+                self.statics.push(Static::Cell(REC, ws));
+                return Some(SVal::Ref(self.statics.len() - 1));
+            }
+            Ex::Var(Some(m), n) if m == "Prim" && n == "undefined" => return Some(SVal::Imm(UNIT)),
+            Ex::Var(Some(m), n) if m == "Data.Ordering" => return ORDERING.iter().position(|c| c == n).map(|t| SVal::Imm(imm(t as i64))),
+            Ex::Var(Some(m), n) if *m == self.m => match self.g.get(n)? {
+                &G::Static(i) if args.is_empty() => return Some(SVal::Ref(i)),
+                &G::Ctor(t, 0) => return Some(SVal::Imm(imm(t as i64))),
+                &G::Ctor(t, nf) => (Callee::Ctor(t, nf as usize), args),
+                &G::Fn(i, ar) => (Callee::Fn(i, ar), args),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if args.is_empty() { return Some(SVal::Ref(self.fn_static(c))) }
+        if args.len() > c.arity() || matches!(c, Callee::Fn(..)) && args.len() == c.arity() { return None }
+        let mut ws = args.iter().map(|a| self.constant(a)).collect::<Option<Vec<_>>>()?;
+        let tag = match c {
+            Callee::Ctor(t, ar) if args.len() == ar => t,
+            _ => { ws.insert(0, SVal::Code(self.stage(c, args.len()))); CLO }
+        };
+        self.statics.push(Static::Cell(tag, ws));
+        Some(SVal::Ref(self.statics.len() - 1))
     }
 
     /// Applies a closure to each argument in turn; the last application is left as the result.
@@ -507,7 +657,12 @@ impl Lw {
                 let (i, c) = (self.fresh(), self.fresh());
                 wrap(vec![(i, Rhs::Imm(imm(n))), (c, Rhs::Prim(Op::Eq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
             }
-            Binder::Lit(Lit::Str(_)) => bail!("string patterns are not supported yet"),
+            Binder::Lit(Lit::Str(s)) => {
+                let k = self.matches(pats, env, body, j)?;
+                let (i, c) = (self.fresh(), self.fresh());
+                let lit = self.str_static(&s);
+                wrap(vec![(i, Rhs::Static(lit)), (c, Rhs::Prim(Op::SEq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
+            }
             Binder::Rec(fs) => {
                 let (mut loads, mut sub) = (vec![], vec![]);
                 for (l, a) in fs {
@@ -555,22 +710,25 @@ impl Lw {
         let Ex::Var(Some(m), n) = &h else { bail!("unsupported effect") };
         match (m.as_str(), n.as_str(), args.as_slice()) {
             ("Control.Bind", "discard", [_, _, m1, Ex::Abs(_, m2)]) => { self.eff(m1, env, b)?; self.eff(m2, env, b) }
-            ("Effect.Console", "log", [Ex::Lit(Lit::Str(s))]) => {
-                self.strings.push(s.clone());
-                self.bind(b, Rhs::PrintStr(self.strings.len() - 1));
+            ("Effect.Console", "log", [a]) => {
+                let print = match spine(&self.resolve(a)) {
+                    (Ex::Var(Some(m), n), xs) if m == "Data.Show" && n == "show" && xs.len() == 2 && is_dict(&xs[0], &["showInt"]) => {
+                        Rhs::PrintInt(self.val(&xs[1], env, b)?)
+                    }
+                    _ => Rhs::Print(self.val(a, env, b)?),
+                };
+                self.bind(b, print);
                 Ok(())
             }
-            ("Effect.Console", "log", [a]) => match spine(&self.resolve(a)) {
-                (Ex::Var(Some(m), n), xs) if m == "Data.Show" && n == "show" && xs.len() == 2 && is_dict(&xs[0], &["showInt"]) => {
-                    let v = self.val(&xs[1], env, b)?;
-                    self.bind(b, Rhs::PrintInt(v));
-                    Ok(())
-                }
-                _ => bail!("log supports a string literal or show <Int>"),
-            },
             ("Effect.Console", "logShow", [d, x]) if is_dict(d, &["showInt"]) => {
                 let v = self.val(x, env, b)?;
                 self.bind(b, Rhs::PrintInt(v));
+                Ok(())
+            }
+            ("Effect.Console", "logShow", [d, x]) if is_dict(d, &["showString"]) => {
+                let v = self.val(x, env, b)?;
+                let s = self.bind(b, Rhs::Prim(Op::ShowStr, vec![v]));
+                self.bind(b, Rhs::Print(s));
                 Ok(())
             }
             _ => bail!("unsupported effect {m}.{n}"),

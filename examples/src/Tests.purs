@@ -3,7 +3,7 @@ module Tests where
 import Prelude
 
 import Effect (Effect)
-import Effect.Console (log)
+import Effect.Console (log, logShow)
 
 data L = Nil | Cons Int L
 data Shape = Circle Int | Rect Int Int | Dot
@@ -179,6 +179,74 @@ ops = { f: \x -> x * 2, g: \a b -> a - b }
 mkOps :: Int -> { f :: Int -> Int, g :: Int -> Int }
 mkOps k = { f: \x -> x + k, g: \a -> a * k }
 
+squares :: Ls Int
+squares = myMap (\x -> x * x) (toLs 1 100)
+
+total :: Int
+total = lsSum squares
+
+sumTimes :: Int -> Int
+sumTimes n = if n == 0 then 0 else total + sumTimes (n - 1)
+
+names :: Ls String
+names = Ext "ann" (Ext "bob" (Ext "cy" Emp))
+
+opsList :: Ls (Int -> Int)
+opsList = Ext (adder 1) (Ext (\x -> x * 2) (Ext (adder 10) Emp))
+
+applyAll :: Ls (Int -> Int) -> Int -> Int
+applyAll Emp x = x
+applyAll (Ext f fs) x = applyAll fs (f x)
+
+config :: { title :: String, size :: Int, inner :: { flag :: Boolean } }
+config = { title: "cfg", size: 3, inner: { flag: true } }
+
+banner :: String
+banner = "== " <> config.title <> " =="
+
+person :: { name :: String, age :: Int }
+person = { name: "Ada", age: 36 }
+
+data Tagged = Tagged String Int
+
+joinWith :: String -> Ls String -> String
+joinWith _ Emp = ""
+joinWith _ (Ext x Emp) = x
+joinWith sep (Ext x xs) = x <> sep <> joinWith sep xs
+
+repeatStr :: Int -> String -> String -> String
+repeatStr n str acc = if n == 0 then acc else repeatStr (n - 1) str (acc <> str)
+
+color :: String -> Int
+color "red" = 1
+color "green" = 2
+color "héllo" = 3
+color _ = 0
+
+ordName :: String -> String -> String
+ordName a b = case compare a b of
+  LT -> "lt"
+  GT -> "gt"
+  EQ -> "eq"
+
+cmpInt :: Int -> Int -> String
+cmpInt a b = case compare a b of
+  LT -> "less"
+  GT -> "greater"
+  EQ -> "equal"
+
+greet :: { name :: String, age :: Int } -> String
+greet p = "Hello, " <> p.name <> " (" <> show p.age <> ")"
+
+tagName :: Tagged -> String
+tagName (Tagged str n) = str <> "#" <> show n
+
+mkGreeter :: String -> String -> String
+mkGreeter pre = \who -> pre <> ", " <> who
+
+label :: Int -> String
+label n = "n=" <> show n
+
 main :: Effect Unit
 main = do
   log "pursc tests"
@@ -230,3 +298,32 @@ main = do
   log (show (g 9 1))
   let p0 = mkPt 1 2
   log (show (sumPt (movePt 5 p0) + sumPt p0))
+  log (show total)
+  log (show (sumTimes 1000))
+  log (show (applyAll opsList 5))
+  log banner
+  log (show config.size)
+  log (if config.inner.flag then "flag on" else "flag off")
+  log "héllo ✓ 😀"
+  log (show "héllo ✓ 😀")
+  log (show "quote\" backslash\\ newline\n tab\t end")
+  log (show "bell\x07 del\x7f! ctl\x01x cr\r nul\x00")
+  log (show ("del\x7f" <> "9 ctl\x1f" <> "0"))
+  logShow "via logShow"
+  log (joinWith ", " (myMap (\str -> str <> "!") names))
+  log (greet person)
+  log (greet (person { name = "Grace" }))
+  log (tagName (Tagged "item" 42))
+  let hi = mkGreeter "Hi"
+  log (hi "Bob" <> " / " <> hi "Eve")
+  log (label (-17))
+  log (show (color "red" + color "green" * 10 + color "héllo" * 100 + color "blue" * 1000))
+  log (ordName "apple" "banana" <> ordName "b" "a" <> ordName "same" "same" <> ordName "z" "é" <> ordName "" "a")
+  log (cmpInt 1 2 <> " " <> cmpInt 3 3 <> " " <> cmpInt 5 4)
+  log (show (if "abc" == "abc" && "abc" /= "abd" && "abc" < "abd" && "b" > "abc" && "x" <= "x" && "y" >= "x" then 1 else 0))
+  let big = repeatStr 10000 "ab" ""
+  let big2 = repeatStr 100 (repeatStr 100 "ab" "") ""
+  log (show (if big == big2 then 1 else 0))
+  log (show (if big == (big <> "a") then 1 else 0))
+  log (repeatStr 5 "xy" "<" <> ">")
+  log ""

@@ -67,12 +67,13 @@ impl Rc {
     /// (consumed, borrowed) operands. Each consumed occurrence transfers one reference.
     fn uses(&mut self, r: &Rhs) -> (Vec<V>, Vec<V>) {
         match r {
-            Rhs::Imm(_) | Rhs::PrintStr(_) => (vec![], vec![]),
+            Rhs::Imm(_) | Rhs::Static(_) | Rhs::Global(_) => (vec![], vec![]),
+            Rhs::SetGlobal(_, v) => (vec![*v], vec![]),
             Rhs::Prim(_, a) => (vec![], a.clone()),
             Rhs::Call(_, a) | Rhs::Alloc(_, a) | Rhs::Clo(_, a) => (a.clone(), vec![]),
             Rhs::Apply(f, x) => (vec![*f, *x], vec![]),
             Rhs::AllocAt(t, _, a) => (std::iter::once(*t).chain(a.iter().copied()).collect(), vec![]),
-            Rhs::Field(x, _) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::PrintInt(x) => (vec![], vec![*x]),
+            Rhs::Field(x, _) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::PrintInt(x) | Rhs::Print(x) => (vec![], vec![*x]),
             Rhs::Set(r, _, v) => (vec![*r, *v], vec![]),
             Rhs::DropSpec { x, .. } => (vec![*x], vec![]),
             Rhs::Block(t) => (self.fv(t).into_iter().collect(), vec![]),
@@ -136,7 +137,11 @@ impl Rc {
                 T::Let(v, Rhs::Field(x, i), bx(wraps.into_iter().rev().fold(out, |k, w| w(k))))
             }
             T::Let(v, r, body) => {
-                if matches!(r, Rhs::Imm(_) | Rhs::Prim(..) | Rhs::PrintInt(_) | Rhs::PrintStr(_)) { self.scalar.insert(v); }
+                if matches!(r, Rhs::Imm(_) | Rhs::PrintInt(_) | Rhs::Print(_) | Rhs::SetGlobal(..)) || matches!(r, Rhs::Prim(op, _) if !op.allocates()) {
+                    self.scalar.insert(v);
+                }
+                // Static data and top-level constants are immortal: a reference to one is borrowed, never dropped.
+                let immortal = matches!(r, Rhs::Static(_) | Rhs::Global(_));
                 let mut body = *body;
                 let live = self.fv(&body);
                 let (cons, _) = self.uses(&r);
@@ -162,7 +167,9 @@ impl Rc {
                 for d in owned.iter().filter(|o| !live.contains(o) && !cons.contains(o)).copied().collect::<Vec<_>>() {
                     next.extend(self.drop_reusing(d, &live, &mut ctx, &mut body, &mut wraps));
                 }
-                if live.contains(&v) { next.insert(v); } else if !self.scalar.contains(&v) { wraps.push(Box::new(move |k| T::Drop(v, bx(k)))); }
+                if !immortal {
+                    if live.contains(&v) { next.insert(v); } else if !self.scalar.contains(&v) { wraps.push(Box::new(move |k| T::Drop(v, bx(k)))); }
+                }
                 let out = wraps.into_iter().rev().fold(self.rc(body, next, ctx), |k, w| w(k));
                 pre.into_iter().fold(T::Let(v, r, bx(out)), |k, d| T::Dup(d, bx(k)))
             }

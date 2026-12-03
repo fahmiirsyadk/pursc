@@ -13,20 +13,30 @@ use cranelift_module::{default_libcall_names, DataDescription, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::HashMap;
 
-const RUNTIME: [(&str, usize); 9] =
-    [("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print_int", 1), ("rt_print_str", 2), ("rt_apply", 2),
-     ("rt_select", 2), ("rt_copy", 1), ("rt_set", 3)];
+const RUNTIME: [(&str, usize); 15] = [
+    ("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print_int", 1), ("rt_print", 1), ("rt_apply", 2),
+    ("rt_select", 2), ("rt_copy", 1), ("rt_set", 3), ("rt_immortal", 1), ("rt_str_append", 2), ("rt_str_eq", 2),
+    ("rt_str_cmp", 2), ("rt_show_int", 1), ("rt_show_str", 1),
+];
 const ALLOC: usize = 0;
 const FREE: usize = 1;
 const FREE_RAW: usize = 2;
 const PRINT_INT: usize = 3;
-const PRINT_STR: usize = 4;
+const PRINT: usize = 4;
 const APPLY: usize = 5;
 const SELECT: usize = 6;
 const COPY: usize = 7;
 const SET: usize = 8;
-/// Tag of closure cells `[rc | CLO | 1 + ncaptured][code address, raw][captured...]`.
-const CLO: u16 = 0xFFFF;
+const IMMORTAL: usize = 9;
+const STR_APPEND: usize = 10;
+const STR_EQ: usize = 11;
+const STR_CMP: usize = 12;
+const SHOW_INT: usize = 13;
+const SHOW_STR: usize = 14;
+/// Reference count of static cells (see the runtime): high enough that it never comes down to 1.
+const IMMORTAL_RC: u64 = 1 << 30;
+
+fn header(rc: u64, tag: u16, n: usize) -> u64 { rc | (tag as u64) << 32 | (n as u64 & 0xFFFF) << 48 }
 
 /// `inline_alloc`: pop/push the runtime free lists in generated code (fast). Off routes every
 /// allocation and free through the runtime, which keeps exact counts for leak checking.
@@ -47,10 +57,40 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let link = if f.name == "pursc_main" { Linkage::Export } else { Linkage::Local };
         m.declare_function(&f.name, link, &sig(&m, f.params.len()))
     }).collect::<Result<Vec<_>, _>>()?;
-    let strs = p.strings.iter().enumerate().map(|(i, s)| {
-        let id = m.declare_data(&format!("pursc_str{i}"), Linkage::Local, false, false)?;
+    let statics = (0..p.statics.len()).map(|i| m.declare_data(&format!("pursc_static{i}"), Linkage::Local, true, false)).collect::<Result<Vec<_>, _>>()?;
+    for (id, st) in statics.iter().zip(&p.statics) {
         let mut d = DataDescription::new();
-        d.define(s.as_bytes().to_vec().into_boxed_slice());
+        d.set_align(8);
+        let bytes = match st {
+            Static::Str(s) => {
+                let mut v = header(IMMORTAL_RC, STR, 1 + s.len().div_ceil(8)).to_le_bytes().to_vec();
+                v.extend((s.len() as u64).to_le_bytes());
+                v.extend(s.as_bytes());
+                v.resize(16 + 8 * s.len().div_ceil(8), 0);
+                v
+            }
+            Static::Cell(tag, ws) => {
+                let mut v = header(IMMORTAL_RC, *tag, ws.len()).to_le_bytes().to_vec();
+                for (k, w) in ws.iter().enumerate() {
+                    let off = 8 + 8 * k as u32;
+                    match *w {
+                        SVal::Imm(n) => { v.extend(n.to_le_bytes()); continue }
+                        SVal::Ref(j) => { let gv = m.declare_data_in_data(statics[j], &mut d); d.write_data_addr(off, gv, 0); }
+                        SVal::Code(f) => { let fr = m.declare_func_in_data(fns[f], &mut d); d.write_function_addr(off, fr); }
+                    }
+                    v.extend([0; 8]);
+                }
+                v
+            }
+        };
+        d.define(bytes.into_boxed_slice());
+        m.define_data(*id, &d)?;
+    }
+    let cafs = (0..p.ncafs).map(|i| {
+        let id = m.declare_data(&format!("pursc_caf{i}"), Linkage::Local, true, false)?;
+        let mut d = DataDescription::new();
+        d.set_align(8);
+        d.define_zeroinit(8);
         m.define_data(id, &d)?;
         Ok(id)
     }).collect::<Result<Vec<_>>>()?;
@@ -63,13 +103,14 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
         let rt = rt.iter().map(|id| m.declare_func_in_func(*id, b.func)).collect();
         let callees = fns.iter().map(|id| m.declare_func_in_func(*id, b.func)).collect();
-        let strs = strs.iter().map(|id| m.declare_data_in_func(*id, b.func)).collect();
+        let statics = statics.iter().map(|id| m.declare_data_in_func(*id, b.func)).collect();
+        let cafs = cafs.iter().map(|id| m.declare_data_in_func(*id, b.func)).collect();
         let free = inline_alloc.then(|| m.declare_data_in_func(free_lists, b.func));
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let lp = b.create_block();
-        let mut cg = Cg { b, vars: HashMap::new(), rt, callees, strs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, lens: &p.strings, free };
+        let mut cg = Cg { b, vars: HashMap::new(), rt, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
             let var = cg.var(*v);
@@ -90,13 +131,13 @@ struct Cg<'a, 'p> {
     vars: HashMap<V, Variable>,
     rt: Vec<FuncRef>,
     callees: Vec<FuncRef>,
-    strs: Vec<GlobalValue>,
+    statics: Vec<GlobalValue>,
+    cafs: Vec<GlobalValue>,
     joins: HashMap<Jn, Block>,
     rc: &'p Rc,
     me: usize,
     params: &'p [V],
     lp: Block,
-    lens: &'p [String],
     free: Option<GlobalValue>,
 }
 
@@ -359,10 +400,20 @@ impl Cg<'_, '_> {
                 self.rt(PRINT_INT, &[n]);
                 self.b.ins().iconst(I64, UNIT)
             }
-            Rhs::PrintStr(i) => {
-                let addr = self.b.ins().symbol_value(I64, self.strs[*i]);
-                let len = self.b.ins().iconst(I64, self.lens[*i].len() as i64);
-                self.rt(PRINT_STR, &[addr, len]);
+            Rhs::Print(x) => {
+                let xv = self.get(*x);
+                self.rt(PRINT, &[xv]);
+                self.b.ins().iconst(I64, UNIT)
+            }
+            Rhs::Static(i) => self.b.ins().symbol_value(I64, self.statics[*i]),
+            Rhs::Global(k) => {
+                let a = self.b.ins().symbol_value(I64, self.cafs[*k]);
+                self.b.ins().load(I64, F, a, 0)
+            }
+            Rhs::SetGlobal(k, v) => {
+                let (a, x) = (self.b.ins().symbol_value(I64, self.cafs[*k]), self.get(*v));
+                self.b.ins().store(F, x, a, 0);
+                self.rt(IMMORTAL, &[x]);
                 self.b.ins().iconst(I64, UNIT)
             }
         }
@@ -377,11 +428,21 @@ impl Cg<'_, '_> {
             let n = s.b.ins().ishl_imm_s(n, 1);
             s.b.ins().bor_imm_s(n, 1)
         };
-        let boolean = |s: &mut Self, cc: IntCC| {
-            let c = s.b.ins().icmp(cc, x[0], x[1]);
+        let to_bool = |s: &mut Self, c: Value| {
             let c = s.b.ins().uextend(I64, c);
             let c = s.b.ins().ishl_imm_s(c, 1);
             s.b.ins().bor_imm_s(c, 1)
+        };
+        let boolean = |s: &mut Self, cc: IntCC| { let c = s.b.ins().icmp(cc, x[0], x[1]); to_bool(s, c) };
+        let ordering = |s: &mut Self, lt: Value, gt: Value| {
+            let (l, g, e) = (s.b.ins().iconst(I64, imm(0)), s.b.ins().iconst(I64, imm(1)), s.b.ins().iconst(I64, imm(2)));
+            let ge = s.b.ins().select(gt, g, e);
+            s.b.ins().select(lt, l, ge)
+        };
+        let str_cmp = |s: &mut Self, cc: IntCC| {
+            let r = s.rt(STR_CMP, x);
+            let c = s.b.ins().icmp_imm_s(cc, r, 0);
+            to_bool(s, c)
         };
         match op {
             Op::Add | Op::Sub | Op::Mul => {
@@ -419,6 +480,26 @@ impl Cg<'_, '_> {
             Op::And => self.b.ins().band(x[0], x[1]),
             Op::Or => self.b.ins().bor(x[0], x[1]),
             Op::Not => self.b.ins().bxor_imm_s(x[0], 2),
+            Op::Cmp => {
+                let lt = self.b.ins().icmp(IntCC::SignedLessThan, x[0], x[1]);
+                let gt = self.b.ins().icmp(IntCC::SignedGreaterThan, x[0], x[1]);
+                ordering(self, lt, gt)
+            }
+            Op::SAppend => self.rt(STR_APPEND, x),
+            Op::SEq => self.rt(STR_EQ, x),
+            Op::SNe => { let r = self.rt(STR_EQ, x); self.b.ins().bxor_imm_s(r, 2) }
+            Op::SLt => str_cmp(self, IntCC::SignedLessThan),
+            Op::SLe => str_cmp(self, IntCC::SignedLessThanOrEqual),
+            Op::SGt => str_cmp(self, IntCC::SignedGreaterThan),
+            Op::SGe => str_cmp(self, IntCC::SignedGreaterThanOrEqual),
+            Op::SCmp => {
+                let r = self.rt(STR_CMP, x);
+                let lt = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+                let gt = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, r, 0);
+                ordering(self, lt, gt)
+            }
+            Op::ShowInt => self.rt(SHOW_INT, x),
+            Op::ShowStr => self.rt(SHOW_STR, x),
         }
     }
 }

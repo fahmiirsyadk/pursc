@@ -40,6 +40,8 @@ Flags: `--time` (phase timings), `--dump-ir` (IR after the rc pass), `--checked`
 ## How it works
 
 - **Values** are one 64-bit word. Odd = immediate (`Int n` is `n<<1|1`, Booleans, nullary constructors, record labels); even = pointer to a heap cell `[rc:u32 | tag:u16 | nfields:u16][fields…]`.
+- **Strings** are UTF-8 cells tagged `0xFFFD`: `[header][byte length, raw][bytes…]`. `<>`, `show`, and comparisons are runtime calls that borrow their arguments. Comparison is by UTF-8 bytes, which is code point order. JS compares UTF-16 code units, so the two differ only between astral characters and U+E000–U+FFFF.
+- **Top-level constants** built only from literals, constructors, records, strings, and top-level functions are static data in the object file. Other constants are evaluated once, eagerly, before `main` in declaration order, as JS module initialization does. Both are immortal: their reference count starts at 2³⁰, so it never comes down to 1, and inc/dec need no extra check. A reference to one is borrowed, so reading it costs nothing until it is stored or returned. With `PURSC_STATS=1`, cells kept alive by constants are reported as `immortal` and excluded from `live at exit`.
 - **Records** are cells tagged `0xFFFE` holding `[label, value]` pairs, labels as immediates. The reference counter skips immediates, so no record-specific drop code exists. An accessor scans the labels at runtime (`rt_select`), and an update copies the record and replaces the field (`rt_copy`, `rt_set`), so the original stays intact. A dictionary of a known instance has its methods lifted to top-level functions, so a method call on a known instance is a direct call.
 - **Int semantics** follow PureScript: 32-bit wrapping, Euclidean `div`/`mod`, division by zero is 0.
 - **No GC.** The rc pass decides every increment and decrement at compile time: values die at their last use, fields read during pattern matching are borrowed (failed alternatives cost nothing), a dying unique cell hands its fields over without touching their counts, and its memory is reused by the next same-sized constructor.
@@ -48,9 +50,9 @@ Flags: `--time` (phase timings), `--dump-ir` (IR after the rc pass), `--checked`
 
 ## Supported subset
 
-Single module · top-level functions (saturated direct calls, partial and over-application, passing them as values) · lambdas capturing their free variables · local `let`/`where` functions, including self-recursive ones · closures stored in ADT fields and returned from functions · `Int`, `Boolean` and their `Semiring`/`Ring`/`EuclideanRing`/`Eq`/`Ord`/`HeytingAlgebra` methods · records (literals, accessors, updates, patterns) · type classes with superclasses and constrained instances, a known instance's methods resolved at compile time · ADTs and nested patterns, literals, guards, `let`, `case`, `if` · `main` as `log "…"` / `log (show <Int>)` / `logShow` joined by `do`.
+Single module · top-level functions (saturated direct calls, partial and over-application, passing them as values) · lambdas capturing their free variables · local `let`/`where` functions, including self-recursive ones · closures stored in ADT fields and returned from functions · `Int`, `Boolean` and their `Semiring`/`Ring`/`EuclideanRing`/`Eq`/`Ord`/`HeytingAlgebra` methods · records (literals, accessors, updates, patterns) · strings: literals, `log`, `<>`, `==`/`/=`, `compare`/`<`/…, `show` on `String` and `Int`, literal patterns · top-level constants as static data or evaluated once · type classes with superclasses and constrained instances, a known instance's methods resolved at compile time · ADTs and nested patterns, literals, guards, `let`, `case`, `if` · `main` as `log "…"` / `log (show <Int>)` / `logShow` joined by `do`.
 
-Not yet: mutually recursive local functions, self tail-call loops for local functions (they recurse through `rt_apply`), Prelude's classes beyond the built-in Int/Boolean instances (`Show`, `Semigroup`, `Functor`, … come with imports), in-place reuse of record cells on update, strings, arrays, imports of other user modules, `Aff`. Unsupported code fails at compile time with a message naming the construct.
+Not yet: mutually recursive local functions, self tail-call loops for local functions (they recurse through `rt_apply`), Prelude's classes beyond the built-in Int/Boolean/String instances (`Functor`, user `Show` instances, … come with imports), in-place reuse of record cells on update, string functions that depend on UTF-16 (`length`, `charAt`, …, which need `Data.String` imports anyway), `Char`, `Number`, arrays, imports of other user modules, `Aff`. Unsupported code fails at compile time with a message naming the construct.
 
 ## Results (fah-void, 8 cores, load average ≈ 6)
 
@@ -61,7 +63,7 @@ Not yet: mutually recursive local functions, self tail-call loops for local func
 | Compile, after `purs` | **≈ 20 ms + ≈ 0.2–0.3 s link** | ≈ 25 s backend + 1–3.5 min cargo | < 1 s |
 | Binary size (stripped) | **≈ 0.36 MB** | ≈ 0.8 MB | needs Node |
 
-`scripts/test.sh` passes: all 46 output lines of `Tests.purs` match Node byte for byte, and the checked build ends with 0 live cells. Node needs `--stack-size` and `ulimit -s unlimited` for the 100,000-element list test that the native binary runs as is.
+`scripts/test.sh` passes: all 72 output lines of `Tests.purs` match Node byte for byte, and the checked build ends with 0 live cells. Node needs `--stack-size` and `ulimit -s unlimited` for the 100,000-element list test that the native binary runs as is.
 
 ## What the numbers say
 
