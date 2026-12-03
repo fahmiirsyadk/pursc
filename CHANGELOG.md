@@ -7,7 +7,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 2.3: async handlers with Aff (`TBD`)
+## 2.3: async handlers with Aff (`c319070`)
 
 - `Effect.Aff` from the unmodified `aff` package runs on the program's event loop. `aff.rs` implements its foreign imports: Aff.js's fiber state machine ported over heap cells, with timers on tokio, `makeAff`, `bracket`, `forkAff`, `joinFiber` and `killFiber`. Not implemented: `parallel`/`sequential`, `supervise`, `throwException`, and Number arithmetic (literals and `delay` work).
 - `Pursc.HTTP.serveAff` takes an `Aff` handler, and an uncaught error becomes a 500. `fetchText` is an `Aff` GET of an `http://` URL. `serve` stays synchronous.
