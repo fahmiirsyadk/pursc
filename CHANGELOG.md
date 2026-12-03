@@ -7,7 +7,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 3.1: typed values and cheaper RC (hash TBD)
+## 3.1: typed values and cheaper RC (`8b74980`)
 
 - **Representation analysis** (`repr.rs`) over the lowered IR finds the variables, parameters, returns and constructor fields that are always immediates (scalars), and the ones that are always Ints. Flow runs through calls, returns, constructor arguments and matched fields, with fields keyed by (tag, arity, index).
 - **Scalars skip reference counting.** A scalar variable gets no `dup` or `drop`, and drop specialization skips scalar fields.
