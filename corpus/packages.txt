@@ -31,3 +31,5 @@ node-fs https://github.com/purescript-node/purescript-node-fs.git v9.2.0
 node-process https://github.com/purescript-node/purescript-node-process.git v11.2.0
 node-buffer https://github.com/purescript-node/purescript-node-buffer.git v9.0.0
 node-path https://github.com/purescript-node/purescript-node-path.git v5.0.1
+aff https://github.com/purescript-contrib/purescript-aff.git v8.0.0
+parallel https://github.com/purescript/purescript-parallel.git v7.0.0
