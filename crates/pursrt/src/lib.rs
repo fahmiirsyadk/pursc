@@ -9,6 +9,9 @@ const CLASSES: usize = 16;
 /// Free list heads per field count. Generated code pops/pushes these inline (see codegen).
 #[no_mangle]
 pub static mut FREE: [*mut u64; CLASSES] = [std::ptr::null_mut(); CLASSES];
+/// Last slot of each record label (by label index), probed before scanning a record (see codegen).
+#[no_mangle]
+pub static mut HINTS: [u64; 4096] = [0; 4096];
 static mut PENDING: Vec<*mut u64> = Vec::new();
 static mut STATS: [u64; 3] = [0; 3]; // system allocations, cells allocated, cells freed (runtime paths only)
 /// Heap cells made immortal as values of top-level constants.
@@ -16,6 +19,7 @@ static mut ROOTS: Vec<*mut u64> = Vec::new();
 
 const CLO: u64 = 0xFFFF;
 const STR: u64 = 0xFFFD;
+const ARR: u64 = 0xFFFC;
 /// Reference count of static data and top-level constants. It never comes down to 1, so these cells are
 /// never freed and inc/dec on them need no check.
 const IMMORTAL: u32 = 1 << 30;
@@ -24,12 +28,16 @@ unsafe fn tag(p: *mut u64) -> u64 { (*p >> 32) & 0xFFFF }
 
 /// Words after the header. A string's count comes from its byte length, so it is not limited to 16 bits.
 unsafe fn fields(p: *mut u64) -> usize {
-    if tag(p) == STR { 1 + (*p.add(1) as usize).div_ceil(8) } else { (*p >> 48) as usize }
+    match tag(p) {
+        STR => 2 + (*p.add(2) as usize).div_ceil(8),
+        ARR => 1 + *p.add(1) as usize,
+        _ => (*p >> 48) as usize,
+    }
 }
 
 /// Indices of the reference-counted fields: a closure's code address and a string's bytes are raw.
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
-    match tag(p) { CLO => 2..=fields(p), STR => 1..=0, _ => 1..=fields(p) }
+    match tag(p) { CLO | ARR => 2..=fields(p), STR => 1..=0, _ => 1..=fields(p) }
 }
 
 unsafe fn immortal(p: *mut u64) -> bool { *(p as *mut u32) >= IMMORTAL / 2 }
@@ -109,21 +117,6 @@ pub unsafe extern "C" fn rt_apply(f: u64, x: u64) -> u64 {
 }
 
 /// Record cells are `[label, value]` pairs with immediate labels, so release_children skips the labels.
-unsafe fn slot(p: *mut u64, label: u64) -> *mut u64 {
-    for k in (1..=fields(p)).step_by(2) {
-        if *p.add(k) == label { return p.add(k + 1) }
-    }
-    std::process::abort()
-}
-
-/// Owned copy of field `label`.
-#[no_mangle]
-pub unsafe extern "C" fn rt_select(r: u64, label: u64) -> u64 {
-    let v = *slot(r as *mut u64, label);
-    inc(v);
-    v
-}
-
 /// A record about to be updated: the record itself when unique, otherwise a copy (`r` is consumed).
 #[no_mangle]
 pub unsafe extern "C" fn rt_copy(r: u64) -> u64 {
@@ -137,27 +130,18 @@ pub unsafe extern "C" fn rt_copy(r: u64) -> u64 {
     q as u64
 }
 
-/// Replaces field `label` of the owned record `r` (its old value is released); yields `r`.
-#[no_mangle]
-pub unsafe extern "C" fn rt_set(r: u64, label: u64, v: u64) -> u64 {
-    let s = slot(r as *mut u64, label);
-    let old = *s;
-    *s = v;
-    dec(old);
-    r
-}
-
-/// Strings are `[header][byte length][UTF-8 bytes, zero padded]`. String operations borrow their arguments.
+/// Strings are `[header][byte length][capacity][UTF-8 bytes, zero padded]`. Comparisons and shows borrow
+/// their arguments; `rt_str_append` consumes its left one.
 unsafe fn bytes<'a>(s: u64) -> &'a [u8] {
     let p = s as *const u64;
-    std::slice::from_raw_parts(p.add(2) as *const u8, *p.add(1) as usize)
+    std::slice::from_raw_parts(p.add(3) as *const u8, *p.add(1) as usize)
 }
 
 unsafe fn new_str(parts: &[&[u8]]) -> u64 {
     let len: usize = parts.iter().map(|b| b.len()).sum();
-    let p = rt_alloc(STR, 1 + len.div_ceil(8) as u64);
+    let p = str_cells(len);
     *p.add(1) = len as u64;
-    let mut d = p.add(2) as *mut u8;
+    let mut d = p.add(3) as *mut u8;
     for b in parts {
         std::ptr::copy_nonoverlapping(b.as_ptr(), d, b.len());
         d = d.add(b.len());
@@ -165,8 +149,111 @@ unsafe fn new_str(parts: &[&[u8]]) -> u64 {
     p as u64
 }
 
+unsafe fn str_cells(cap: usize) -> *mut u64 {
+    let p = rt_alloc(STR, 2 + cap.div_ceil(8) as u64);
+    *p.add(2) = cap as u64;
+    p
+}
+
+/// `a <> b`. A unique left string with room is extended in place; otherwise the result gets double the
+/// room when `a` is unique, so repeated appends to one string are amortized linear.
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_append(a: u64, b: u64) -> u64 { new_str(&[bytes(a), bytes(b)]) }
+pub unsafe extern "C" fn rt_str_append(a: u64, b: u64) -> u64 {
+    let (la, lb) = (bytes(a).len(), bytes(b).len());
+    let n = la + lb;
+    let p = a as *mut u64;
+    let unique = *(p as *mut u32) == 1;
+    if unique && a != b && *p.add(2) as usize >= n {
+        std::ptr::copy_nonoverlapping(bytes(b).as_ptr(), (p.add(3) as *mut u8).add(la), lb);
+        *p.add(1) = n as u64;
+        return a;
+    }
+    let q = str_cells(if unique { 2 * n } else { n });
+    *q.add(1) = n as u64;
+    let d = q.add(3) as *mut u8;
+    std::ptr::copy_nonoverlapping(bytes(a).as_ptr(), d, la);
+    std::ptr::copy_nonoverlapping(bytes(b).as_ptr(), d.add(la), lb);
+    dec(a);
+    q as u64
+}
+
+/// Arrays are `[header][length, raw][elements...]`. Callbacks take their function borrowed.
+unsafe fn elems<'a>(a: u64) -> &'a [u64] {
+    std::slice::from_raw_parts((a as *const u64).add(2), *(a as *const u64).add(1) as usize)
+}
+
+unsafe fn new_arr(n: usize) -> *mut u64 {
+    let p = rt_alloc(ARR, 1 + n as u64);
+    *p.add(1) = n as u64;
+    p
+}
+
+/// `f x`, with `f` and `x` borrowed; the result is owned.
+unsafe fn apply1(f: u64, x: u64) -> u64 { inc(f); inc(x); rt_apply(f, x) }
+
+/// `f x y`, with `f`, `x` and `y` borrowed; the result is owned.
+unsafe fn apply2(f: u64, x: u64, y: u64) -> u64 { let g = apply1(f, x); inc(y); rt_apply(g, y) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_arr_map(f: u64, xs: u64) -> u64 {
+    let es = elems(xs);
+    let p = new_arr(es.len());
+    for (i, &x) in es.iter().enumerate() { *p.add(2 + i) = apply1(f, x) }
+    p as u64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_arr_bind(xs: u64, f: u64) -> u64 {
+    let parts: Vec<u64> = elems(xs).iter().map(|&x| apply1(f, x)).collect();
+    let p = new_arr(parts.iter().map(|&q| elems(q).len()).sum());
+    let mut k = 0;
+    for q in parts {
+        for &y in elems(q) { inc(y); *p.add(2 + k) = y; k += 1 }
+        dec(q);
+    }
+    p as u64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_arr_concat(a: u64, b: u64) -> u64 {
+    let (xs, ys) = (elems(a), elems(b));
+    let p = new_arr(xs.len() + ys.len());
+    for (i, &x) in xs.iter().chain(ys).enumerate() { inc(x); *p.add(2 + i) = x }
+    p as u64
+}
+
+/// Joins the shown elements as `[a,b,c]`, as Prelude's `showArrayImpl` does.
+#[no_mangle]
+pub unsafe extern "C" fn rt_show_arr(f: u64, xs: u64) -> u64 {
+    let mut out = vec![b'['];
+    for (i, &x) in elems(xs).iter().enumerate() {
+        if i > 0 { out.push(b',') }
+        let s = apply1(f, x);
+        out.extend(bytes(s));
+        dec(s);
+    }
+    out.push(b']');
+    new_str(&[&out])
+}
+
+/// Boolean immediate.
+#[no_mangle]
+pub unsafe extern "C" fn rt_arr_eq(f: u64, a: u64, b: u64) -> u64 {
+    let (xs, ys) = (elems(a), elems(b));
+    if xs.len() == ys.len() && xs.iter().zip(ys).all(|(&x, &y)| apply2(f, x, y) == TRUE) { TRUE } else { FALSE }
+}
+
+/// Int in the Prelude's delta convention (`compare 0 delta`): the first nonzero element delta decides,
+/// then the longer array is smaller.
+#[no_mangle]
+pub unsafe extern "C" fn rt_arr_ord(f: u64, a: u64, b: u64) -> u64 {
+    let (xs, ys) = (elems(a), elems(b));
+    for (&x, &y) in xs.iter().zip(ys) {
+        let r = apply2(f, x, y);
+        if r != imm(0) { return r }
+    }
+    imm(-(xs.len().cmp(&ys.len()) as i64))
+}
 
 /// Boolean immediate.
 #[no_mangle]
@@ -219,6 +306,9 @@ pub unsafe extern "C" fn rt_print(s: u64) -> u64 {
 /// foreign imports; their code receives the closure (borrowed) and `unit`.
 const UNIT: u64 = 1;
 const TRUE: u64 = 3;
+const FALSE: u64 = 1;
+
+fn imm(n: i64) -> u64 { ((n << 1) | 1) as u64 }
 
 unsafe fn effect(code: extern "C" fn(u64, u64) -> u64, caps: &[u64]) -> u64 {
     let p = rt_alloc(CLO, 1 + caps.len() as u64);

@@ -20,6 +20,7 @@ pub enum Ex {
     Let(Vec<(String, Ex, bool)>, Box<Ex>),
     Ctor(String, String, usize),
     Rec(Vec<(String, Ex)>),
+    Arr(Vec<Ex>),
     Accessor(String, Box<Ex>),
     Update(Box<Ex>, Vec<(String, Ex)>),
 }
@@ -31,7 +32,7 @@ pub struct Alt { pub binders: Vec<Binder>, pub body: Body }
 pub enum Body { Plain(Ex), Guarded(Vec<(Ex, Ex)>) }
 
 #[derive(Clone, Debug)]
-pub enum Binder { Null, Var(String), Lit(Lit), Named(String, Box<Binder>), Ctor(String, Vec<Binder>), Rec(Vec<(String, Binder)>) }
+pub enum Binder { Null, Var(String), Lit(Lit), Named(String, Box<Binder>), Ctor(String, Vec<Binder>), Rec(Vec<(String, Binder)>), Arr(Vec<Binder>) }
 
 pub struct Module { pub name: String, pub decls: Vec<(String, Ex)>, pub foreign: Vec<String> }
 
@@ -105,6 +106,7 @@ fn expr(j: &J) -> Result<Ex> {
     let b = |k: &str| expr(&j[k]).map(Box::new);
     Ok(match j["type"].as_str().unwrap_or_default() {
         "Literal" if j["value"]["literalType"] == "ObjectLiteral" => Ex::Rec(fields(&j["value"]["value"], expr)?),
+        "Literal" if j["value"]["literalType"] == "ArrayLiteral" => Ex::Arr(arr(&j["value"]["value"])?.iter().map(expr).collect::<Result<_>>()?),
         "Literal" => Ex::Lit(lit(&j["value"])?),
         "Var" => match j["value"].get("moduleName") {
             Some(m) => Ex::Global(format!("{}.{}", qual(m), s(&j["value"]["identifier"])?)),
@@ -140,6 +142,7 @@ fn binder(j: &J) -> Result<Binder> {
         "NullBinder" => Binder::Null,
         "VarBinder" => Binder::Var(s(&j["identifier"])?),
         "LiteralBinder" if j["literal"]["literalType"] == "ObjectLiteral" => Binder::Rec(fields(&j["literal"]["value"], binder)?),
+        "LiteralBinder" if j["literal"]["literalType"] == "ArrayLiteral" => Binder::Arr(arr(&j["literal"]["value"])?.iter().map(binder).collect::<Result<_>>()?),
         "LiteralBinder" => Binder::Lit(lit(&j["literal"])?),
         "NamedBinder" => Binder::Named(s(&j["identifier"])?, Box::new(binder(&j["binder"])?)),
         "ConstructorBinder" if j["annotation"]["meta"]["metaType"] == "IsNewtype" => binder(&j["binders"][0])?,

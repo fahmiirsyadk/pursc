@@ -215,6 +215,31 @@ countdown n
 firstBig :: List Int -> Maybe Int
 firstBig = find (_ > 3)
 
+arrDesc :: Array Int -> String
+arrDesc [] = "empty"
+arrDesc [x] = "one " <> show x
+arrDesc [x, y] = "two " <> show (x + y)
+arrDesc _ = "many"
+
+arrStr :: Array String -> String
+arrStr [a, b] = b <> a
+arrStr xs = show xs
+
+arrNested :: Array (Array Int) -> Int
+arrNested [[a], [b, c]] = a + b * c
+arrNested _ = -1
+
+arrConst :: Array Int
+arrConst = [1, -2, 3]
+
+firstOf :: Array (Array Int) -> Array Int
+firstOf [a, _] = a
+firstOf _ = []
+
+grow :: Int -> Array Int
+grow 0 = []
+grow n = [n] <> grow (n - 1)
+
 main :: Effect Unit
 main = do
   log "pursc tests"
@@ -330,4 +355,36 @@ main = do
   let m = n + 1
   logShow m
   when (m == 42) $ log "answer"
+  logShow [1, 2, 3]
+  logShow ([] :: Array Int)
+  logShow [[1], [2, 3]]
+  logShow ["a", "b\"q"]
+  logShow ([1, 2] == [1, 2])
+  logShow ([1, 2] == [1])
+  logShow ([1, 2] == [1, 3])
+  logShow (compare [1, 2] [1, 3])
+  logShow (compare [1, 2] [1])
+  logShow (compare [2] [1, 5])
+  logShow (compare ([] :: Array Int) [])
+  logShow (map (_ * 2) [1, 2, 3])
+  logShow ([1, 2] >>= \x -> [x, x * 10])
+  logShow ([1] <> [2, 3] <> [])
+  logShow (["x"] <> ["y"])
+  let arr45 = [4, 5]
+  logShow (arr45 <> arr45)
+  logShow (map show arr45)
+  log $ arrDesc [] <> ", " <> arrDesc [4] <> ", " <> arrDesc [4, 5] <> ", " <> arrDesc [1, 2, 3]
+  log $ arrStr ["p", "q"] <> " " <> arrStr ["r"]
+  logShow $ arrNested [[2], [3, 4]]
+  logShow $ arrNested [[2]]
+  logShow arrConst
+  logShow $ grow 5
+  logShow $ firstOf [[1, 2], [3]] <> [9]
+  logShow $ firstOf [grow 3, [7]]
+  logShow $ arrDesc (grow 2)
+  logShow $ arrDesc (grow 300)
+  let s1 = "ab" <> "cd"
+  logShow (s1 <> s1 <> s1)
+  log (repeatStr 3 s1 "" <> s1 <> s1)
+  logShow (repeatStr 40 "xy" "" == repeatStr 40 "xy" "")
   log "done"

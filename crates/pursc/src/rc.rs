@@ -69,6 +69,7 @@ impl Rc {
         match r {
             Rhs::Imm(_) | Rhs::Static(_) | Rhs::Global(_) => (vec![], vec![]),
             Rhs::SetGlobal(_, v) => (vec![*v], vec![]),
+            Rhs::Prim(Op::SAppend, a) => (vec![a[0]], vec![a[1]]),
             Rhs::Prim(_, a) => (vec![], a.clone()),
             Rhs::Call(_, a) | Rhs::Alloc(_, a) | Rhs::Clo(_, a) => (a.clone(), vec![]),
             Rhs::Apply(f, x) => (vec![*f, *x], vec![]),
@@ -101,7 +102,10 @@ impl Rc {
                 let kept2 = kept.clone();
                 wraps.push(Box::new(move |k| T::Let(res, Rhs::DropSpec { x, nf, kept: kept2, reuse: tok.is_some() }, bx(k))));
             }
-            None => wraps.push(Box::new(move |k| T::Drop(x, bx(k)))),
+            None => {
+                let dups: Vec<V> = kept.iter().map(|(f, _)| *f).collect();
+                wraps.push(Box::new(move |k| dups.iter().rev().fold(T::Drop(x, bx(k)), |k, f| T::Dup(*f, bx(k)))));
+            }
         }
         let mut owned = vec![];
         for (f, _) in kept {

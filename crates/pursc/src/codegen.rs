@@ -13,32 +13,38 @@ use cranelift_module::{default_libcall_names, DataDescription, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::HashMap;
 
-const RUNTIME: [(&str, usize); 20] = [
-    ("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print", 1), ("rt_apply", 2), ("rt_select", 2),
-    ("rt_copy", 1), ("rt_set", 3), ("rt_immortal", 1), ("rt_str_append", 2), ("rt_str_eq", 2), ("rt_str_cmp", 2),
-    ("rt_show_int", 1), ("rt_show_str", 1), ("rt_pure_e", 1), ("rt_bind_e", 2), ("rt_until_e", 1), ("rt_while_e", 2),
-    ("rt_for_e", 3), ("rt_log_e", 1),
+const RUNTIME: [(&str, usize); 24] = [
+    ("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print", 1), ("rt_apply", 2), ("rt_copy", 1),
+    ("rt_immortal", 1), ("rt_str_append", 2), ("rt_str_eq", 2), ("rt_str_cmp", 2), ("rt_show_int", 1), ("rt_show_str", 1),
+    ("rt_pure_e", 1), ("rt_bind_e", 2), ("rt_until_e", 1), ("rt_while_e", 2), ("rt_for_e", 3), ("rt_log_e", 1),
+    ("rt_arr_map", 2), ("rt_arr_bind", 2), ("rt_arr_concat", 2), ("rt_show_arr", 2), ("rt_arr_eq", 3), ("rt_arr_ord", 3),
 ];
 const ALLOC: usize = 0;
 const FREE: usize = 1;
 const FREE_RAW: usize = 2;
 const PRINT: usize = 3;
 const APPLY: usize = 4;
-const SELECT: usize = 5;
-const COPY: usize = 6;
-const SET: usize = 7;
-const IMMORTAL: usize = 8;
-const STR_APPEND: usize = 9;
-const STR_EQ: usize = 10;
-const STR_CMP: usize = 11;
-const SHOW_INT: usize = 12;
-const SHOW_STR: usize = 13;
-const PURE_E: usize = 14;
-const BIND_E: usize = 15;
-const UNTIL_E: usize = 16;
-const WHILE_E: usize = 17;
-const FOR_E: usize = 18;
-const LOG_E: usize = 19;
+const COPY: usize = 5;
+const IMMORTAL: usize = 6;
+const STR_APPEND: usize = 7;
+const STR_EQ: usize = 8;
+const STR_CMP: usize = 9;
+const SHOW_INT: usize = 10;
+const SHOW_STR: usize = 11;
+const PURE_E: usize = 12;
+const BIND_E: usize = 13;
+const UNTIL_E: usize = 14;
+const WHILE_E: usize = 15;
+const FOR_E: usize = 16;
+const LOG_E: usize = 17;
+const ARR_MAP: usize = 18;
+const ARR_BIND: usize = 19;
+const ARR_CONCAT: usize = 20;
+const SHOW_ARR: usize = 21;
+const ARR_EQ: usize = 22;
+const ARR_ORD: usize = 23;
+/// Entries of the record slot hints (see `field_slot`).
+const HINTS: usize = 4096;
 /// Reference count of static cells (see the runtime): high enough that it never comes down to 1.
 const IMMORTAL_RC: u64 = 1 << 30;
 
@@ -69,10 +75,11 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         d.set_align(8);
         let bytes = match st {
             Static::Str(s) => {
-                let mut v = header(IMMORTAL_RC, STR, 1 + s.len().div_ceil(8)).to_le_bytes().to_vec();
+                let mut v = header(IMMORTAL_RC, STR, 2 + s.len().div_ceil(8)).to_le_bytes().to_vec();
+                v.extend((s.len() as u64).to_le_bytes());
                 v.extend((s.len() as u64).to_le_bytes());
                 v.extend(s.as_bytes());
-                v.resize(16 + 8 * s.len().div_ceil(8), 0);
+                v.resize(24 + 8 * s.len().div_ceil(8), 0);
                 v
             }
             Static::Cell(tag, ws) => {
@@ -102,6 +109,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     }).collect::<Result<Vec<_>>>()?;
 
     let free_lists = m.declare_data("FREE", Linkage::Import, true, false)?;
+    let hints_data = m.declare_data("HINTS", Linkage::Import, true, false)?;
     let mut fctx = FunctionBuilderContext::new();
     for (i, f) in p.funcs.iter().enumerate() {
         let mut ctx = m.make_context();
@@ -112,11 +120,12 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let statics = statics.iter().map(|id| m.declare_data_in_func(*id, b.func)).collect();
         let cafs = cafs.iter().map(|id| m.declare_data_in_func(*id, b.func)).collect();
         let free = inline_alloc.then(|| m.declare_data_in_func(free_lists, b.func));
+        let hints = m.declare_data_in_func(hints_data, b.func);
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let lp = b.create_block();
-        let mut cg = Cg { b, vars: HashMap::new(), rt, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free };
+        let mut cg = Cg { b, vars: HashMap::new(), rt, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
             let var = cg.var(*v);
@@ -145,6 +154,7 @@ struct Cg<'a, 'p> {
     params: &'p [V],
     lp: Block,
     free: Option<GlobalValue>,
+    hints: GlobalValue,
 }
 
 const F: MemFlagsData = MemFlagsData::trusted();
@@ -309,6 +319,52 @@ impl Cg<'_, '_> {
         self.b.ins().store(F, x, slot, 0);
     }
 
+    /// Address of the value of field `label` in record `r`. The slot where this label was last found
+    /// (`HINTS`, indexed by label) is probed first; otherwise the label pairs are scanned and the hint is
+    /// updated. A missing label traps, which the typed source cannot produce.
+    fn field_slot(&mut self, r: Value, label: i64) -> Value {
+        let (probe, head, next, fail, hit, scanned, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(hit, I64);
+        self.b.append_block_param(done, I64);
+        let base = self.b.ins().symbol_value(I64, self.hints);
+        let hint = self.b.ins().iadd_imm_s(base, 8 * ((label >> 1) as usize % HINTS) as i64);
+        let nf = self.b.ins().uload16(I64, F, r, 6);
+        let words = self.b.ins().ishl_imm_s(nf, 3);
+        let end = self.b.ins().iadd_imm_s(words, 8);
+        let first = self.b.ins().iconst(I64, 8);
+        let want = self.b.ins().iconst(I64, label);
+        let off = self.b.ins().load(I64, F, hint, 0);
+        let inb = self.b.ins().icmp(IntCC::SignedLessThan, off, end);
+        self.b.ins().brif(inb, probe, &[], head, &[first.into()]);
+        self.b.switch_to_block(probe);
+        let pa = self.b.ins().iadd(r, off);
+        let pl = self.b.ins().load(I64, F, pa, 0);
+        let pfound = self.b.ins().icmp(IntCC::Equal, pl, want);
+        self.b.ins().brif(pfound, hit, &[pa.into()], head, &[first.into()]);
+        self.b.switch_to_block(head);
+        let i = self.b.block_params(head)[0];
+        let addr = self.b.ins().iadd(r, i);
+        let l = self.b.ins().load(I64, F, addr, 0);
+        let found = self.b.ins().icmp(IntCC::Equal, l, want);
+        self.b.ins().brif(found, scanned, &[], next, &[]);
+        self.b.switch_to_block(next);
+        let j = self.b.ins().iadd_imm_s(i, 16);
+        let more = self.b.ins().icmp(IntCC::SignedLessThan, j, end);
+        self.b.ins().brif(more, head, &[j.into()], fail, &[]);
+        self.b.switch_to_block(fail);
+        self.b.ins().trap(TrapCode::unwrap_user(1));
+        self.b.switch_to_block(scanned);
+        self.b.ins().store(F, i, hint, 0);
+        self.b.ins().jump(hit, &[addr.into()]);
+        self.b.switch_to_block(hit);
+        let a = self.b.block_params(hit)[0];
+        let v = self.b.ins().iadd_imm_s(a, 8);
+        self.b.ins().jump(done, &[v.into()]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
     fn store_fields(&mut self, p: Value, args: &[V]) {
         for (i, a) in args.iter().enumerate() {
             let x = self.get(*a);
@@ -341,16 +397,34 @@ impl Cg<'_, '_> {
                 self.rt(APPLY, &[fv, xv])
             }
             Rhs::Select(x, k) => {
-                let (xv, kv) = (self.get(*x), self.b.ins().iconst(I64, *k));
-                self.rt(SELECT, &[xv, kv])
+                let xv = self.get(*x);
+                let s = self.field_slot(xv, *k);
+                let v = self.b.ins().load(I64, F, s, 0);
+                self.inc(v);
+                v
             }
             Rhs::Copy(x) => {
                 let xv = self.get(*x);
-                self.rt(COPY, &[xv])
+                let (unique, shared, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.append_block_param(done, I64);
+                let rc = self.b.ins().load(I32, F, xv, 0);
+                let one = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
+                self.b.ins().brif(one, unique, &[], shared, &[]);
+                self.b.switch_to_block(unique);
+                self.b.ins().jump(done, &[xv.into()]);
+                self.b.switch_to_block(shared);
+                let c = self.rt(COPY, &[xv]);
+                self.b.ins().jump(done, &[c.into()]);
+                self.b.switch_to_block(done);
+                self.b.block_params(done)[0]
             }
             Rhs::Set(r, k, v) => {
-                let (rv, kv, vv) = (self.get(*r), self.b.ins().iconst(I64, *k), self.get(*v));
-                self.rt(SET, &[rv, kv, vv])
+                let (rv, vv) = (self.get(*r), self.get(*v));
+                let s = self.field_slot(rv, *k);
+                let old = self.b.ins().load(I64, F, s, 0);
+                self.b.ins().store(F, vv, s, 0);
+                self.dec(old);
+                rv
             }
             Rhs::AllocAt(tok, tag, a) => {
                 let tv = self.get(*tok);
@@ -494,6 +568,17 @@ impl Cg<'_, '_> {
             Op::WhileE => self.rt(WHILE_E, x),
             Op::ForE => self.rt(FOR_E, x),
             Op::Log => self.rt(LOG_E, x),
+            Op::ArrMap => self.rt(ARR_MAP, x),
+            Op::ArrBind => self.rt(ARR_BIND, x),
+            Op::ArrConcat => self.rt(ARR_CONCAT, x),
+            Op::ShowArr => self.rt(SHOW_ARR, x),
+            Op::ArrEq => self.rt(ARR_EQ, x),
+            Op::ArrOrd => self.rt(ARR_ORD, x),
+            Op::ALen => {
+                let n = self.b.ins().load(I64, F, x[0], 8);
+                let n = self.b.ins().ishl_imm_s(n, 1);
+                self.b.ins().bor_imm_s(n, 1)
+            }
         }
     }
 }
