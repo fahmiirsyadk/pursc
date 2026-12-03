@@ -86,20 +86,20 @@ Flags:
 
 `scripts/corpus.sh` runs the test suites of 33 core packages through pursc. Each package is cloned at the tag that registry 77.10.1 pins, and its test `Main` is built with spago and purs 0.15.16. pursc compiles that `Main` with `--checked`, and the binary's output and exit code are compared with the same `Main` on Node. The results go to `corpus/results.md`, which is gitignored with the clones. Run it with `scripts/corpus.sh`, or name packages to run only those: `scripts/corpus.sh arrays strings`. The script needs `git`, `python3`, `purs` and `spago` on the path.
 
-The table below is the state at 4.2b. A package reports the first reason pursc cannot compile its test, or `passes` when its output matches Node. The histogram of missing foreigns across the corpus is printed by the script, and `pursc --list-missing` lists every reachable missing foreign of one program.
+The table below is the state at 4.3a. A package reports the first reason pursc cannot compile its test, or `passes` when its output matches Node. The histogram of missing foreigns across the corpus is printed by the script, and `pursc --list-missing` lists every reachable missing foreign of one program.
 
-| Package | Status at 4.0 |
+| Package | Status at 4.3a |
 |---|---|
-| prelude | no: matches Node, but its `--checked` build leaks 1 cell |
+| prelude | passes: output and exit code match Node, no leaks |
 | arrays | no: foreign import Test.Data.UndefinedOr.defined is not implemented |
-| strings | no: foreign import Data.String.Regex.test is not implemented |
+| strings | passes: output and exit code match Node, no leaks |
 | integers | passes: output and exit code match Node, no leaks |
 | numbers | passes: output and exit code match Node, no leaks |
 | maybe | no test/ directory at v6.0.0 |
 | either | passes: output and exit code match Node, no leaks |
 | tuples | no test/ directory at v7.0.0 |
-| foldable-traversable | no: foreign import Test.Main.arrayFrom1UpTo is not implemented |
-| lists | no: foreign import Test.Assert.checkThrows is not implemented |
+| foldable-traversable | no: its test ships its own JS FFI, which needs user FFI |
+| lists | no: in Control.Lazy.fix<Data.List.Lazy.Types.lazyList>: unbound go |
 | ordered-collections | passes: output and exit code match Node, no leaks |
 | unfoldable | passes: output and exit code match Node, no leaks |
 | control | passes: output and exit code match Node, no leaks |
@@ -109,8 +109,8 @@ The table below is the state at 4.2b. A package reports the first reason pursc c
 | exceptions | no test/ directory at v6.1.0 |
 | partial | passes: output and exit code match Node, no leaks |
 | assert | no test/ directory at v6.0.0 |
-| aff | no: in Effect.Aff.supervise: foreign import Effect.Aff._killAll is not implemented |
-| parallel | no: in Test.Main.get: foreign import Test.Main.getImpl is not implemented |
+| aff | no: in Test.Main.test_lazy: unbound go (Control.Lazy.fix) |
+| parallel | no: its test ships its own JS FFI, which needs user FFI |
 | enums | passes: output and exit code match Node, no leaks |
 | newtype | no test/ directory at v5.0.0 |
 | identity | no test/ directory at v6.0.0 |
@@ -119,14 +119,14 @@ The table below is the state at 4.2b. A package reports the first reason pursc c
 | bifunctors | no test/ directory at v6.1.0 |
 | functions | no test/ directory at v6.0.0 |
 | unsafe-coerce | passes: output and exit code match Node, no leaks |
-| record | no: foreign import Record.Unsafe.Union.unsafeUnionFn is not implemented |
+| record | passes: output and exit code match Node, no leaks |
 | quickcheck | compiles, exit code matches Node, output matches with the `randomSeed` lines masked; 168 cells live after 6 caught throws |
-| node-fs | no: foreign import Node.Path.concat is not implemented |
+| node-fs | no: foreign import Node.FS.Sync.symlinkSyncImpl is not implemented |
 | node-process | no test/ directory at v11.2.0 |
-| node-buffer | no: foreign import Node.Buffer.Immutable.toArray is not implemented |
-| node-path | no: foreign import Node.Path.normalize is not implemented |
+| node-buffer | compiles through the external library, but its output differs from Node (`slice` copies where Node shares) |
+| node-path | passes: output and exit code match Node, no leaks |
 
-Ten packages have no `test/` directory at their tag, so the corpus has no test for them. Two pass today.
+Ten packages have no `test/` directory at their tag, so the corpus has no test for them. Seventeen match Node's output and exit code today, sixteen of them with no leaks; `refs` keeps 2 cells live from the self-referential cycle in its own test.
 
 ## Supported
 
