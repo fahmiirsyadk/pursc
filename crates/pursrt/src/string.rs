@@ -4,9 +4,9 @@
 use super::*;
 use std::borrow::Cow;
 
-/// Labels of the record `splitAt` returns: the Prelude labels that follow `aff::LABELS`, in the compiler's order.
-const BEFORE_L: u64 = imm(8);
-const AFTER_L: u64 = imm(9);
+/// Labels of the record `splitAt` returns: they follow `aff::LABELS` and `array::LABELS`, in the compiler's order.
+const BEFORE_L: u64 = imm(12);
+const AFTER_L: u64 = imm(13);
 const DOLLAR: u16 = b'$' as u16;
 
 /// The units of a string, borrowed.
