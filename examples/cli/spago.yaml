@@ -1,0 +1,14 @@
+package:
+  name: pursc-cli
+  dependencies:
+    - arrays
+    - console
+    - effect
+    - maybe
+    - node-buffer
+    - node-fs
+    - node-process
+    - prelude
+workspace:
+  packageSet:
+    registry: 77.10.1
