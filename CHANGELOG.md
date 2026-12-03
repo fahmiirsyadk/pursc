@@ -7,7 +7,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 4.0: conformance corpus and modular foreign layer (`TBD`)
+## 4.0: conformance corpus and modular foreign layer (`ed04ca1`)
 
 - **Corpus.** `scripts/corpus.sh` clones 33 core packages at the tags of registry 77.10.1, builds each test `Main` with spago and purs 0.15.16, compiles it with pursc `--checked`, and runs it next to Node. The table is in the README. Ten packages have no `test/` directory at their tag.
 - **`--list-missing`.** pursc lists every reachable missing foreign instead of stopping at the first. Lowering that hits an unsupported construct still stops, so those packages list nothing.
