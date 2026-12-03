@@ -4,6 +4,8 @@ mod corefn;
 mod lower;
 mod rc;
 mod repr;
+mod cli;
+mod pkg;
 
 use anyhow::{bail, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
@@ -12,6 +14,7 @@ const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--check
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = args.first().filter(|c| cli::COMMANDS.contains(&c.as_str())) { return cli::run(cmd, &args[1..]) }
     let flag = |f: &str| args.iter().any(|a| a == f);
     let out = args.iter().position(|a| a == "-o").and_then(|i| args.get(i + 1)).context(USAGE)?;
     let input = args.iter().find(|a| a.ends_with(".json")).context(USAGE)?;
