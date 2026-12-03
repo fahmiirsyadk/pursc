@@ -38,7 +38,7 @@ serve_and_check() { # binary workers routes...
   PURSC_WORKERS=$w PURSC_MAX_REQUESTS=4 PURSC_STATS=1 $bin 2> $stats &
   pid=$!
   trap "kill $pid 2>/dev/null || true" EXIT
-  sleep 1
+  for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2> /dev/null && break; sleep 0.1; done
   while [ "$(grep -c "live at exit" $stats)" -lt "$w" ]; do
     i=$((i + 1))
     [ "$i" -le 400 ] || { echo "$bin workers=$w: requests not answered"; exit 1; }

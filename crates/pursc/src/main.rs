@@ -1,6 +1,7 @@
 //! pursc: PureScript CoreFn -> native binary (stage 0 spike).
 mod codegen;
 mod corefn;
+mod foreign;
 mod lower;
 mod rc;
 mod repr;
@@ -8,7 +9,7 @@ mod repr;
 use anyhow::{bail, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
-const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--checked] [--dump-ir] [--time]";
+const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--checked] [--dump-ir] [--time] [--list-missing]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,7 +20,12 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let modules = corefn::load(Path::new(input))?;
     let tl = Instant::now();
-    let prog = lower::lower(&modules)?;
+    let list = flag("--list-missing");
+    let prog = lower::lower(&modules, list)?;
+    if list {
+        for f in &prog.missing { println!("{f}") }
+        return Ok(());
+    }
     let repr = repr::analyze(&prog);
     let mut rc = rc::Rc::new(prog.nvars, repr, &prog.funcs);
     let prog = lower::Program { funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(), ..prog };

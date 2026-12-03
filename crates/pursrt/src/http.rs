@@ -5,7 +5,10 @@
 //! copied out before the connection task awaits again. With `PURSC_WORKERS` > 1 the program runs as that many such
 //! servers, one per process, each with its own heap.
 use crate::aff::{block_on, spawn, started, Own};
-use crate::{bytes, cap, dec, effect, elems, field, imm, inc, new_str, report_stats, rt_alloc, rt_apply, stats_from_here, REC, UNIT};
+use crate::array::elems;
+use crate::effect::{cap, effect};
+use crate::string::{bytes, new_str};
+use crate::{dec, field, imm, inc, report_stats, rt_alloc, rt_apply, stats_from_here, REC, UNIT};
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::client::conn::http1 as client;

@@ -7,6 +7,13 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.0: conformance corpus and modular foreign layer (`TBD`)
+
+- **Corpus.** `scripts/corpus.sh` clones 33 core packages at the tags of registry 77.10.1, builds each test `Main` with spago and purs 0.15.16, compiles it with pursc `--checked`, and runs it next to Node. The table is in the README. Ten packages have no `test/` directory at their tag.
+- **`--list-missing`.** pursc lists every reachable missing foreign instead of stopping at the first. Lowering that hits an unsupported construct still stops, so those packages list nothing.
+- **Modular foreign layer.** The foreign table is split into `pursc/src/foreign/` by area, and the runtime into `string.rs`, `array.rs`, `number.rs` and `effect.rs`. A pure move: the generated code is byte-identical to 3.2 with the same runtime, and callgrind instructions change by less than 0.001% (Fib 179,988,065 to 179,988,102; RBTree 3,364,812,777 to 3,364,812,805).
+- **Limits.** The corpus lists 215 distinct missing foreigns (281 uses). The largest groups are the `assert` and `console` error imports, Number comparisons and arithmetic, `Effect.Ref`, `Control.Monad.ST`, the array folds and unfolds, and the `node-buffer` and `node-path` imports. Lowering also stops at `Char` and at a few other constructs, so those packages list no foreigns. The `quickcheck` corefn does not load (a number literal out of range), and `strings` fails to load a string literal with surrogate code units.
+
 ## 3.2: decision-tree matching and reuse across calls (`9b1ee32`)
 
 - **Decision trees** (`lower.rs`, `chain`) replace the clause-by-clause tests. A test on a path runs once, a constructor the path already excluded is not tested again, and the last constructor of a type is not tested at all, which needs the constructor count of each type. Field loads are shared along a path.

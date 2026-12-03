@@ -2,7 +2,9 @@
 //! constructor and holding the same fields as in Aff.js, and `run` is Aff.js's fiber state machine. A fiber is a FIBER
 //! cell that holds the machine's state in its fields, so the closures handed to PureScript and the scheduled
 //! resumptions share it by reference count. The PureScript record `Fiber` holds the closures that drive it.
-use crate::{bytes, cap, dec, effect, field, imm, inc, rt_alloc, rt_apply, tag, REC, TRUE, UNIT};
+use crate::effect::{cap, effect};
+use crate::string::bytes;
+use crate::{dec, field, imm, inc, rt_alloc, rt_apply, tag, REC, TRUE, UNIT};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;

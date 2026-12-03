@@ -20,7 +20,9 @@ flowchart LR
 | [pursc/src/repr.rs](../crates/pursc/src/repr.rs) | Representation analysis: which values are always immediates, and which are always Ints. |
 | [pursc/src/rc.rs](../crates/pursc/src/rc.rs) | Inserts every reference count increment and decrement at compile time, and infers which parameters are borrowed. |
 | [pursc/src/codegen.rs](../crates/pursc/src/codegen.rs) | Emits a Cranelift object. Allocation, refcounting and record access are inline machine code. |
-| [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, strings, arrays, `Effect` foreigns, and a 1 GB-stack main thread. |
+| [pursc/src/foreign/](../crates/pursc/src/foreign/) | The foreign imports, one file per area: `core` (Booleans, coercions, shims), `number`, `string`, `array`, `effect`, `aff` (Aff, exceptions, `Partial`), `http`. `mod.rs` chains them in `lookup`, and each runtime import is an `Ext` entry in its area. |
+| [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, entry point and a 1 GB-stack main thread. |
+| [pursrt/src/string.rs](../crates/pursrt/src/string.rs), [array.rs](../crates/pursrt/src/array.rs), [number.rs](../crates/pursrt/src/number.rs), [effect.rs](../crates/pursrt/src/effect.rs) | One module per foreign area: UTF-8 strings, arrays, Int show, and `Effect` with console output. |
 | [pursrt/src/http.rs](../crates/pursrt/src/http.rs) | `Pursc.HTTP.serve` and `serveAsync`: hyper and tokio, one process per worker, and the `fetchText` client. |
 | [pursrt/src/aff.rs](../crates/pursrt/src/aff.rs) | `Aff` from the `aff` package: the fiber run loop, the event loop, timers. |
 
@@ -34,7 +36,7 @@ What `lower.rs` does, in order:
    - A function that takes dictionaries is specialized on them, for example `Data.Ord.max<ordInt>`.
    - Small leaf functions are inlined at saturated calls, up to 120 nodes (`INLINE_NODES`). So `balance` is inlined into `ins`, and the matched cell that `ins` consumes is reused for the cell `balance` builds.
    - So `x < y` on `Int` compiles to one compare instruction, with no dictionary lookup.
-3. **Maps foreign imports through one table.** Each foreign becomes either a primop (`intAdd` becomes `Add`) or a runtime function. A reachable foreign that isn't in the table is a compile error naming it.
+3. **Maps foreign imports through `foreign/`.** `foreign::lookup` asks the runtime imports first, then each area's `foreign` function. Each foreign becomes either a primop (`intAdd` becomes `Add`) or a runtime function. A reachable foreign that no area knows is a compile error naming it, or with `--list-missing` it is listed and lowering goes on.
 4. **Compiles functions.**
    - Saturated calls are direct calls, and self tail calls become loops.
    - `let`/`where` functions are lifted to top-level functions, with their free variables as extra parameters.
@@ -93,7 +95,7 @@ There is no garbage collector. `rc.rs` places every `dup` and `drop` at compile 
 ## Aff
 
 `Effect.Aff` from the `aff` package is compiled unmodified. pursc implements its foreign imports in `aff.rs`, and the
-foreign table in `lower.rs` maps each one to a runtime function (`EXT`).
+`aff` area of `foreign/` maps each one to a runtime function (its `EXT` table).
 
 - **Representation.** Each constructor of Aff.js (`Pure`, `Throw`, `Catch`, `Sync`, `Async`, `Bind`, `Bracket`, `Fork`)
   is a cell with a reserved tag and the same fields. The machine's internal frames (`CONS`, `RESUME`, `RELEASE`,

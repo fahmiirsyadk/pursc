@@ -3,6 +3,7 @@
 //! Value representation (stage 0, uniform): one 64-bit word. Odd = immediate
 //! (Int n is `n<<1|1`, Boolean, nullary constructors); even = pointer to a heap cell
 //! `[rc:u32 | tag:u16 | nfields:u16][field0]...`.
+use crate::foreign;
 use crate::lower::*;
 use crate::rc::Rc;
 use anyhow::{anyhow, Result};
@@ -66,7 +67,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         s.returns.push(AbiParam::new(I64));
         s
     };
-    let names = RUNTIME.iter().copied().chain(EXT.iter().map(|e| (e.1, e.2 + if e.3 { SERVE_LABELS.len() } else { 0 })));
+    let names = RUNTIME.iter().copied().chain(foreign::exts().map(|e| (e.1, e.2 + if e.3 { foreign::http::SERVE_LABELS.len() } else { 0 })));
     let rt = names.map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, a))).collect::<Result<Vec<_>, _>>()?;
     let fns = p.funcs.iter().map(|f| {
         let link = if f.name == "pursc_main" { Linkage::Export } else { Linkage::Local };

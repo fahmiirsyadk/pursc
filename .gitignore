@@ -8,3 +8,6 @@ examples/bench/bin/
 examples/server/output/
 examples/server/.spago/
 examples/server/bin/
+corpus/src/
+corpus/bin/
+corpus/results.md

@@ -1,0 +1,36 @@
+//! Foreign imports of Prelude and the other packages pursc supports. Each area has a file: `foreign` maps its
+//! imports to primitive ops, and `EXT` lists the ones that runtime functions implement. `lookup` chains the
+//! areas, and `shim` covers the imports that are plain functions in a curried world.
+pub mod aff;
+pub mod array;
+pub mod core;
+pub mod effect;
+pub mod http;
+pub mod number;
+pub mod string;
+
+use crate::corefn::Ex;
+use crate::lower::Op;
+
+/// A runtime import: foreign name, runtime symbol, arity, and whether the runtime also takes the labels of
+/// the request and response records after its arguments (see `http::SERVE_LABELS`).
+pub type Ext = (&'static str, &'static str, usize, bool);
+
+const AREAS: &[&[Ext]] = &[aff::EXT, http::EXT];
+
+/// Every runtime import, in the order of the runtime's declarations. `Op::Ext` indexes this list.
+pub fn exts() -> impl Iterator<Item = &'static Ext> { AREAS.iter().flat_map(|a| a.iter()) }
+
+pub fn ext(i: usize) -> &'static Ext { exts().nth(i).expect("runtime import") }
+
+/// What a foreign import compiles to.
+#[derive(Clone, Copy, Debug)]
+pub enum Fx { Imm(i64), Op(Op) }
+
+/// The foreign imports pursc implements. Any other foreign is a compile error when reachable.
+pub fn lookup(k: &str) -> Option<Fx> {
+    if let Some(i) = exts().position(|e| e.0 == k) { return Some(Fx::Op(Op::Ext(i))) }
+    core::foreign(k).or_else(|| number::foreign(k)).or_else(|| string::foreign(k)).or_else(|| array::foreign(k)).or_else(|| effect::foreign(k)).or_else(|| http::foreign(k))
+}
+
+pub fn shim(k: &str) -> Option<Ex> { core::shim(k) }

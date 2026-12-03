@@ -5,6 +5,7 @@
 //! records, pattern matching as tests + join points, top-level constants as static data or evaluated
 //! once before `main`, and `Effect` run inline where it is applied.
 use crate::corefn::*;
+use crate::foreign::{self, Fx};
 use anyhow::{anyhow, bail, ensure, Result};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -17,40 +18,9 @@ pub enum Op {
     Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge, Max, Min, And, Or, Not, OrdInt, SAppend, SEq, OrdStr, ShowInt, ShowStr,
     PureE, BindE, UntilE, WhileE, ForE, Log,
     ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen, Serve,
-    /// An entry of `EXT`.
+    /// An entry of `foreign::exts()`.
     Ext(usize),
 }
-
-/// Foreign imports that runtime functions implement (aff.rs, http.rs): foreign, symbol, arity, and whether the
-/// runtime also takes the labels of the request and response records after its arguments.
-pub const EXT: &[(&str, &str, usize, bool)] = &[
-    ("Effect.Aff._pure", "rt_aff_pure", 1, false),
-    ("Effect.Aff._throwError", "rt_aff_throw", 1, false),
-    ("Effect.Aff._catchError", "rt_aff_catch", 2, false),
-    ("Effect.Aff._bind", "rt_aff_bind", 2, false),
-    ("Effect.Aff._map", "rt_aff_map", 2, false),
-    ("Effect.Aff._fork", "rt_aff_fork", 2, false),
-    ("Effect.Aff._liftEffect", "rt_aff_sync", 1, false),
-    ("Effect.Aff.makeAff", "rt_aff_async", 1, false),
-    ("Effect.Aff.generalBracket", "rt_aff_bracket", 3, false),
-    ("Effect.Aff._makeFiber", "rt_make_fiber", 2, false),
-    ("Effect.Aff._delay", "rt_aff_delay", 2, false),
-    ("Partial.Unsafe._unsafePartial", "rt_unsafe_partial", 1, false),
-    ("Partial._crashWith", "rt_crash_with", 1, false),
-    ("Effect.Exception.error", "rt_error", 1, false),
-    ("Effect.Exception.message", "rt_message", 1, false),
-    ("Pursc.HTTP.serveAsync", "rt_serve_async", 2, true),
-    ("Pursc.HTTP.fetchTextFx", "rt_fetch_text", 3, false),
-    ("Pursc.HTTP.runAffFx", "rt_run_aff", 2, false),
-];
-
-/// Labels that the runtime reads, registered first so that they have fixed numbers: the Fiber record's fields
-/// `run`, `kill`, `join`, `isSuspended`, then BracketConditions' `killed`, `failed`, `completed`.
-const RUNTIME_LABELS: [&str; 7] = ["run", "kill", "join", "isSuspended", "killed", "failed", "completed"];
-
-/// Labels of the request and response records that `serve` reads and writes, passed to the runtime after
-/// its two arguments in this order.
-pub const SERVE_LABELS: [&str; 7] = ["method", "path", "body", "status", "headers", "name", "value"];
 
 impl Op {
     /// The result is a new heap value; every other op yields an immediate.
@@ -62,7 +32,7 @@ impl Op {
             Op::Not | Op::ShowInt | Op::ShowStr | Op::PureE | Op::UntilE | Op::Log | Op::ALen => 1,
             Op::ForE | Op::ArrEq | Op::ArrOrd => 3,
             Op::OrdInt | Op::OrdStr => 5,
-            Op::Ext(i) => EXT[i].2,
+            Op::Ext(i) => foreign::ext(i).2,
             _ => 2,
         }
     }
@@ -125,7 +95,7 @@ pub struct Func { pub name: String, pub params: Vec<V>, pub body: T, pub closure
 pub enum SVal { Imm(i64), Ref(usize), Code(usize) }
 #[derive(Debug)]
 pub enum Static { Cell(u16, Vec<SVal>), Str(String) }
-pub struct Program { pub funcs: Vec<Func>, pub statics: Vec<Static>, pub ncafs: usize, pub nvars: V }
+pub struct Program { pub funcs: Vec<Func>, pub statics: Vec<Static>, pub ncafs: usize, pub nvars: V, pub missing: BTreeSet<String> }
 
 pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
 pub const TRUE: i64 = imm(1);
@@ -143,72 +113,6 @@ pub const ARR: u16 = 0xFFFC;
 pub const NUM: u16 = 0xFFD0;
 
 pub fn bx(t: T) -> Box<T> { Box::new(t) }
-
-/// What a foreign import compiles to.
-#[derive(Clone, Copy, Debug)]
-enum Fx { Imm(i64), Op(Op) }
-
-/// The foreign imports pursc implements. Any other foreign is a compile error when reachable.
-/// The specializations of Int comparisons are listed too: the generic ones compute an `Ordering`
-/// and branch on it, and these sit in every hot loop.
-fn foreign(k: &str) -> Option<Fx> {
-    if let Some(i) = EXT.iter().position(|e| e.0 == k) { return Some(Fx::Op(Op::Ext(i))) }
-    Some(Fx::Op(match k {
-        "Data.Ord.lessThan<Data.Ord.ordInt>" => Op::Lt,
-        "Data.Ord.lessThanOrEq<Data.Ord.ordInt>" => Op::Le,
-        "Data.Ord.greaterThan<Data.Ord.ordInt>" => Op::Gt,
-        "Data.Ord.greaterThanOrEq<Data.Ord.ordInt>" => Op::Ge,
-        "Data.Ord.max<Data.Ord.ordInt>" => Op::Max,
-        "Data.Ord.min<Data.Ord.ordInt>" => Op::Min,
-        "Data.Eq.notEq<Data.Eq.eqInt>" => Op::Ne,
-        "Prim.undefined" | "Data.Unit.unit" => return Some(Fx::Imm(UNIT)),
-        "Data.Bounded.topInt" => return Some(Fx::Imm(imm(i32::MAX as i64))),
-        "Data.Bounded.bottomInt" => return Some(Fx::Imm(imm(i32::MIN as i64))),
-        "Data.Semiring.intAdd" => Op::Add,
-        "Data.Semiring.intMul" => Op::Mul,
-        "Data.Ring.intSub" => Op::Sub,
-        "Data.EuclideanRing.intDiv" => Op::Div,
-        "Data.EuclideanRing.intMod" => Op::Mod,
-        "Data.Eq.eqIntImpl" | "Data.Eq.eqBooleanImpl" => Op::Eq,
-        "Data.Eq.eqStringImpl" => Op::SEq,
-        "Data.Ord.ordIntImpl" | "Data.Ord.ordBooleanImpl" => Op::OrdInt,
-        "Data.Ord.ordStringImpl" => Op::OrdStr,
-        "Data.HeytingAlgebra.boolConj" => Op::And,
-        "Data.HeytingAlgebra.boolDisj" => Op::Or,
-        "Data.HeytingAlgebra.boolNot" => Op::Not,
-        "Data.Semigroup.concatString" => Op::SAppend,
-        "Data.Semigroup.concatArray" => Op::ArrConcat,
-        "Data.Functor.arrayMap" => Op::ArrMap,
-        "Control.Bind.arrayBind" => Op::ArrBind,
-        "Data.Show.showArrayImpl" => Op::ShowArr,
-        "Data.Eq.eqArrayImpl" => Op::ArrEq,
-        "Data.Ord.ordArrayImpl" => Op::ArrOrd,
-        "Data.Show.showIntImpl" => Op::ShowInt,
-        "Data.Show.showStringImpl" => Op::ShowStr,
-        "Effect.pureE" => Op::PureE,
-        "Effect.bindE" => Op::BindE,
-        "Effect.untilE" => Op::UntilE,
-        "Effect.whileE" => Op::WhileE,
-        "Effect.forE" => Op::ForE,
-        "Effect.Console.log" => Op::Log,
-        "Pursc.HTTP.serve" => Op::Serve,
-        _ => return None,
-    }))
-}
-
-/// Foreign imports that are plain functions in a curried world: uncurried functions are curried ones, and
-/// coercions are the identity. They become declarations, so they are inlined like any small function.
-fn shim(k: &str) -> Option<Ex> {
-    let lam = |x: &str, b: Ex| Ex::Abs(x.into(), Box::new(b));
-    let id = || lam("x", Ex::Var("x".into()));
-    let (m, f) = k.rsplit_once('.')?;
-    match (m, f) {
-        ("Data.Function.Uncurried", "runFn0") => Some(lam("f", Ex::App(Box::new(Ex::Var("f".into())), Box::new(Ex::Raw(UNIT))))),
-        ("Data.Function.Uncurried", f) if f.starts_with("mkFn") || f.starts_with("runFn") => Some(id()),
-        (_, "unsafeCoerce") => Some(id()),
-        _ => None,
-    }
-}
 
 #[derive(Clone)]
 enum G { Fn(usize, usize), Ctor(u16, u16), Fx(Fx), Alias(Ex), Const(Ex), Caf(Ex), Busy }
@@ -525,15 +429,17 @@ struct Lw {
     cafs: Vec<String>,
     caf_slots: HashMap<String, usize>,
     running: Vec<String>,
+    collect: bool,
+    missing: BTreeSet<String>,
 }
 
 /// Lowers the program whose entry is `main` of the last module (modules come dependencies first).
-pub fn lower(mods: &[Module]) -> Result<Program> {
+pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
-        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: RUNTIME_LABELS.iter().enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
+        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
-        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![],
+        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, missing: BTreeSet::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
         let mut tags: HashMap<String, u16> = HashMap::new();
@@ -559,7 +465,7 @@ pub fn lower(mods: &[Module]) -> Result<Program> {
         for (key, ty) in ctors { lw.family.insert(key, tags[&ty]); }
         for f in &m.foreign {
             let key = format!("{}.{f}", m.name);
-            if let Some(e) = shim(&key) { lw.decls.insert(key.clone(), e); }
+            if let Some(e) = foreign::shim(&key) { lw.decls.insert(key.clone(), e); }
             lw.foreigns.insert(key);
         }
     }
@@ -587,7 +493,7 @@ pub fn lower(mods: &[Module]) -> Result<Program> {
     let u = lw.fresh();
     all.push((u, Rhs::Imm(UNIT)));
     lw.funcs.push(Func { name: "pursc_main".into(), params: vec![], body: wrap(all, T::Ret(u)), closure: false });
-    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv })
+    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing })
 }
 
 impl Lw {
@@ -627,7 +533,7 @@ impl Lw {
         match self.decls.get(k) {
             Some(e @ Ex::Abs(..)) => Kind::Fn(arity(e)),
             Some(_) => Kind::Val,
-            None => Kind::Fx(foreign(k)),
+            None => Kind::Fx(foreign::lookup(k)),
         }
     }
 
@@ -642,6 +548,7 @@ impl Lw {
             Kind::Ctor(_) => { let (t, nf) = self.tags[k]; G::Ctor(t, nf) }
             Kind::Fn(ar) => { let i = self.reserve(); self.work.push((k.to_string(), i)); G::Fn(i, ar) }
             Kind::Fx(Some(fx)) => G::Fx(fx),
+            Kind::Fx(None) if self.foreigns.contains(k) && self.collect => { self.missing.insert(k.to_string()); G::Fx(Fx::Imm(UNIT)) }
             Kind::Fx(None) if self.foreigns.contains(k) => bail!("foreign import {k} is not implemented"),
             Kind::Fx(None) => bail!("unknown {k}"),
             Kind::Val => {
@@ -714,7 +621,7 @@ impl Lw {
         let keys = ds.iter().map(ekey).collect::<Option<Vec<_>>>()?;
         let key = format!("{k}<{}>", keys.join(","));
         if key.len() > 400 { return None }
-        if foreign(&key).is_some() { return Some(key) }
+        if foreign::lookup(&key).is_some() { return Some(key) }
         if self.decls.contains_key(&key) { return Some(key) }
         let mut e = self.decls[k].clone();
         let mut m = HashMap::new();
@@ -1027,8 +934,8 @@ impl Lw {
 
     /// A foreign op on `vs`. `serve` gets the labels of its records after its arguments.
     fn prim(&mut self, op: Op, mut vs: Vec<V>, b: &mut B) -> Rhs {
-        if op == Op::Serve || matches!(op, Op::Ext(i) if EXT[i].3) {
-            for l in SERVE_LABELS {
+        if op == Op::Serve || matches!(op, Op::Ext(i) if foreign::ext(i).3) {
+            for l in foreign::http::SERVE_LABELS {
                 let k = self.label(l);
                 vs.push(self.bind(b, Rhs::Imm(k)));
             }
