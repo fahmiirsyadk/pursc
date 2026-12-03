@@ -2,7 +2,7 @@
 //! builds, registered after the Aff labels so that their numbers are fixed.
 use super::Ext;
 
-pub const LABELS: [&str; 5] = ["root", "dir", "base", "ext", "name"];
+pub const LABELS: [&str; 8] = ["root", "dir", "base", "ext", "name", "encoding", "recursive", "force"];
 
 pub const EXT: &[Ext] = &[
     ("Node.Path.normalize", "rt_path_normalize", 1, false),

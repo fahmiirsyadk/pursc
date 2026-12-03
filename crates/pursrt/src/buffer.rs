@@ -61,7 +61,7 @@ fn relative(i: i64, len: usize) -> usize {
 pub(crate) enum Enc { Utf8, Ascii, Latin1, Utf16Le, Hex, Base64, Base64Url }
 
 pub(crate) fn encoding(name: &[u8]) -> Enc {
-    match name {
+    match name.to_ascii_lowercase().as_slice() {
         b"utf8" | b"utf-8" => Enc::Utf8,
         b"ascii" => Enc::Ascii,
         b"latin1" | b"binary" => Enc::Latin1,

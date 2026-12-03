@@ -9,6 +9,7 @@ mod aff;
 mod array;
 mod buffer;
 mod effect;
+mod fs;
 mod http;
 mod node;
 mod nullable;
