@@ -102,16 +102,16 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 | lists | no: foreign import Data.Lazy.defer is not implemented |
 | ordered-collections | no: unbound go |
 | unfoldable | passes: output and exit code match Node, no leaks |
-| control | no: in Control.Lazy.fix<Control.Lazy.lazyFn>: unbound go |
-| tailrec | no: foreign import Effect.Console.error is not implemented |
-| refs | no: foreign import Effect.Ref._new is not implemented |
-| st | no: foreign import Control.Monad.ST.Internal.run is not implemented |
+| control | passes: output and exit code match Node, no leaks |
+| tailrec | passes: output and exit code match Node, no leaks |
+| refs | passes: output and exit code match Node; 2 cells leak from the self-referential cycle in `newWithSelf` |
+| st | passes: output and exit code match Node, no leaks |
 | exceptions | no test/ directory at v6.1.0 |
 | partial | passes: output and exit code match Node, no leaks |
 | assert | no test/ directory at v6.0.0 |
-| aff | no: in Test.Main.test_multi_join: foreign import Data.Traversable.traverseArrayImpl is not implemented |
+| aff | no: in Effect.Aff.supervise: foreign import Effect.Aff._killAll is not implemented |
 | parallel | no: in Test.Main.get: foreign import Test.Main.getImpl is not implemented |
-| enums | no: Char values are not supported yet |
+| enums | passes: output and exit code match Node, no leaks |
 | newtype | no test/ directory at v5.0.0 |
 | identity | no test/ directory at v6.0.0 |
 | lazy | no test/ directory at v6.0.0 |
