@@ -15,15 +15,15 @@
 
 ## Results
 
-Compute programs from `scripts/bench-suite.sh`, median of 3, at load average 11 to 13 on 8 cores, so both columns are slowed. Outputs match Node and no program leaks. purust, the earlier route that generated Rust source, is from its own results file at lower load.
+Compute programs from `scripts/bench-suite.sh` at 4.3b, median of 3, on a loaded machine (load average above 10 on 8 cores), so both columns are slowed. Outputs match Node and no program leaks. purust, the earlier route that generated Rust source, is from its own results file at lower load.
 
 | Program | pursc | Node | purust |
 |---|---|---|---|
-| Fib 32 | 0.05 s, 3 MB | 0.23 s, 57 MB | 0.02 s, 7 MB |
-| ListOps (2M) | **0.33 s, 48 MB** | 2.94 s, 443 MB | 0.71 s, 448 MB |
-| MapBench (300k) | **3.14 s, 18 MB** | 3.63 s, 229 MB | 3.03 s, 39 MB |
-| RBTree (1M) | 1.16 s, **40 MB** | 7.23 s, 244 MB | **0.70 s**, 67 MB |
-| Records (20M updates) | **1.62 s, 3 MB** | 2.23 s, 60 MB | 3.67 s, 7 MB |
+| Fib 32 | 0.06 s, 3 MB | 0.18 s, 57 MB | 0.02 s, 7 MB |
+| ListOps (2M) | **0.21 s, 48 MB** | 2.17 s, 449 MB | 0.71 s, 448 MB |
+| MapBench (300k) | **0.67 s, 18 MB** | 2.59 s, 230 MB | 3.03 s, 39 MB |
+| RBTree (1M) | 0.94 s, **40 MB** | 6.21 s, 244 MB | **0.70 s**, 67 MB |
+| Records (20M updates) | **1.06 s, 3 MB** | 1.43 s, 60 MB | 3.67 s, 7 MB |
 
 HTTP, one `Server.purs` program on cores 0 to 3 with wrk on cores 6 and 7. `PURSC_WORKERS=4` runs one process per worker; Node's 4 workers use `node:cluster`.
 

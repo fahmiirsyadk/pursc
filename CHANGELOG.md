@@ -2,6 +2,35 @@
 
 All work was done on fah-void (8 cores) on 2026-12-03, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
 
+## Background
+
+- **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
+- **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
+
+## 4.3b: ADT and dictionary specialization (`7508be7`)
+
+- **Top-level values that are functions.** A declaration written as a value whose body resolves to a lambda (the `mkFnN`/`runFnN` style ordered-collections uses: `unsafeNode = mkFn4 \k v l r -> ...`, where `mkFn4` is an identity shim) was classified as a top-level constant, so it became a CAF holding a closure and every call went through `rt_apply`. Such a value now resolves (floating the closed lets the shim leaves behind), becomes a real top-level function, and its saturated calls are direct.
+- **Beta reduction in `resolve`.** `runFn4 f a b c d` is `f a b c d` once the shim is inlined, but the head stayed a lambda, so lowering applied it one argument at a time. The head of a spine is now reduced with the arguments that are closed or locals the body cannot capture; the rest are applied as before. This is what turned the calls inside `unsafeBalancedNode`/`unsafeNode`/`rotateLeft` into direct calls to the lifted local functions.
+- **Wrapper constructors cost nothing.** A type with exactly one constructor and one field (`data Id a = Id a`, `data Fns = Fns (Int -> Int)`) no longer has a cell: the constructor is its field and a pattern on it binds that field to the scrutinee. `newtype` already erased this way through `purs`; now a plain one-constructor one-field `data` does too. `Identity`-style wrappers, `Pair`-like two-field types are unaffected (they still need their cell).
+- **Nullary constructors as immediates, everywhere.** A nullary constructor was already `imm(tag)` at a saturated use, but `call` still allocated a zero-field cell for the value path, and a partially applied one built a closure. Both now yield the immediate. Booleans used only as a branch condition are no longer materialized: `T::If` on a variable bound by a comparison branches on its flags, saving the tag (`uextend`, `shl`, `or`) and the compare against `TRUE`.
+- **Callgrind instructions** (base is the main binary at `6f14e21`; every program is the same CoreFn, compiled by both):
+
+  | program | main | 4.3b | ratio |
+  |---|---|---|---|
+  | Hello | 275,587 | 274,545 | 0.996 |
+  | Fib | 180,030,595 | 180,029,546 | 1.000 |
+  | ListOps | 643,625,248 | 633,624,454 | 0.984 |
+  | MapBench | 7,692,513,642 | 1,795,713,734 | 0.233 |
+  | RBTree | 3,171,872,970 | 3,166,872,169 | 0.998 |
+  | Records | 5,362,859,247 | 5,262,858,382 | 0.981 |
+
+  MapBench is where the dictionaries were: it is 76.7% cheaper and its wall time went from 2.35 s to 0.58 s. The profile before this change was 34% `rt_free` and 8% `rt_apply`, both from the closure every `unsafeNode` call allocated and freed; after it, `rt_apply` is gone from the map path entirely. The four smaller gains come from the branch-on-flags change (ListOps 1.6%, Records 1.9%, MapBench a further 2.3%, RBTree 0.16%).
+- **Binary size** went down, since the CAF closures and their stages are gone: RBTree 476,064 to 443,296 bytes (-6.9%), MapBench 488,400 to 472,016 (-3.4%). Compile time for `Tests` is unchanged (ir 487 ms against 524 ms, codegen 521 against 485 ms, both within run-to-run noise on a loaded machine).
+- **Checks, after merging onto 4.3a.** `cargo build --release` has 0 warnings, `scripts/test.sh` prints `ok: output matches Node, no leaked cells`, `scripts/bench-suite.sh` matches Node on all six with 0 leaks, `scripts/server-test.sh` passes sync and async at 1 and 4 workers, and the corpus holds at 17 packages matching Node, 16 with 0 leaks. Callgrind on the merged binaries against 4.3a: Hello 263,083, Fib 180,018,112, ListOps 630,279,339 (643.6M), MapBench 1,766,991,271 (7.32G), RBTree 3,169,860,468 (3,171.9M), Records 5,262,846,960 (5,362.9M).
+- **Tried and reverted: untagged Int constructor fields.** Storing a field that `repr.rs` proves always an Int as a raw word (no tag) removed the tag on store and the untag on load, and it compiled, but it is unsound as designed: the runtime's free path walks every field word of a dying cell (`children` in `pursrt`), so an untagged even Int looks like a pointer and decrements an address. It crashed MapBench. A correct version needs a field mask in the cell header, which the header has no room for today; the field word stays tagged, as `docs/ARCHITECTURE.md` already says.
+- **Tried and reverted: `select`-based boolean tagging.** Replacing `to_bool`'s `uextend`/`shl`/`or` with a two-constant `select` was 4.7% *worse* on RBTree (3.32G against 3.17G); branching on the comparison flags instead is what pays.
+- **Limits.** Only the head of a spine is beta-reduced, and only with arguments that are closed or unshadowed locals, so an argument the callee uses more than once is never duplicated. A top-level value is only classified as a function when its resolved body is literally a lambda chain; a partial application stored in a value (`f = g a`) stays a constant. The decision-tree match compiler still re-tests the same constructors where `balance` is inlined four times into `ins`, which is most of RBTree's remaining cost.
+
 ## 4.3a: the FFI split into an external library (`933cf7e`)
 
 - **Two libraries.** `pursrt` is now the language runtime and nothing else: cells and reference counting, closures, numbers, strings, arrays, records, ADTs, dictionaries, `Effect`, `Aff`, nullable. Everything Node-shaped moved to a new static library crate, `crates/pursrt-ext`: `path`, `process`, `buffer`, `fs` and `Pursc.HTTP`.
@@ -22,14 +51,6 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Prelude.** Its generic-record test no longer leaks, so prelude matches Node's output, exit code and cell count.
 - **Known gap.** `aff`'s own test still stops at `unbound go` in `Control.Lazy.fix`, a recursive *value* binding the lowerer does not lift yet. That is the next round.
 
-## 4.2b: exceptions (catchException), quickcheck (`6f14e21`)
-
-- **Throws unwind.** `throwException` resumes a Rust panic carrying a `Thrown` payload, and `catchException`, `try` and `Test.Assert.checkThrows` catch it with `catch_unwind`. Generated functions carry `.eh_frame` (Cranelift's `unwind_info` and `ObjectBuilder::unwind_info`), runtime entry points are `extern "C-unwind"`, and the release profile unwinds (`panic = "unwind"`), since `panic = "abort"` cannot be caught. A throw with no handler open still ends the program with the message on stderr and status 1, as Node does.
-- **Aff.** `Aff`'s bind, synchronous-effect and async-start steps run inside the same handler, so a `throwException` in an effect run by a fiber becomes that fiber's `Left` error, and `attempt` sees it. Errors raised with `throwError` use Aff's own channel and never unwind.
-- **Leaks.** The frames a throw skips run no cleanup, so the cells they owned stay live. `--checked` now prints `caught throws K` beside `live at exit`, and `scripts/corpus.sh` labels such a row `N live after K caught throws`, which is distinct from an ordinary leak. Recorded as a known gap in ARCHITECTURE.md: `Aff` errors do not leak, so a long-running program should raise errors in `Aff`.
-- **Cost on the non-throwing path.** Callgrind instruction counts are unchanged: Fib 180,018,248 against main's 180,029,794, ListOps 643,612,889 against 643,624,413, RBTree 3,171,860,623 against 3,171,872,183, and Hello 263,264 against 274,821. The unwind tables cost binary size: Hello 443,328 bytes against 435,112, RBTree 455,608 against 443,296. Linking is `-no-pie`, because `.eh_frame` relocations in a PIE made `ld` warn and emit `DT_TEXTREL`.
-- **quickcheck.** It compiles and runs now: `Effect.Exception.catchException` and `Test.Assert.checkThrows` were its blockers, and `Data.Show.Generic.intercalate` and `Effect.Random.random` were added. Its output cannot match Node byte for byte because it prints values from `randomSeed`, which Node draws from `Math.random`; the corpus row is compared with those lines masked. It reports 168 live cells after its caught throws, the leak above.
-- **Node area.** Work on node-fs, node-buffer and Node.Process stopped on the owner's instruction and is not part of this entry. Buffer slices were found to copy where Node returns a view; that fix is not included.
 ## 4.2a: tag/label registry, MapBench regression, Data.Lazy, lowering fixes (`003cb25`)
 
 - **Registry.** `crates/pursrt/src/registry.rs` holds every heap tag and every record label whose number the runtime reads. pursc includes it (`main.rs`, through `include!`), so one table serves both crates. Runtime code names the constants (`registry::REC`, `label::VALUE`); the literals are gone. Two `const` assertions check the tables for duplicate tags and duplicate labels at compile time, and `TAGS` and `label::ALL` are the only source of the numbers. Labels 1 to 21 keep their old numbers, so generated code and runtime agree without renumbering. Program labels start at `DYNAMIC_LABELS` (50): 22 to 29 are free, 30 to 39 are reserved for the exceptions and node area, 40 to 49 for the library area, and the comments say so until those labels join the table.
@@ -41,34 +62,14 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Benchmarks.** `bench-suite.sh` passes on all six programs with 0 leaks: MapBench 2.32 s, RBTree 1.36 s, Records 1.24 s, ListOps 0.29 s, Fib 0.06 s, Hello 0.04 s.
 - **Tests.** `test.sh` matches Node byte for byte with 0 leaks, and the release build has 0 warnings.
 
-## Background
+## 4.2b: exceptions (catchException), quickcheck (`6f14e21`)
 
-- **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
-- **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
-
-## 4.3b: ADT and dictionary specialization (uncommitted)
-
-- **Top-level values that are functions.** A declaration written as a value whose body resolves to a lambda (the `mkFnN`/`runFnN` style ordered-collections uses: `unsafeNode = mkFn4 \k v l r -> ...`, where `mkFn4` is an identity shim) was classified as a top-level constant, so it became a CAF holding a closure and every call went through `rt_apply`. Such a value now resolves (floating the closed lets the shim leaves behind), becomes a real top-level function, and its saturated calls are direct.
-- **Beta reduction in `resolve`.** `runFn4 f a b c d` is `f a b c d` once the shim is inlined, but the head stayed a lambda, so lowering applied it one argument at a time. The head of a spine is now reduced with the arguments that are closed or locals the body cannot capture; the rest are applied as before. This is what turned the calls inside `unsafeBalancedNode`/`unsafeNode`/`rotateLeft` into direct calls to the lifted local functions.
-- **Wrapper constructors cost nothing.** A type with exactly one constructor and one field (`data Id a = Id a`, `data Fns = Fns (Int -> Int)`) no longer has a cell: the constructor is its field and a pattern on it binds that field to the scrutinee. `newtype` already erased this way through `purs`; now a plain one-constructor one-field `data` does too. `Identity`-style wrappers, `Pair`-like two-field types are unaffected (they still need their cell).
-- **Nullary constructors as immediates, everywhere.** A nullary constructor was already `imm(tag)` at a saturated use, but `call` still allocated a zero-field cell for the value path, and a partially applied one built a closure. Both now yield the immediate. Booleans used only as a branch condition are no longer materialized: `T::If` on a variable bound by a comparison branches on its flags, saving the tag (`uextend`, `shl`, `or`) and the compare against `TRUE`.
-- **Callgrind instructions** (base is the main binary at `6f14e21`; every program is the same CoreFn, compiled by both):
-
-  | program | main | 4.3b | ratio |
-  |---|---|---|---|
-  | Hello | 275,587 | 274,545 | 0.996 |
-  | Fib | 180,030,595 | 180,029,546 | 1.000 |
-  | ListOps | 643,625,248 | 633,624,454 | 0.984 |
-  | MapBench | 7,692,513,642 | 1,795,713,734 | 0.233 |
-  | RBTree | 3,171,872,970 | 3,166,872,169 | 0.998 |
-  | Records | 5,362,859,247 | 5,262,858,382 | 0.981 |
-
-  MapBench is where the dictionaries were: it is 76.7% cheaper and its wall time went from 2.35 s to 0.58 s. The profile before this change was 34% `rt_free` and 8% `rt_apply`, both from the closure every `unsafeNode` call allocated and freed; after it, `rt_apply` is gone from the map path entirely. The four smaller gains come from the branch-on-flags change (ListOps 1.6%, Records 1.9%, MapBench a further 2.3%, RBTree 0.16%).
-- **Binary size** went down, since the CAF closures and their stages are gone: RBTree 476,064 to 443,296 bytes (-6.9%), MapBench 488,400 to 472,016 (-3.4%). Compile time for `Tests` is unchanged (ir 487 ms against 524 ms, codegen 521 against 485 ms, both within run-to-run noise on a loaded machine).
-- **Checks.** `scripts/test.sh` prints `ok: output matches Node, no leaked cells`. `scripts/bench-suite.sh` has all six programs matching Node with 0 leaks. `scripts/corpus.sh` passes the same packages as before (see below). `cargo build --release` has 0 warnings.
-- **Tried and reverted: untagged Int constructor fields.** Storing a field that `repr.rs` proves always an Int as a raw word (no tag) removed the tag on store and the untag on load, and it compiled, but it is unsound as designed: the runtime's free path walks every field word of a dying cell (`children` in `pursrt`), so an untagged even Int looks like a pointer and decrements an address. It crashed MapBench. A correct version needs a field mask in the cell header, which the header has no room for today; the field word stays tagged, as `docs/ARCHITECTURE.md` already says.
-- **Tried and reverted: `select`-based boolean tagging.** Replacing `to_bool`'s `uextend`/`shl`/`or` with a two-constant `select` was 4.7% *worse* on RBTree (3.32G against 3.17G); branching on the comparison flags instead is what pays.
-- **Limits.** Only the head of a spine is beta-reduced, and only with arguments that are closed or unshadowed locals, so an argument the callee uses more than once is never duplicated. A top-level value is only classified as a function when its resolved body is literally a lambda chain; a partial application stored in a value (`f = g a`) stays a constant. The decision-tree match compiler still re-tests the same constructors where `balance` is inlined four times into `ins`, which is most of RBTree's remaining cost.
+- **Throws unwind.** `throwException` resumes a Rust panic carrying a `Thrown` payload, and `catchException`, `try` and `Test.Assert.checkThrows` catch it with `catch_unwind`. Generated functions carry `.eh_frame` (Cranelift's `unwind_info` and `ObjectBuilder::unwind_info`), runtime entry points are `extern "C-unwind"`, and the release profile unwinds (`panic = "unwind"`), since `panic = "abort"` cannot be caught. A throw with no handler open still ends the program with the message on stderr and status 1, as Node does.
+- **Aff.** `Aff`'s bind, synchronous-effect and async-start steps run inside the same handler, so a `throwException` in an effect run by a fiber becomes that fiber's `Left` error, and `attempt` sees it. Errors raised with `throwError` use Aff's own channel and never unwind.
+- **Leaks.** The frames a throw skips run no cleanup, so the cells they owned stay live. `--checked` now prints `caught throws K` beside `live at exit`, and `scripts/corpus.sh` labels such a row `N live after K caught throws`, which is distinct from an ordinary leak. Recorded as a known gap in ARCHITECTURE.md: `Aff` errors do not leak, so a long-running program should raise errors in `Aff`.
+- **Cost on the non-throwing path.** Callgrind instruction counts are unchanged: Fib 180,018,248 against main's 180,029,794, ListOps 643,612,889 against 643,624,413, RBTree 3,171,860,623 against 3,171,872,183, and Hello 263,264 against 274,821. The unwind tables cost binary size: Hello 443,328 bytes against 435,112, RBTree 455,608 against 443,296. Linking is `-no-pie`, because `.eh_frame` relocations in a PIE made `ld` warn and emit `DT_TEXTREL`.
+- **quickcheck.** It compiles and runs now: `Effect.Exception.catchException` and `Test.Assert.checkThrows` were its blockers, and `Data.Show.Generic.intercalate` and `Effect.Random.random` were added. Its output cannot match Node byte for byte because it prints values from `randomSeed`, which Node draws from `Math.random`; the corpus row is compared with those lines masked. It reports 168 live cells after its caught throws, the leak above.
+- **Node area.** Work on node-fs, node-buffer and Node.Process stopped on the owner's instruction and is not part of this entry. Buffer slices were found to copy where Node returns a view; that fix is not included.
 
 ## 4.1a: Effect, Ref, ST, exceptions, assert, console, Record.Unsafe (`1ab1e64`)
 
@@ -82,6 +83,45 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Corpus.** Passing: either, control, tailrec, st, refs (see below), enums, unfoldable, nonempty, integers, numbers, partial and unsafe-coerce. `refs` matches Node and exits 0, but leaves 2 cells live from the `newWithSelf` cycle, so it is not counted as passing with 0 leaks. Still failing: record (`unsafeUnionFn` and the `Record.Builder` foreigns), aff (`Effect.Aff._killAll`, which `supervise` needs), parallel (the test's own Node `http` FFI). `exceptions` and `assert` have no `test/` directory at their tags.
 - **Remaining.** `ParAff` (`parallel`, `sequential`, `_parAffMap`, `_parAffApply`, `_parAffAlt`, `_sequential`), `supervise` (`_killAll` and `_makeSupervisedFiber`), `catchException`, `checkThrows`, `showErrorImpl`, `errorWithCause`, and `errorWithName`. A `parallel` port of Aff.js's `runPar` is the next step. `runSTFn5` to `runSTFn10` are not implemented.
 - **Timing.** The RBTree IR is identical to main's. Fifteen interleaved runs at load 8 to 15 give medians of 1.23 s on main and 1.17 s here, which is within noise, and Fib is 0.06 s on both. Instruction counts were not available (perf is locked down on this machine). `test.sh` and `bench-suite.sh` pass, and the release build has 0 warnings.
+
+## 4.1e: Node.Path, Buffer, Process and FS natively (`fdca2ec`)
+
+- **Node.Path** is fully native and the `node-path` corpus suite passes (output, exit code, 0 leaked cells).
+- **Node.Buffer** is a new mutable byte-array cell (tag `0xFFF3`, bytes skipped by the RC walk), with UTF8, ASCII, Base64, Hex, Latin1 and UTF16LE conversions. **Node.FS.Sync** covers read/write/append (text and buffer), exists, stat, mkdir, readdir, unlink, rename and rm. Node errors map to exceptions with Node's messages. **Node.Process** covers argv, exit, cwd, chdir, platform and pid.
+- `examples/cli` (word count and copy, using Node.FS.Sync and Node.Process.argv) gives the same output and exit codes on pursc and Node.
+- Not done: Node.FS.Async/Aff, streams, env lookups and stdout/stderr writes. `node-fs` and `node-buffer` suites still need `Effect.Exception.catchException`, `Data.Date`/`JSDate` and some ST foreigns. `node-process` has no test suite at its pinned tag.
+- Merging the parallel areas exposed hard-coded runtime label numbers and a tag collision (BUF and WSTR were both `0xFFFB`). Both are fixed. The fixed labels are aff 1–7, array 8–11, string 12–13, node 14–21.
+
+## 4.1c: Char, UTF-16 strings, Data.String (`7ab6ede`)
+
+- **Representation.** A string is a JavaScript string: its units are UTF-16 code units, lone surrogates included. A cell is one-byte (`STR`, every unit below 256, one byte each) or two-byte (`WSTR`, UTF-16 units). A string with a unit of 256 or more is always two-byte, so two strings are equal exactly when their units are, and indexing by unit is O(1) with no cache. ASCII and Latin-1 text costs one byte per unit. WTF-8 was rejected because a concatenation must merge a high and a low surrogate that end up next to each other, and every index into non-ASCII text needs a unit-offset cache. Pure UTF-16 was rejected because it doubles every ASCII string. Width is not measured here.
+- **Output.** `log` and HTTP bodies write UTF-8, with lone surrogates as U+FFFD as Node prints them. `utf8()` borrows ASCII text, so writing a one-byte string is a copy.
+- **Char.** A Char is an Int immediate holding its code unit. Literals lower as Int, so Eq and Ord use the Int ops. Bounded gives 0 and 65535, and `toCharCode` is the identity. `show` follows Prelude's `showCharImpl` and `showStringImpl`, including `\&` before a digit.
+- **Foreigns.** Data.String.CodeUnits and CodePoints (code point indexes are checked against the unit length, as the JS iterator does). Common: `replace` and `replaceAll` expand `$$`, `$&`, `` $` `` and `$'`, `split` follows JS's empty-pattern rules, `toLower` and `toUpper` use Unicode full case mapping, `trim` uses the JS white space set, and `localeCompare` is code unit order. Unsafe. `splitAt` builds a record with the labels `before` and `after`, registered after array's.
+- **Corpus.** Still failing. `strings` now stops at `Data.String.Regex` and `Record.Unsafe.unsafeGet`, and `prelude` at `Data.Show.Generic.intercalate`. `partial` and `unsafe-coerce` still pass.
+- **Tests.** `examples/src/StringTests.purs` has 63 string and Char cases. Its output matches Node byte for byte, the `--checked` build leaks 0 cells, and `scripts/test.sh` runs it.
+- **Remaining.** Data.String.Regex, which needs a RegExp value and JS flag semantics, and the regex crate has no lookaround. Unicode case mapping uses Rust's tables, which can differ from V8 on newly assigned characters. `localeCompare` is not locale order.
+- **Timing.** Strings are not in the benchmarks. Minimum user time over five runs, against main at d968f91: Fib 0.048 s and 0.048 s, ListOps 0.183 s and 0.188 s, Records 1.375 s and 1.361 s, RBTree 1.335 s and 1.386 s. Within noise.
+
+## 4.1d: Data.Array and array foreigns (`d968f91`)
+
+- **Pure arrays** keep their `[header][length][elements]` cells. Every Data.Array foreign (range, replicate, fromFoldable, uncons, the index and find functions, insertAt, deleteAt, updateAt, reverse, concat, filter, partition, scanl and scanr, sortBy, slice, zipWith, any and all, unsafeIndex) is a runtime function. Callbacks are applied with borrowed arguments, so each function owns only what it returns. `length` is the inline length op. The Foldable, Traversable, Unfoldable, Unfoldable1, FunctorWithIndex, Apply and NonEmpty array foreigns are runtime functions too, and the Maybe results are built by the PureScript side (`just` and `nothing` are passed in), so the runtime needs no constructor tags.
+- **Mutable arrays.** An ST array is a wrapper cell (`STW`) around a buffer (`STA`) with spare capacity, laid out `[header][length][capacity][elements]`. Growing moves the elements into a larger buffer and points the wrapper at it, so the identity the program holds survives a push. Reference counting treats only the elements past the length and capacity words as children, and slots past the length hold immediates. Freeze and thaw copy.
+- **Labels.** `partition` and `toAssocArray` build records, so `yes`, `no`, `value` and `index` are registered after Aff's labels, and the runtime reads them as fixed numbers.
+- **ST runners.** `runSTFn1` to `runSTFn4` are shims that turn an uncurried ST foreign into an action, a function of unit that calls it when run.
+- **Corpus.** `unfoldable` and `nonempty` pass. `arrays`, `foldable-traversable`, `lists` and `ordered-collections` still fail, and the reasons are listed in the README table. Remaining in this area: in-place update of unique pure arrays (every `snoc`, `updateAt` and `insertAt` copies, which is the JavaScript cost too but not the fast path), and a consuming form of Ext arguments in rc.rs that would allow it.
+- **Limits.** The Control.Monad.ST.Internal foreigns, the test-local FFI of `arrays` (`Test.Data.UndefinedOr`) and `foldable-traversable` (`Test.Main`), and a lowering error (`unbound go`) that blocks `ordered-collections` are outside this area. `lists` also needs `Data.Lazy.defer`.
+- **Timing.** The bench programs match Node and leak nothing. Wall times moved within the spread of two runs on the loaded machine (MapBench 3.6 s and 4.1 s, Records 1.1 s and 1.0 s, RBTree 1.1 s and 2.1 s), so no change is claimed.
+
+## 4.1b: Number, Int conversions, Math (`7235f19`)
+
+- **Representation.** A Number is a boxed f64 cell `[rc | NUM | 1][f64 bits]`, the tag the literals already used. An immediate f64 would need NaN-boxing, and that clashes with the odd/even word scheme: a float's bits can look like an Int immediate or a pointer, so every word would need a second test. Boxing keeps Numbers as pointers, so reference counting frees them like any cell and Int words keep their tagged fast paths. Each Number op is a runtime call that allocates its result.
+- **Foreigns.** `foreign/number.rs` maps Prelude's Number instances (numAdd, numSub, numMul, numDiv, eqNumberImpl, ordNumberImpl, showNumberImpl), Data.Number (the Math functions, isNaN, isFinite, fromStringImpl, nan and infinity as literals, and Data.Number.Format), Data.Int (toNumber, fromNumberImpl, fromStringAsImpl, toStringAs, quot, rem, pow) and Data.Int.Bits. The runtime is `pursrt/src/number.rs`.
+- **JavaScript semantics.** `show` gives the shortest round-trip digits in JavaScript's layout, with exponents from 1e21 up and below 1e-6, and `.0` after a plain integer. `parseFloat` takes the longest numeric prefix. `Math.round`, `max`, `min`, `pow` and `sign` keep JavaScript's NaN and signed-zero rules. `| 0` is ToInt32. `toFixed`, `toPrecision` and `toExponential` round half up on the exact decimal expansion, as the specification says.
+- **Literals and tests.** Integral Numbers beyond u64 load: purs writes `1.7976931348623157e308` as 309 digits, and serde_json now uses arbitrary_precision. Number literal patterns compare with `eqNumberImpl`. `Test.Assert.assertImpl`, `Effect.Console.error` and the prelude test's `testNumberShow` are native.
+- **Corpus.** integers and numbers pass (integers was missing assertImpl, numbers was missing Number patterns and console error). prelude still stops at Char literals, and quickcheck at Data.Array foreigns; both are outside this area. partial and unsafe-coerce still pass.
+- **Limits.** Int has no NaN, so `quot`, `rem` and `pow` results that JavaScript gives as NaN become 0. Math comes from Rust's libm, which can differ from V8 in the last bit for some inputs; the corpus does not hit one. `zshr` returns the unsigned value unwrapped, as a Number does.
+- **Measured.** `test.sh` and `bench-suite.sh` pass with 0 leaks. The bench timings this session are not comparable to 2.4: load was 6 to 8 from other agents, and Node's own RBTree took 8.86 s here against 5.37 s before. The changes add runtime functions after the existing imports and new pattern arms, and do not touch the Int ops or their codegen; no callgrind run was made.
 
 ## 3.3: bump allocation for fresh cells (`c17e3eb`)
 
@@ -99,51 +139,33 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Timings (fah-void, under other agents' load).** Cold install of the 42-package examples set into an empty cache: 0.46 s, 2.8 MB of archives. Cold build with the purs download and a full compile of 235 modules: 36 s. Warm build with no changes: 2.6 s. Incremental build after touching one file (`Fib.purs`): 5.5 s. Offline build from the lock and cache with the registry hosts pointed at an invalid host, after removing `output/`: 32 s, and an offline install with the lock present: 0.02 s.
 - **Limits.** Package sets only, with no solver. No `pursc add`. No user FFI, so a project's own `foreign import` is a compile error unless the built-in table covers it. `--release` is accepted and changes nothing. The managed purs covers linux and macOS, x86_64 and arm64. Binaries link with the system `cc`. The examples' `pursc.lock` files are committed, and `output/` and `bin/` are ignored.
 
-## 4.1e: Node.Path, Buffer, Process and FS natively (`fdca2ec`)
-
-- **Node.Path** is fully native and the `node-path` corpus suite passes (output, exit code, 0 leaked cells).
-- **Node.Buffer** is a new mutable byte-array cell (tag `0xFFF3`, bytes skipped by the RC walk), with UTF8, ASCII, Base64, Hex, Latin1 and UTF16LE conversions. **Node.FS.Sync** covers read/write/append (text and buffer), exists, stat, mkdir, readdir, unlink, rename and rm. Node errors map to exceptions with Node's messages. **Node.Process** covers argv, exit, cwd, chdir, platform and pid.
-- `examples/cli` (word count and copy, using Node.FS.Sync and Node.Process.argv) gives the same output and exit codes on pursc and Node.
-- Not done: Node.FS.Async/Aff, streams, env lookups and stdout/stderr writes. `node-fs` and `node-buffer` suites still need `Effect.Exception.catchException`, `Data.Date`/`JSDate` and some ST foreigns. `node-process` has no test suite at its pinned tag.
-- Merging the parallel areas exposed hard-coded runtime label numbers and a tag collision (BUF and WSTR were both `0xFFFB`). Both are fixed. The fixed labels are aff 1–7, array 8–11, string 12–13, node 14–21.
-
-## 4.1b: Number, Int conversions, Math (`7235f19`)
-
-- **Representation.** A Number is a boxed f64 cell `[rc | NUM | 1][f64 bits]`, the tag the literals already used. An immediate f64 would need NaN-boxing, and that clashes with the odd/even word scheme: a float's bits can look like an Int immediate or a pointer, so every word would need a second test. Boxing keeps Numbers as pointers, so reference counting frees them like any cell and Int words keep their tagged fast paths. Each Number op is a runtime call that allocates its result.
-- **Foreigns.** `foreign/number.rs` maps Prelude's Number instances (numAdd, numSub, numMul, numDiv, eqNumberImpl, ordNumberImpl, showNumberImpl), Data.Number (the Math functions, isNaN, isFinite, fromStringImpl, nan and infinity as literals, and Data.Number.Format), Data.Int (toNumber, fromNumberImpl, fromStringAsImpl, toStringAs, quot, rem, pow) and Data.Int.Bits. The runtime is `pursrt/src/number.rs`.
-- **JavaScript semantics.** `show` gives the shortest round-trip digits in JavaScript's layout, with exponents from 1e21 up and below 1e-6, and `.0` after a plain integer. `parseFloat` takes the longest numeric prefix. `Math.round`, `max`, `min`, `pow` and `sign` keep JavaScript's NaN and signed-zero rules. `| 0` is ToInt32. `toFixed`, `toPrecision` and `toExponential` round half up on the exact decimal expansion, as the specification says.
-- **Literals and tests.** Integral Numbers beyond u64 load: purs writes `1.7976931348623157e308` as 309 digits, and serde_json now uses arbitrary_precision. Number literal patterns compare with `eqNumberImpl`. `Test.Assert.assertImpl`, `Effect.Console.error` and the prelude test's `testNumberShow` are native.
-- **Corpus.** integers and numbers pass (integers was missing assertImpl, numbers was missing Number patterns and console error). prelude still stops at Char literals, and quickcheck at Data.Array foreigns; both are outside this area. partial and unsafe-coerce still pass.
-- **Limits.** Int has no NaN, so `quot`, `rem` and `pow` results that JavaScript gives as NaN become 0. Math comes from Rust's libm, which can differ from V8 in the last bit for some inputs; the corpus does not hit one. `zshr` returns the unsigned value unwrapped, as a Number does.
-- **Measured.** `test.sh` and `bench-suite.sh` pass with 0 leaks. The bench timings this session are not comparable to 2.4: load was 6 to 8 from other agents, and Node's own RBTree took 8.86 s here against 5.37 s before. The changes add runtime functions after the existing imports and new pattern arms, and do not touch the Int ops or their codegen; no callgrind run was made.
-
-## 4.1d: Data.Array and array foreigns (`d968f91`)
-
-- **Pure arrays** keep their `[header][length][elements]` cells. Every Data.Array foreign (range, replicate, fromFoldable, uncons, the index and find functions, insertAt, deleteAt, updateAt, reverse, concat, filter, partition, scanl and scanr, sortBy, slice, zipWith, any and all, unsafeIndex) is a runtime function. Callbacks are applied with borrowed arguments, so each function owns only what it returns. `length` is the inline length op. The Foldable, Traversable, Unfoldable, Unfoldable1, FunctorWithIndex, Apply and NonEmpty array foreigns are runtime functions too, and the Maybe results are built by the PureScript side (`just` and `nothing` are passed in), so the runtime needs no constructor tags.
-- **Mutable arrays.** An ST array is a wrapper cell (`STW`) around a buffer (`STA`) with spare capacity, laid out `[header][length][capacity][elements]`. Growing moves the elements into a larger buffer and points the wrapper at it, so the identity the program holds survives a push. Reference counting treats only the elements past the length and capacity words as children, and slots past the length hold immediates. Freeze and thaw copy.
-- **Labels.** `partition` and `toAssocArray` build records, so `yes`, `no`, `value` and `index` are registered after Aff's labels, and the runtime reads them as fixed numbers.
-- **ST runners.** `runSTFn1` to `runSTFn4` are shims that turn an uncurried ST foreign into an action, a function of unit that calls it when run.
-- **Corpus.** `unfoldable` and `nonempty` pass. `arrays`, `foldable-traversable`, `lists` and `ordered-collections` still fail, and the reasons are listed in the README table. Remaining in this area: in-place update of unique pure arrays (every `snoc`, `updateAt` and `insertAt` copies, which is the JavaScript cost too but not the fast path), and a consuming form of Ext arguments in rc.rs that would allow it.
-- **Limits.** The Control.Monad.ST.Internal foreigns, the test-local FFI of `arrays` (`Test.Data.UndefinedOr`) and `foldable-traversable` (`Test.Main`), and a lowering error (`unbound go`) that blocks `ordered-collections` are outside this area. `lists` also needs `Data.Lazy.defer`.
-- **Timing.** The bench programs match Node and leak nothing. Wall times moved within the spread of two runs on the loaded machine (MapBench 3.6 s and 4.1 s, Records 1.1 s and 1.0 s, RBTree 1.1 s and 2.1 s), so no change is claimed.
-
-## 4.1c: Char, UTF-16 strings, Data.String (`7ab6ede`)
-
-- **Representation.** A string is a JavaScript string: its units are UTF-16 code units, lone surrogates included. A cell is one-byte (`STR`, every unit below 256, one byte each) or two-byte (`WSTR`, UTF-16 units). A string with a unit of 256 or more is always two-byte, so two strings are equal exactly when their units are, and indexing by unit is O(1) with no cache. ASCII and Latin-1 text costs one byte per unit. WTF-8 was rejected because a concatenation must merge a high and a low surrogate that end up next to each other, and every index into non-ASCII text needs a unit-offset cache. Pure UTF-16 was rejected because it doubles every ASCII string. Width is not measured here.
-- **Output.** `log` and HTTP bodies write UTF-8, with lone surrogates as U+FFFD as Node prints them. `utf8()` borrows ASCII text, so writing a one-byte string is a copy.
-- **Char.** A Char is an Int immediate holding its code unit. Literals lower as Int, so Eq and Ord use the Int ops. Bounded gives 0 and 65535, and `toCharCode` is the identity. `show` follows Prelude's `showCharImpl` and `showStringImpl`, including `\&` before a digit.
-- **Foreigns.** Data.String.CodeUnits and CodePoints (code point indexes are checked against the unit length, as the JS iterator does). Common: `replace` and `replaceAll` expand `$$`, `$&`, `` $` `` and `$'`, `split` follows JS's empty-pattern rules, `toLower` and `toUpper` use Unicode full case mapping, `trim` uses the JS white space set, and `localeCompare` is code unit order. Unsafe. `splitAt` builds a record with the labels `before` and `after`, registered after array's.
-- **Corpus.** Still failing. `strings` now stops at `Data.String.Regex` and `Record.Unsafe.unsafeGet`, and `prelude` at `Data.Show.Generic.intercalate`. `partial` and `unsafe-coerce` still pass.
-- **Tests.** `examples/src/StringTests.purs` has 63 string and Char cases. Its output matches Node byte for byte, the `--checked` build leaks 0 cells, and `scripts/test.sh` runs it.
-- **Remaining.** Data.String.Regex, which needs a RegExp value and JS flag semantics, and the regex crate has no lookaround. Unicode case mapping uses Rust's tables, which can differ from V8 on newly assigned characters. `localeCompare` is not locale order.
-- **Timing.** Strings are not in the benchmarks. Minimum user time over five runs, against main at d968f91: Fib 0.048 s and 0.048 s, ListOps 0.183 s and 0.188 s, Records 1.375 s and 1.361 s, RBTree 1.335 s and 1.386 s. Within noise.
-
 ## 4.0: conformance corpus and modular foreign layer (`ed04ca1`)
 
 - **Corpus.** `scripts/corpus.sh` clones 33 core packages at the tags of registry 77.10.1, builds each test `Main` with spago and purs 0.15.16, compiles it with pursc `--checked`, and runs it next to Node. The table is in the README. Ten packages have no `test/` directory at their tag.
 - **`--list-missing`.** pursc lists every reachable missing foreign instead of stopping at the first. Lowering that hits an unsupported construct still stops, so those packages list nothing.
 - **Modular foreign layer.** The foreign table is split into `pursc/src/foreign/` by area, and the runtime into `string.rs`, `array.rs`, `number.rs` and `effect.rs`. A pure move: the generated code is byte-identical to 3.2 with the same runtime, and callgrind instructions change by less than 0.001% (Fib 179,988,065 to 179,988,102; RBTree 3,364,812,777 to 3,364,812,805).
 - **Limits.** The corpus lists 215 distinct missing foreigns (281 uses). The largest groups are the `assert` and `console` error imports, Number comparisons and arithmetic, `Effect.Ref`, `Control.Monad.ST`, the array folds and unfolds, and the `node-buffer` and `node-path` imports. Lowering also stops at `Char` and at a few other constructs, so those packages list no foreigns. The `quickcheck` corefn does not load (a number literal out of range), and `strings` fails to load a string literal with surrogate code units.
+
+## 2.4: faster Aff handlers and pooled fetch (`1522d5a`)
+
+- **Profile first.** Callgrind on one worker answering 2,000 keep-alive `/` requests, unstripped build: the Aff handler was 37.5M instructions (18.8k per request) against 24.4M (12.2k) for the synchronous `serve`. The Aff path allocated 48 cells per request against 8. The extra instructions were `rt_free` (3.5k per request against 0.6k: the per-cell cost is the same in both, so the cost was the cell count), `aff::run` (1.1k), the responder `HashMap` with SipHash and a oneshot per request (about 0.3k), a `Vec` allocated for every `node` (about 0.2k in malloc and free), and the `attempt` and `launchAff` wrapper that `serveAff` put around each handler.
+- **Changes.** `node` takes arrays, so a cell allocates nothing beyond itself. `serveAff` runs its handler with a new primitive, `Pursc.HTTP.runAffFx` (`rt_run_aff`): a bare fiber with the join registered before the fiber runs, no `attempt`, no `launchAff`. The responder table is a `BTreeMap` with open, done and waiting states, so a handler that answers during its call returns its response with no oneshot. The Node reference runs `runAffFx` through `runAff_` in `HTTP.js`.
+- **Result.** Aff `/` is 29.7M instructions (14.9k per request, 23 cells), still against 24.4M for `/` synchronous: 1.22 times, down from 1.54 times. The synchronous `/` is unchanged.
+- **Pooled fetch.** `fetchText` keeps up to 8 idle connections per address in a per-process pool, with TCP_NODELAY. A reused connection that fails is retried once on a new connection. When the worker answers `PURSC_MAX_REQUESTS`, the pool closes, so a worker that is waiting to exit is not kept alive by its own idle connections to peers.
+- **Measured.** Load average 4.4 to 5.8 on 8 cores, load-bench one session (`examples/server/bin/load-results.csv`), 15 s per run:
+
+| Variant | `/`, 50 | `/sleep`, 200 | `/proxy`, 50 |
+|---|---|---|---|
+| pursc Aff, 1 worker | 63,833 req/s, p99 2.3 ms | 14,188 req/s, p99 18 ms | 11,863 req/s, p99 6.8 ms |
+| pursc Aff, 4 workers | 70,422 req/s, p99 2.1 ms | 16,897 req/s, p99 13 ms | 38,475 req/s, p99 5.7 ms |
+| pursc sync, 1 / 4 workers | 67,767 / 69,685 req/s | | |
+| Node Aff, 1 process / 4 workers | 26,306 / 49,301 req/s | 15,917 / 16,700 req/s | 3,387 / 3,151 req/s |
+
+  Before, in spot checks in the same session: Aff `/` at HEAD 54k to 63k req/s with one worker, Aff `/proxy` at HEAD 6.5k and 15.5k req/s at one and four workers, against 11.1k and 31.9k with pooling. The 2.3 figure of 10,943 req/s for Aff `/` did not reproduce, so it is not a baseline for this entry.
+- **Compute benchmarks** (`bench-suite.sh`) are unchanged within noise: ListOps 0.36 s, MapBench 2.20 s, RBTree 1.06 s, Records 0.91 s, Fib 0.05 s.
+- **Tests.** `test.sh` matches Node and leaks nothing. `server-test.sh` passes with one and four workers. It gained a `/boom` route, which checks that a failing handler gets a 500 and the worker keeps serving. Four-worker runs of the async server with the routes cycled leaked 3 of 12 runs during development and 0 of 12 after the fix: a fiber that failed during its first run queued an uncaught-error check, and the worker stopped before the check ran.
+- **Load-bench.** The `/proxy` row once showed one process at four workers. That did not reproduce in three runs of the base binary or in the 2.4 session, where it showed four. The script now reports the peak process count sampled during each run.
+- **Limits.** Pure and bind chains are not lowered at compile time. The target was met without it, and the example's `route` is not a known chain. The remaining Aff cost is the cell count and the reference counting of each run-loop step, and `rt_free` costs about 75 instructions per freed cell in both paths. The pool is per process, with no TLS, and only `http://` URLs are fetched.
 
 ## 3.2: decision-tree matching and reuse across calls (`9b1ee32`)
 
@@ -167,27 +189,6 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - Untagged Ints alone took Fib from 204.7M to 180.0M. Making fields tagged-only kept RBTree at 4.26G, against 4.19G for the scalar step alone.
 - Wall medians of three, under load average 8: Fib 0.05 s both, RBTree 1.32 s to 1.30 s, Records 1.22 s to 1.28 s (noise), ListOps 0.52 s to 0.43 s, MapBench 2.88 s to 2.48 s.
 - `test.sh`, `bench-suite.sh` and `server-test.sh` pass, with 0 live cells in `--checked` builds.
-
-## 2.4: faster Aff handlers and pooled fetch (`1522d5a`)
-
-- **Profile first.** Callgrind on one worker answering 2,000 keep-alive `/` requests, unstripped build: the Aff handler was 37.5M instructions (18.8k per request) against 24.4M (12.2k) for the synchronous `serve`. The Aff path allocated 48 cells per request against 8. The extra instructions were `rt_free` (3.5k per request against 0.6k: the per-cell cost is the same in both, so the cost was the cell count), `aff::run` (1.1k), the responder `HashMap` with SipHash and a oneshot per request (about 0.3k), a `Vec` allocated for every `node` (about 0.2k in malloc and free), and the `attempt` and `launchAff` wrapper that `serveAff` put around each handler.
-- **Changes.** `node` takes arrays, so a cell allocates nothing beyond itself. `serveAff` runs its handler with a new primitive, `Pursc.HTTP.runAffFx` (`rt_run_aff`): a bare fiber with the join registered before the fiber runs, no `attempt`, no `launchAff`. The responder table is a `BTreeMap` with open, done and waiting states, so a handler that answers during its call returns its response with no oneshot. The Node reference runs `runAffFx` through `runAff_` in `HTTP.js`.
-- **Result.** Aff `/` is 29.7M instructions (14.9k per request, 23 cells), still against 24.4M for `/` synchronous: 1.22 times, down from 1.54 times. The synchronous `/` is unchanged.
-- **Pooled fetch.** `fetchText` keeps up to 8 idle connections per address in a per-process pool, with TCP_NODELAY. A reused connection that fails is retried once on a new connection. When the worker answers `PURSC_MAX_REQUESTS`, the pool closes, so a worker that is waiting to exit is not kept alive by its own idle connections to peers.
-- **Measured.** Load average 4.4 to 5.8 on 8 cores, load-bench one session (`examples/server/bin/load-results.csv`), 15 s per run:
-
-| Variant | `/`, 50 | `/sleep`, 200 | `/proxy`, 50 |
-|---|---|---|---|
-| pursc Aff, 1 worker | 63,833 req/s, p99 2.3 ms | 14,188 req/s, p99 18 ms | 11,863 req/s, p99 6.8 ms |
-| pursc Aff, 4 workers | 70,422 req/s, p99 2.1 ms | 16,897 req/s, p99 13 ms | 38,475 req/s, p99 5.7 ms |
-| pursc sync, 1 / 4 workers | 67,767 / 69,685 req/s | | |
-| Node Aff, 1 process / 4 workers | 26,306 / 49,301 req/s | 15,917 / 16,700 req/s | 3,387 / 3,151 req/s |
-
-  Before, in spot checks in the same session: Aff `/` at HEAD 54k to 63k req/s with one worker, Aff `/proxy` at HEAD 6.5k and 15.5k req/s at one and four workers, against 11.1k and 31.9k with pooling. The 2.3 figure of 10,943 req/s for Aff `/` did not reproduce, so it is not a baseline for this entry.
-- **Compute benchmarks** (`bench-suite.sh`) are unchanged within noise: ListOps 0.36 s, MapBench 2.20 s, RBTree 1.06 s, Records 0.91 s, Fib 0.05 s.
-- **Tests.** `test.sh` matches Node and leaks nothing. `server-test.sh` passes with one and four workers. It gained a `/boom` route, which checks that a failing handler gets a 500 and the worker keeps serving. Four-worker runs of the async server with the routes cycled leaked 3 of 12 runs during development and 0 of 12 after the fix: a fiber that failed during its first run queued an uncaught-error check, and the worker stopped before the check ran.
-- **Load-bench.** The `/proxy` row once showed one process at four workers. That did not reproduce in three runs of the base binary or in the 2.4 session, where it showed four. The script now reports the peak process count sampled during each run.
-- **Limits.** Pure and bind chains are not lowered at compile time. The target was met without it, and the example's `route` is not a known chain. The remaining Aff cost is the cell count and the reference counting of each run-loop step, and `rt_free` costs about 75 instructions per freed cell in both paths. The pool is per process, with no TLS, and only `http://` URLs are fetched.
 
 ## 2.3: async handlers with Aff (`c319070`)
 
