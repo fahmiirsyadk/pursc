@@ -7,7 +7,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 3.2: decision-tree matching and reuse across calls (`TBD`)
+## 3.2: decision-tree matching and reuse across calls (`9b1ee32`)
 
 - **Decision trees** (`lower.rs`, `chain`) replace the clause-by-clause tests. A test on a path runs once, a constructor the path already excluded is not tested again, and the last constructor of a type is not tested at all, which needs the constructor count of each type. Field loads are shared along a path.
 - **Clause bodies are join points, never duplicated.** Each body loads its own bindings from the scrutinees with `Cell` markers, so the shape is known to rc without a test and a dying matched cell is still reused in the body. A failing guard jumps to a tree over the remaining clauses. A join jumped to once is inlined at its jump. The tree is abandoned for the old scheme past 16 nodes per clause.
