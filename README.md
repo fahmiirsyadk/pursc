@@ -91,7 +91,7 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 | Package | Status at 4.0 |
 |---|---|
 | prelude | no: Char values are not supported yet |
-| arrays | no: foreign import Test.Assert.assertImpl is not implemented |
+| arrays | no: foreign import Test.Data.UndefinedOr.defined is not implemented |
 | strings | no: expected string, got [97,56320,55296,55296,55322,56325,55322,56838,122] |
 | integers | passes: output and exit code match Node, no leaks |
 | numbers | passes: output and exit code match Node, no leaks |
@@ -99,9 +99,9 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 | either | no: foreign import Effect.Console.error is not implemented |
 | tuples | no test/ directory at v7.0.0 |
 | foldable-traversable | no: foreign import Test.Main.arrayFrom1UpTo is not implemented |
-| lists | no: foreign import Data.Foldable.foldrArray is not implemented |
-| ordered-collections | no: foreign import Data.Foldable.foldlArray is not implemented |
-| unfoldable | no: foreign import Test.Assert.assertImpl is not implemented |
+| lists | no: foreign import Data.Lazy.defer is not implemented |
+| ordered-collections | no: unbound go |
+| unfoldable | passes: output and exit code match Node, no leaks |
 | control | no: in Control.Lazy.fix<Control.Lazy.lazyFn>: unbound go |
 | tailrec | no: foreign import Effect.Console.error is not implemented |
 | refs | no: foreign import Effect.Ref._new is not implemented |
@@ -113,7 +113,7 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 | newtype | no test/ directory at v5.0.0 |
 | identity | no test/ directory at v6.0.0 |
 | lazy | no test/ directory at v6.0.0 |
-| nonempty | no: foreign import Test.Assert.assertImpl is not implemented |
+| nonempty | passes: output and exit code match Node, no leaks |
 | bifunctors | no test/ directory at v6.1.0 |
 | functions | no test/ directory at v6.0.0 |
 | unsafe-coerce | passes: output and exit code match Node, no leaks |
