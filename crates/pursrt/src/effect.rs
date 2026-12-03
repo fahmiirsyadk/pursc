@@ -1,13 +1,42 @@
-//! `Effect` values: closures that run when applied to `unit`, and console output.
+//! `Effect` values: closures that run when applied to `unit`. Also console output, refs, assertions and the
+//! exceptions that end the program. A foreign effect takes `unit` as its last argument (see the compiler's
+//! `foreign/effect.rs`), so its runtime function does the work directly.
 use super::*;
-use crate::string::bytes;
+use crate::array::elems;
+use crate::string::{bytes, new_str};
 use std::io::Write;
+use std::time::Instant;
+
+/// Tag of ref cells `[rc | REF | 1][value]`: a mutable box, as `ST` and `Ref` values are.
+const REF: u64 = 0xFFCF;
+
+/// The indentation of `console.group`, in spaces.
+static mut INDENT: usize = 0;
+static mut TIMERS: Vec<(Vec<u8>, Instant)> = Vec::new();
+
+/// Writes a line to stdout or stderr, indented by the open groups as Node's console does.
+unsafe fn emit(err: bool, s: &[u8]) {
+    let pad = " ".repeat(INDENT);
+    let mut out = pad.as_bytes().to_vec();
+    for &b in s {
+        out.push(b);
+        if b == b'\n' { out.extend_from_slice(pad.as_bytes()) }
+    }
+    out.push(b'\n');
+    if err { let _ = std::io::stderr().write_all(&out); } else { let _ = std::io::stdout().write_all(&out); }
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_print(s: u64) -> u64 {
-    let mut out = std::io::stdout();
-    let _ = out.write_all(bytes(s)).and_then(|_| out.write_all(b"\n"));
+    emit(false, bytes(s));
     0
+}
+
+/// Ends the program with an uncaught exception, as Node does: the message goes to stderr and the exit status is 1.
+/// Standard output is flushed by `process::exit`.
+pub(crate) unsafe fn uncaught(msg: &[u8]) -> ! {
+    eprintln!("[pursc] uncaught exception: {}", String::from_utf8_lossy(msg));
+    std::process::exit(1)
 }
 
 pub(crate) unsafe fn effect(code: extern "C" fn(u64, u64) -> u64, caps: &[u64]) -> u64 {
@@ -21,6 +50,9 @@ pub(crate) unsafe fn cap(f: u64, i: usize) -> u64 { *(f as *const u64).add(2 + i
 
 /// Runs a borrowed effect; the result is owned.
 unsafe fn run(e: u64) -> u64 { inc(e); rt_apply(e, UNIT) }
+
+/// `f x`, with `f` and `x` borrowed; the result is owned.
+unsafe fn ap(f: u64, x: u64) -> u64 { inc(f); inc(x); rt_apply(f, x) }
 
 extern "C" fn pure_code(f: u64, _: u64) -> u64 { unsafe { let a = cap(f, 0); inc(a); a } }
 
@@ -67,3 +99,135 @@ pub unsafe extern "C" fn rt_for_e(lo: u64, hi: u64, g: u64) -> u64 { effect(for_
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_log_e(s: u64) -> u64 { effect(log_code, &[s]) }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_foreach_e(xs: u64, f: u64, _: u64) -> u64 {
+    for &x in elems(xs) { dec(rt_apply(ap(f, x), UNIT)) }
+    UNIT
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_ref_new(v: u64, _: u64) -> u64 {
+    inc(v);
+    let p = rt_alloc(REF, 1);
+    *p.add(1) = v;
+    p as u64
+}
+
+/// The ref is made first so that `f` can receive it; its result becomes the value.
+#[no_mangle]
+pub unsafe extern "C" fn rt_ref_new_with_self(f: u64, _: u64) -> u64 {
+    let p = rt_alloc(REF, 1);
+    *p.add(1) = UNIT;
+    *p.add(1) = ap(f, p as u64);
+    p as u64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_ref_read(r: u64, _: u64) -> u64 {
+    let v = *(r as *const u64).add(1);
+    inc(v);
+    v
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_ref_write(v: u64, r: u64, _: u64) -> u64 {
+    inc(v);
+    let p = r as *mut u64;
+    let old = *p.add(1);
+    *p.add(1) = v;
+    dec(old);
+    UNIT
+}
+
+/// `ST` `write` returns the value it stored.
+#[no_mangle]
+pub unsafe extern "C" fn rt_st_write(v: u64, r: u64, u: u64) -> u64 {
+    rt_ref_write(v, r, u);
+    inc(v);
+    v
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_console_error(s: u64, _: u64) -> u64 {
+    emit(true, bytes(s));
+    UNIT
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_console_info(s: u64, _: u64) -> u64 {
+    emit(false, bytes(s));
+    UNIT
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_console_clear(_: u64) -> u64 { UNIT }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_console_group(s: u64, _: u64) -> u64 {
+    emit(false, bytes(s));
+    INDENT += 2;
+    UNIT
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_console_group_end(_: u64) -> u64 {
+    INDENT = INDENT.saturating_sub(2);
+    UNIT
+}
+
+/// Node prints a duration in milliseconds with three decimals (trailing zeros dropped) and from one second in seconds.
+unsafe fn elapsed(label: &[u8], start: Instant) {
+    let ms = start.elapsed().as_secs_f64() * 1e3;
+    let t = if ms >= 1e3 { format!("{:.3}s", ms / 1e3) } else { format!("{ms:.3}").trim_end_matches('0').trim_end_matches('.').to_string() + "ms" };
+    let mut line = label.to_vec();
+    line.extend_from_slice(format!(": {t}").as_bytes());
+    emit(false, &line);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_console_time(s: u64, _: u64) -> u64 {
+    let label = bytes(s).to_vec();
+    if TIMERS.iter().any(|(l, _)| *l == label) {
+        eprintln!("(node) Warning: Label '{}' already exists for console.time()", String::from_utf8_lossy(&label));
+    } else {
+        TIMERS.push((label, Instant::now()));
+    }
+    UNIT
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_console_time_log(s: u64, _: u64) -> u64 {
+    if let Some((l, t)) = TIMERS.iter().find(|(l, _)| l.as_slice() == bytes(s)) { elapsed(l, *t) }
+    UNIT
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_console_time_end(s: u64, _: u64) -> u64 {
+    if let Some(i) = TIMERS.iter().position(|(l, _)| l.as_slice() == bytes(s)) {
+        let (l, t) = TIMERS.remove(i);
+        elapsed(&l, t);
+    }
+    UNIT
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_throw_exception(e: u64, _: u64) -> u64 { uncaught(bytes(*(e as *const u64).add(1))) }
+
+/// Error objects carry no name, so every error is an `Error`, as in Node's default.
+#[no_mangle]
+pub unsafe extern "C" fn rt_exception_name(_: u64) -> u64 { new_str(&[b"Error"]) }
+
+/// Errors have no stack trace, so `stack` is the first line Node prints for one: the name and the message.
+#[no_mangle]
+pub unsafe extern "C" fn rt_exception_stack(just: u64, _: u64, e: u64) -> u64 {
+    let s = new_str(&[b"Error: ", bytes(*(e as *const u64).add(1))]);
+    inc(just);
+    rt_apply(just, s)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_assert(msg: u64, ok: u64, _: u64) -> u64 {
+    if ok != TRUE { uncaught(bytes(msg)) }
+    UNIT
+}
