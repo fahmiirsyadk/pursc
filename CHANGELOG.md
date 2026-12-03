@@ -30,7 +30,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - Wall medians of three, under load average 8: Fib 0.05 s both, RBTree 1.32 s to 1.30 s, Records 1.22 s to 1.28 s (noise), ListOps 0.52 s to 0.43 s, MapBench 2.88 s to 2.48 s.
 - `test.sh`, `bench-suite.sh` and `server-test.sh` pass, with 0 live cells in `--checked` builds.
 
-## 2.4: faster Aff handlers and pooled fetch (`TBD`)
+## 2.4: faster Aff handlers and pooled fetch (`1522d5a`)
 
 - **Profile first.** Callgrind on one worker answering 2,000 keep-alive `/` requests, unstripped build: the Aff handler was 37.5M instructions (18.8k per request) against 24.4M (12.2k) for the synchronous `serve`. The Aff path allocated 48 cells per request against 8. The extra instructions were `rt_free` (3.5k per request against 0.6k: the per-cell cost is the same in both, so the cost was the cell count), `aff::run` (1.1k), the responder `HashMap` with SipHash and a oneshot per request (about 0.3k), a `Vec` allocated for every `node` (about 0.2k in malloc and free), and the `attempt` and `launchAff` wrapper that `serveAff` put around each handler.
 - **Changes.** `node` takes arrays, so a cell allocates nothing beyond itself. `serveAff` runs its handler with a new primitive, `Pursc.HTTP.runAffFx` (`rt_run_aff`): a bare fiber with the join registered before the fiber runs, no `attempt`, no `launchAff`. The responder table is a `BTreeMap` with open, done and waiting states, so a handler that answers during its call returns its response with no oneshot. The Node reference runs `runAffFx` through `runAff_` in `HTTP.js`.
