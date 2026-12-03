@@ -1,0 +1,58 @@
+# Changelog
+
+All work was done on fah-void (8 cores) on 2026-12-03, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
+
+## Background
+
+- **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
+- **Design v0.2** (`purs-native/DESIGN.md`): compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
+
+## 2.1: HTTP server (`fc72dd4`)
+
+- Added `Pursc.HTTP.serve`, served by hyper on a single-threaded tokio runtime inside `pursrt`.
+- Added `examples/server` (`/` and `/work`), plus `scripts/server-test.sh` and `scripts/load-bench.sh`.
+- `/` at 50 connections: 56,570 req/s at 2–3 MB. The same program on Node does 29,567 req/s at 69–101 MB, and purust 1,098 req/s.
+- `/work`: 2,055 req/s against Node's 689. At 200 connections, p99 is 5.7 ms against Node's 463 ms.
+- The hello binary didn't grow (0.37 MB) because `--gc-sections` drops hyper. The server binary is 0.78 MB.
+
+## 1.5b: arrays and performance (`43a0955`)
+
+- **Arrays:** literals, patterns, `show`, `==`, `compare`, `map`, `>>=`, `<>`.
+- **Local functions** are lifted to top-level functions, so their self tail calls become loops. ListOps went from 2.21 s / 703 MB to 0.38 s / 63 MB.
+- **Inline record access** with a per-label slot hint. Records went from 3.98 s to 1.02 s, on par with Node.
+- **`<>`** appends in place to a unique left string, with doubling capacity.
+- `scripts/bench-suite.sh` now runs all six programs against Node, median of 3, with outputs diffed and leaks checked.
+
+## 1.5a: the benchmark programs compile (`fb8ed74`)
+
+- The six original benchmark programs compile unmodified through `lists`, `maybe` and `ordered-collections`, and match Node.
+- Added a unique record update in place. Records went from 6.3 s to 3.9 s.
+
+## 1.4: the real Prelude (`a91ba23`)
+
+- Whole-program loading, with only code reachable from `main` compiled.
+- One foreign table for primops and runtime functions. The hand-written Prelude special cases are gone.
+- Known dictionaries are specialized away, and small functions inlined. Fib's and RBTree's inner loops are still pure primops.
+- `Effect` became real thunks, inlined when run directly.
+- Tests were rewritten in idiomatic Prelude style across two modules: 116 lines matching Node.
+
+## 1.3: strings and constants (`6d7cc7c`)
+
+- UTF-8 strings: `<>`, comparisons, `show` matching JS byte for byte, and literal patterns.
+- Constant data is emitted as static data, and other top-level constants run once before `main`. Both are immortal (rc 2^30).
+
+## 1.2: records and type classes (`b9d36d7`)
+
+- Records: literals, access, update, and patterns.
+- User type classes with superclasses and constrained instances. A known instance's method is a direct call.
+
+## 1.1: closures (`aeb8c53`)
+
+- Lambdas, partial application and over-application, higher-order functions, and local recursive functions.
+
+## 0: spike (`97255e7`)
+
+- CoreFn to Native IR to Perceus RC to a Cranelift object, linked with `cc`, against the Rust runtime `pursrt`.
+- Ints, Booleans, ADTs, `case`/guards/`let`, and `log`.
+- RBTree went from 4.77 s to about 1.2 s once the reference-counting pass was rewritten for precise drops, borrowing and reuse.
+- fib 35: 0.25 s / 2.4 MB, against Node's 0.45 s / 59 MB. A compile takes about 20 ms plus linking.
