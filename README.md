@@ -86,7 +86,7 @@ Flags:
 
 `scripts/corpus.sh` runs the test suites of 33 core packages through pursc. Each package is cloned at the tag that registry 77.10.1 pins, and its test `Main` is built with spago and purs 0.15.16. pursc compiles that `Main` with `--checked`, and the binary's output and exit code are compared with the same `Main` on Node. The results go to `corpus/results.md`, which is gitignored with the clones. Run it with `scripts/corpus.sh`, or name packages to run only those: `scripts/corpus.sh arrays strings`. The script needs `git`, `python3`, `purs` and `spago` on the path.
 
-The table below is the state at 4.1b. A package reports the first reason pursc cannot compile its test, or `passes` when its output matches Node. The histogram of missing foreigns across the corpus is printed by the script, and `pursc --list-missing` lists every reachable missing foreign of one program.
+The table below is the state at 4.2b. A package reports the first reason pursc cannot compile its test, or `passes` when its output matches Node. The histogram of missing foreigns across the corpus is printed by the script, and `pursc --list-missing` lists every reachable missing foreign of one program.
 
 | Package | Status at 4.0 |
 |---|---|
@@ -120,7 +120,7 @@ The table below is the state at 4.1b. A package reports the first reason pursc c
 | functions | no test/ directory at v6.0.0 |
 | unsafe-coerce | passes: output and exit code match Node, no leaks |
 | record | no: foreign import Record.Unsafe.Union.unsafeUnionFn is not implemented |
-| quickcheck | no: foreign import Data.Array.unsafeIndexImpl is not implemented |
+| quickcheck | compiles, exit code matches Node, output matches with the `randomSeed` lines masked; 168 cells live after 6 caught throws |
 | node-fs | no: foreign import Node.Path.concat is not implemented |
 | node-process | no test/ directory at v11.2.0 |
 | node-buffer | no: foreign import Node.Buffer.Immutable.toArray is not implemented |

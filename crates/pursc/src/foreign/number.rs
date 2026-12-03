@@ -46,6 +46,7 @@ pub const EXT: &[Ext] = &[
     ("Data.Eq.eqNumberImpl", "rt_num_eq", 2, false),
     ("Data.Ord.ordNumberImpl", "rt_num_ord", 5, false),
     ("Data.Show.showNumberImpl", "rt_show_num", 1, false),
+    ("Effect.Random.random", "rt_random", 1, false),
     ("Data.Number.isNaN", "rt_num_is_nan", 1, false),
     ("Data.Number.isFinite", "rt_num_is_finite", 1, false),
     ("Data.Number.fromStringImpl", "rt_num_from_string", 4, false),

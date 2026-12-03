@@ -28,9 +28,12 @@ pub const EXT: &[Ext] = &[
     ("Effect.Console.groupCollapsed", "rt_console_group", 2, false),
     ("Effect.Console.groupEnd", "rt_console_group_end", 1, false),
     ("Effect.Exception.throwException", "rt_throw_exception", 2, false),
+    ("Effect.Exception.catchException", "rt_catch_exception", 3, false),
     ("Effect.Exception.name", "rt_exception_name", 1, false),
+    ("Effect.Exception.showErrorImpl", "rt_show_error", 1, false),
     ("Effect.Exception.stackImpl", "rt_exception_stack", 3, false),
     ("Test.Assert.assertImpl", "rt_assert", 3, false),
+    ("Test.Assert.checkThrows", "rt_check_throws", 2, false),
 ];
 
 pub fn foreign(k: &str) -> Option<Fx> {

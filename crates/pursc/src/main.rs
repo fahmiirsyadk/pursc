@@ -46,7 +46,7 @@ fn main() -> Result<()> {
         None => std::env::current_exe()?.with_file_name("libpursrt.a"),
     };
     let status = Command::new(std::env::var("CC").unwrap_or("cc".into()))
-        .arg(&obj_path).arg(&runtime).args(["-o", out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"])
+        .arg(&obj_path).arg(&runtime).args(["-o", out, "-s", "-no-pie", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"])
         .status().context("running the system linker (cc)")?;
     std::fs::remove_file(&obj_path)?;
     if !status.success() { bail!("linking failed") }

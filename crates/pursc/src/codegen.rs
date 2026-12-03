@@ -59,8 +59,11 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     let mut flags = settings::builder();
     flags.set("opt_level", "speed")?;
     flags.set("is_pic", "true")?;
+    flags.set("unwind_info", "true")?;
     let isa = cranelift_native::builder().map_err(|e| anyhow!(e))?.finish(settings::Flags::new(flags))?;
-    let mut m = ObjectModule::new(ObjectBuilder::new(isa, "pursc", default_libcall_names())?);
+    let mut ob = ObjectBuilder::new(isa, "pursc", default_libcall_names())?;
+    ob.unwind_info(true);
+    let mut m = ObjectModule::new(ob);
     let sig = |m: &ObjectModule, n: usize| -> Signature {
         let mut s = m.make_signature();
         s.params.extend((0..n).map(|_| AbiParam::new(I64)));

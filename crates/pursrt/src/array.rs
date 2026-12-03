@@ -57,7 +57,7 @@ unsafe fn some(just: u64, x: u64) -> u64 { let r = apply1(just, x); dec(x); r }
 unsafe fn truthy(p: u64, x: u64) -> bool { let r = apply1(p, x); let t = r == TRUE; dec(r); t }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_map(f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_map(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let p = new_arr(es.len());
     for (i, &x) in es.iter().enumerate() { *p.add(2 + i) = apply1(f, x) }
@@ -65,7 +65,7 @@ pub unsafe extern "C" fn rt_arr_map(f: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_bind(xs: u64, f: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_bind(xs: u64, f: u64) -> u64 {
     let parts: Vec<u64> = elems(xs).iter().map(|&x| apply1(f, x)).collect();
     let p = new_arr(parts.iter().map(|&q| elems(q).len()).sum());
     let mut k = 0;
@@ -77,14 +77,14 @@ pub unsafe extern "C" fn rt_arr_bind(xs: u64, f: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_concat(a: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_concat(a: u64, b: u64) -> u64 {
     let (xs, ys) = (elems(a), elems(b));
     share(&[xs, ys].concat())
 }
 
 /// Joins the shown elements as `[a,b,c]`, as Prelude's `showArrayImpl` does.
 #[no_mangle]
-pub unsafe extern "C" fn rt_show_arr(f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_show_arr(f: u64, xs: u64) -> u64 {
     let mut out = vec![b'[' as u16];
     for (i, &x) in elems(xs).iter().enumerate() {
         if i > 0 { out.push(b',' as u16) }
@@ -98,7 +98,7 @@ pub unsafe extern "C" fn rt_show_arr(f: u64, xs: u64) -> u64 {
 
 /// Boolean immediate.
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_eq(f: u64, a: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_eq(f: u64, a: u64, b: u64) -> u64 {
     let (xs, ys) = (elems(a), elems(b));
     if xs.len() == ys.len() && xs.iter().zip(ys).all(|(&x, &y)| apply2(f, x, y) == TRUE) { TRUE } else { FALSE }
 }
@@ -106,7 +106,7 @@ pub unsafe extern "C" fn rt_arr_eq(f: u64, a: u64, b: u64) -> u64 {
 /// Int in the Prelude's delta convention (`compare 0 delta`): the first nonzero element delta decides,
 /// then the longer array is smaller.
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_ord(f: u64, a: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_ord(f: u64, a: u64, b: u64) -> u64 {
     let (xs, ys) = (elems(a), elems(b));
     for (&x, &y) in xs.iter().zip(ys) {
         let r = apply2(f, x, y);
@@ -116,7 +116,7 @@ pub unsafe extern "C" fn rt_arr_ord(f: u64, a: u64, b: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_range(a: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_range(a: u64, b: u64) -> u64 {
     let (s, e) = (a as i64 >> 1, b as i64 >> 1);
     let step = if s > e { -1 } else { 1 };
     let n = ((e - s) * step + 1) as usize;
@@ -126,7 +126,7 @@ pub unsafe extern "C" fn rt_arr_range(a: u64, b: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_replicate(n: u64, x: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_replicate(n: u64, x: u64) -> u64 {
     let k = (n as i64 >> 1).max(0) as usize;
     let p = new_arr(k);
     for i in 0..k { inc(x); *p.add(2 + i) = x }
@@ -134,7 +134,7 @@ pub unsafe extern "C" fn rt_arr_replicate(n: u64, x: u64) -> u64 {
 }
 
 /// A list cell `[head, tail]` that `fromFoldableImpl`'s `foldr` builds with `curryCons`.
-extern "C" fn cons_tail(f: u64, t: u64) -> u64 {
+extern "C-unwind" fn cons_tail(f: u64, t: u64) -> u64 {
     unsafe {
         let h = borrowed(cap(f, 0));
         let p = rt_alloc(LIST, 2);
@@ -144,7 +144,7 @@ extern "C" fn cons_tail(f: u64, t: u64) -> u64 {
     }
 }
 
-extern "C" fn cons_head(_: u64, h: u64) -> u64 {
+extern "C-unwind" fn cons_head(_: u64, h: u64) -> u64 {
     unsafe {
         let c = effect(cons_tail, &[h]);
         dec(h);
@@ -152,7 +152,7 @@ extern "C" fn cons_head(_: u64, h: u64) -> u64 {
     }
 }
 
-extern "C" fn list_to_array(_: u64, list: u64) -> u64 {
+extern "C-unwind" fn list_to_array(_: u64, list: u64) -> u64 {
     unsafe {
         let mut out = vec![];
         let mut p = list;
@@ -166,7 +166,7 @@ extern "C" fn list_to_array(_: u64, list: u64) -> u64 {
     }
 }
 
-extern "C" fn final_cell(_: u64, h: u64) -> u64 {
+extern "C-unwind" fn final_cell(_: u64, h: u64) -> u64 {
     unsafe {
         let p = rt_alloc(LIST, 2);
         *p.add(1) = h;
@@ -176,7 +176,7 @@ extern "C" fn final_cell(_: u64, h: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_from_foldable(foldr: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_from_foldable(foldr: u64, xs: u64) -> u64 {
     let c = effect(cons_head, &[]);
     let g = apply1(foldr, c);
     dec(c);
@@ -188,7 +188,7 @@ pub unsafe extern "C" fn rt_arr_from_foldable(foldr: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_uncons(empty: u64, next: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_uncons(empty: u64, next: u64, xs: u64) -> u64 {
     match elems(xs).split_first() {
         None => apply1(empty, UNIT),
         Some((&x, rest)) => {
@@ -201,7 +201,7 @@ pub unsafe extern "C" fn rt_arr_uncons(empty: u64, next: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_index(just: u64, nothing: u64, xs: u64, i: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_index(just: u64, nothing: u64, xs: u64, i: u64) -> u64 {
     match usize::try_from(i as i64 >> 1).ok().and_then(|k| elems(xs).get(k)) {
         Some(&x) => apply1(just, x),
         None => none(nothing),
@@ -209,7 +209,7 @@ pub unsafe extern "C" fn rt_arr_index(just: u64, nothing: u64, xs: u64, i: u64) 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_find_map(nothing: u64, is_just: u64, f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_find_map(nothing: u64, is_just: u64, f: u64, xs: u64) -> u64 {
     for &x in elems(xs) {
         let r = apply1(f, x);
         if truthy(is_just, r) { return r }
@@ -219,7 +219,7 @@ pub unsafe extern "C" fn rt_arr_find_map(nothing: u64, is_just: u64, f: u64, xs:
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_find_index(just: u64, nothing: u64, f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_find_index(just: u64, nothing: u64, f: u64, xs: u64) -> u64 {
     match elems(xs).iter().position(|&x| truthy(f, x)) {
         Some(i) => apply1(just, imm(i as i64)),
         None => none(nothing),
@@ -227,7 +227,7 @@ pub unsafe extern "C" fn rt_arr_find_index(just: u64, nothing: u64, f: u64, xs: 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_find_last_index(just: u64, nothing: u64, f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_find_last_index(just: u64, nothing: u64, f: u64, xs: u64) -> u64 {
     match elems(xs).iter().rposition(|&x| truthy(f, x)) {
         Some(i) => apply1(just, imm(i as i64)),
         None => none(nothing),
@@ -235,7 +235,7 @@ pub unsafe extern "C" fn rt_arr_find_last_index(just: u64, nothing: u64, f: u64,
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_insert_at(just: u64, nothing: u64, i: u64, a: u64, l: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_insert_at(just: u64, nothing: u64, i: u64, a: u64, l: u64) -> u64 {
     let es = elems(l);
     match usize::try_from(i as i64 >> 1).ok().filter(|&k| k <= es.len()) {
         Some(k) => { let r = share(&[&es[..k], std::slice::from_ref(&a), &es[k..]].concat()); some(just, r) }
@@ -244,7 +244,7 @@ pub unsafe extern "C" fn rt_arr_insert_at(just: u64, nothing: u64, i: u64, a: u6
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_delete_at(just: u64, nothing: u64, i: u64, l: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_delete_at(just: u64, nothing: u64, i: u64, l: u64) -> u64 {
     let es = elems(l);
     match usize::try_from(i as i64 >> 1).ok().filter(|&k| k < es.len()) {
         Some(k) => { let r = share(&[&es[..k], &es[k + 1..]].concat()); some(just, r) }
@@ -253,7 +253,7 @@ pub unsafe extern "C" fn rt_arr_delete_at(just: u64, nothing: u64, i: u64, l: u6
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_update_at(just: u64, nothing: u64, i: u64, a: u64, l: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_update_at(just: u64, nothing: u64, i: u64, a: u64, l: u64) -> u64 {
     let es = elems(l);
     match usize::try_from(i as i64 >> 1).ok().filter(|&k| k < es.len()) {
         Some(k) => { let r = share(&[&es[..k], std::slice::from_ref(&a), &es[k + 1..]].concat()); some(just, r) }
@@ -262,26 +262,26 @@ pub unsafe extern "C" fn rt_arr_update_at(just: u64, nothing: u64, i: u64, a: u6
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_reverse(l: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_reverse(l: u64) -> u64 {
     let v: Vec<u64> = elems(l).iter().rev().copied().collect();
     share(&v)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_concat_all(xss: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_concat_all(xss: u64) -> u64 {
     let v: Vec<u64> = elems(xss).iter().flat_map(|&xs| elems(xs).iter().copied()).collect();
     share(&v)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_filter(f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_filter(f: u64, xs: u64) -> u64 {
     let kept: Vec<u64> = elems(xs).iter().copied().filter(|&x| truthy(f, x)).collect();
     share(&kept)
 }
 
 /// The record `{ yes, no }`, with the labels the runtime is given (see `YES` and `NO`).
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_partition(f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_partition(f: u64, xs: u64) -> u64 {
     let (mut yes, mut no) = (vec![], vec![]);
     for &x in elems(xs) { if truthy(f, x) { yes.push(x) } else { no.push(x) } }
     let p = rt_alloc(REC, 4);
@@ -293,7 +293,7 @@ pub unsafe extern "C" fn rt_arr_partition(f: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_scanl(f: u64, b: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_scanl(f: u64, b: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let p = new_arr(es.len());
     let mut acc = borrowed(b);
@@ -308,7 +308,7 @@ pub unsafe extern "C" fn rt_arr_scanl(f: u64, b: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_scanr(f: u64, b: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_scanr(f: u64, b: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let p = new_arr(es.len());
     let mut acc = borrowed(b);
@@ -354,14 +354,14 @@ unsafe fn sort_words(cmp: u64, fo: u64, v: &mut [u64]) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_sort_by(cmp: u64, fo: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_sort_by(cmp: u64, fo: u64, xs: u64) -> u64 {
     let mut v = elems(xs).to_vec();
     sort_words(cmp, fo, &mut v);
     share(&v)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_slice(s: u64, e: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_slice(s: u64, e: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let n = es.len() as i64;
     let norm = |v: i64| -> usize { (if v < 0 { (n + v).max(0) } else { v.min(n) }) as usize };
@@ -370,7 +370,7 @@ pub unsafe extern "C" fn rt_arr_slice(s: u64, e: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_zip_with(f: u64, xs: u64, ys: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_zip_with(f: u64, xs: u64, ys: u64) -> u64 {
     let (xs, ys) = (elems(xs), elems(ys));
     let n = xs.len().min(ys.len());
     let p = new_arr(n);
@@ -379,20 +379,20 @@ pub unsafe extern "C" fn rt_arr_zip_with(f: u64, xs: u64, ys: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_any(p: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_any(p: u64, xs: u64) -> u64 {
     if elems(xs).iter().any(|&x| truthy(p, x)) { TRUE } else { FALSE }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_all(p: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_all(p: u64, xs: u64) -> u64 {
     if elems(xs).iter().all(|&x| truthy(p, x)) { TRUE } else { FALSE }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_unsafe_index(xs: u64, i: u64) -> u64 { borrowed(elems(xs)[(i as i64 >> 1) as usize]) }
+pub unsafe extern "C-unwind" fn rt_arr_unsafe_index(xs: u64, i: u64) -> u64 { borrowed(elems(xs)[(i as i64 >> 1) as usize]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_foldr(f: u64, init: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_foldr(f: u64, init: u64, xs: u64) -> u64 {
     let mut acc = borrowed(init);
     for &x in elems(xs).iter().rev() {
         let next = apply2(f, x, acc);
@@ -403,7 +403,7 @@ pub unsafe extern "C" fn rt_arr_foldr(f: u64, init: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_foldl(f: u64, init: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_foldl(f: u64, init: u64, xs: u64) -> u64 {
     let mut acc = borrowed(init);
     for &x in elems(xs) {
         let next = apply2(f, acc, x);
@@ -413,9 +413,9 @@ pub unsafe extern "C" fn rt_arr_foldl(f: u64, init: u64, xs: u64) -> u64 {
     acc
 }
 
-extern "C" fn arr1(_: u64, a: u64) -> u64 { unsafe { own(&[a]) } }
+extern "C-unwind" fn arr1(_: u64, a: u64) -> u64 { unsafe { own(&[a]) } }
 
-extern "C" fn arr2(_: u64, a: u64) -> u64 {
+extern "C-unwind" fn arr2(_: u64, a: u64) -> u64 {
     unsafe {
         let c = effect(arr2_end, &[a]);
         dec(a);
@@ -423,9 +423,9 @@ extern "C" fn arr2(_: u64, a: u64) -> u64 {
     }
 }
 
-extern "C" fn arr2_end(f: u64, b: u64) -> u64 { unsafe { own(&[borrowed(cap(f, 0)), b]) } }
+extern "C-unwind" fn arr2_end(f: u64, b: u64) -> u64 { unsafe { own(&[borrowed(cap(f, 0)), b]) } }
 
-extern "C" fn arr3(_: u64, a: u64) -> u64 {
+extern "C-unwind" fn arr3(_: u64, a: u64) -> u64 {
     unsafe {
         let c = effect(arr3_mid, &[a]);
         dec(a);
@@ -433,7 +433,7 @@ extern "C" fn arr3(_: u64, a: u64) -> u64 {
     }
 }
 
-extern "C" fn arr3_mid(f: u64, b: u64) -> u64 {
+extern "C-unwind" fn arr3_mid(f: u64, b: u64) -> u64 {
     unsafe {
         let c = effect(arr3_end, &[cap(f, 0), b]);
         dec(b);
@@ -441,9 +441,9 @@ extern "C" fn arr3_mid(f: u64, b: u64) -> u64 {
     }
 }
 
-extern "C" fn arr3_end(f: u64, c: u64) -> u64 { unsafe { own(&[borrowed(cap(f, 0)), borrowed(cap(f, 1)), c]) } }
+extern "C-unwind" fn arr3_end(f: u64, c: u64) -> u64 { unsafe { own(&[borrowed(cap(f, 0)), borrowed(cap(f, 1)), c]) } }
 
-extern "C" fn concat2(_: u64, xs: u64) -> u64 {
+extern "C-unwind" fn concat2(_: u64, xs: u64) -> u64 {
     unsafe {
         let c = effect(concat2_end, &[xs]);
         dec(xs);
@@ -451,7 +451,7 @@ extern "C" fn concat2(_: u64, xs: u64) -> u64 {
     }
 }
 
-extern "C" fn concat2_end(f: u64, ys: u64) -> u64 {
+extern "C-unwind" fn concat2_end(f: u64, ys: u64) -> u64 {
     unsafe {
         let r = share(&[elems(cap(f, 0)), elems(ys)].concat());
         dec(ys);
@@ -521,13 +521,13 @@ unsafe fn traverse_go(ap: u64, mp: u64, pu: u64, f: u64, es: &[u64], bot: usize,
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_traverse(ap: u64, mp: u64, pu: u64, f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_traverse(ap: u64, mp: u64, pu: u64, f: u64, xs: u64) -> u64 {
     let es = elems(xs);
     traverse_go(ap, mp, pu, f, es, 0, es.len())
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_unfoldr(is_nothing: u64, from_just: u64, fst: u64, snd: u64, f: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_unfoldr(is_nothing: u64, from_just: u64, fst: u64, snd: u64, f: u64, b: u64) -> u64 {
     let mut out = vec![];
     let mut v = borrowed(b);
     loop {
@@ -544,7 +544,7 @@ pub unsafe extern "C" fn rt_arr_unfoldr(is_nothing: u64, from_just: u64, fst: u6
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_unfoldr1(is_nothing: u64, from_just: u64, fst: u64, snd: u64, f: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_unfoldr1(is_nothing: u64, from_just: u64, fst: u64, snd: u64, f: u64, b: u64) -> u64 {
     let mut out = vec![];
     let mut v = borrowed(b);
     loop {
@@ -561,7 +561,7 @@ pub unsafe extern "C" fn rt_arr_unfoldr1(is_nothing: u64, from_just: u64, fst: u
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_map_with_index(f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_map_with_index(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let p = new_arr(es.len());
     for (i, &x) in es.iter().enumerate() { *p.add(2 + i) = apply2(f, imm(i as i64), x) }
@@ -569,7 +569,7 @@ pub unsafe extern "C" fn rt_arr_map_with_index(f: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_arr_apply(fs: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_arr_apply(fs: u64, xs: u64) -> u64 {
     let (fs, xs) = (elems(fs), elems(xs));
     let p = new_arr(fs.len() * xs.len());
     let mut k = 0;
@@ -632,22 +632,22 @@ unsafe fn append(w: u64, xs: &[u64]) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_new(_: u64) -> u64 { wrap(buffer(0)) }
+pub unsafe extern "C-unwind" fn rt_st_arr_new(_: u64) -> u64 { wrap(buffer(0)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_thaw(xs: u64) -> u64 { wrap(copy_buffer(elems(xs))) }
+pub unsafe extern "C-unwind" fn rt_st_arr_thaw(xs: u64) -> u64 { wrap(copy_buffer(elems(xs))) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_clone(w: u64) -> u64 { wrap(copy_buffer(slots(cell(w)))) }
+pub unsafe extern "C-unwind" fn rt_st_arr_clone(w: u64) -> u64 { wrap(copy_buffer(slots(cell(w)))) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_freeze(w: u64) -> u64 { share(slots(cell(w))) }
+pub unsafe extern "C-unwind" fn rt_st_arr_freeze(w: u64) -> u64 { share(slots(cell(w))) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_length(w: u64) -> u64 { imm(len(cell(w)) as i64) }
+pub unsafe extern "C-unwind" fn rt_st_arr_length(w: u64) -> u64 { imm(len(cell(w)) as i64) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_peek(just: u64, nothing: u64, i: u64, w: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_st_arr_peek(just: u64, nothing: u64, i: u64, w: u64) -> u64 {
     let s = cell(w);
     match usize::try_from(i as i64 >> 1).ok().filter(|&k| k < len(s)) {
         Some(k) => apply1(just, slots(s)[k]),
@@ -656,7 +656,7 @@ pub unsafe extern "C" fn rt_st_arr_peek(just: u64, nothing: u64, i: u64, w: u64)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_poke(i: u64, a: u64, w: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_st_arr_poke(i: u64, a: u64, w: u64) -> u64 {
     let s = cell(w);
     match usize::try_from(i as i64 >> 1).ok().filter(|&k| k < len(s)) {
         Some(k) => {
@@ -669,13 +669,13 @@ pub unsafe extern "C" fn rt_st_arr_poke(i: u64, a: u64, w: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_push(a: u64, w: u64) -> u64 { append(w, std::slice::from_ref(&a)) }
+pub unsafe extern "C-unwind" fn rt_st_arr_push(a: u64, w: u64) -> u64 { append(w, std::slice::from_ref(&a)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_push_all(as_: u64, w: u64) -> u64 { append(w, elems(as_)) }
+pub unsafe extern "C-unwind" fn rt_st_arr_push_all(as_: u64, w: u64) -> u64 { append(w, elems(as_)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_pop(just: u64, nothing: u64, w: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_st_arr_pop(just: u64, nothing: u64, w: u64) -> u64 {
     let s = cell(w);
     let n = len(s);
     if n == 0 { return none(nothing) }
@@ -684,7 +684,7 @@ pub unsafe extern "C" fn rt_st_arr_pop(just: u64, nothing: u64, w: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_shift(just: u64, nothing: u64, w: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_st_arr_shift(just: u64, nothing: u64, w: u64) -> u64 {
     let s = cell(w);
     let n = len(s);
     if n == 0 { return none(nothing) }
@@ -696,7 +696,7 @@ pub unsafe extern "C" fn rt_st_arr_shift(just: u64, nothing: u64, w: u64) -> u64
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_unshift_all(as_: u64, w: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_st_arr_unshift_all(as_: u64, w: u64) -> u64 {
     let xs = elems(as_);
     let s = reserve(w, xs.len());
     let n = len(s);
@@ -707,7 +707,7 @@ pub unsafe extern "C" fn rt_st_arr_unshift_all(as_: u64, w: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_splice(i: u64, count: u64, bs: u64, w: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_st_arr_splice(i: u64, count: u64, bs: u64, w: u64) -> u64 {
     let n = len(cell(w)) as i64;
     let i = i as i64 >> 1;
     let start = (if i < 0 { (n + i).max(0) } else { i.min(n) }) as usize;
@@ -727,7 +727,7 @@ pub unsafe extern "C" fn rt_st_arr_splice(i: u64, count: u64, bs: u64, w: u64) -
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_sort_by(cmp: u64, fo: u64, w: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_st_arr_sort_by(cmp: u64, fo: u64, w: u64) -> u64 {
     let mut v = slots(cell(w)).to_vec();
     sort_words(cmp, fo, &mut v);
     slots(cell(w)).copy_from_slice(&v);
@@ -736,7 +736,7 @@ pub unsafe extern "C" fn rt_st_arr_sort_by(cmp: u64, fo: u64, w: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_to_assoc(w: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_st_arr_to_assoc(w: u64) -> u64 {
     let v: Vec<u64> = slots(cell(w)).iter().enumerate().map(|(i, &x)| {
         let r = rt_alloc(REC, 4);
         *r.add(1) = VALUE;
@@ -749,7 +749,7 @@ pub unsafe extern "C" fn rt_st_arr_to_assoc(w: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_nea_foldr1(f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_nea_foldr1(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let n = es.len();
     let mut acc = borrowed(es[n - 1]);
@@ -762,7 +762,7 @@ pub unsafe extern "C" fn rt_nea_foldr1(f: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_nea_foldl1(f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_nea_foldl1(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let mut acc = borrowed(es[0]);
     for &x in &es[1..] {
@@ -774,7 +774,7 @@ pub unsafe extern "C" fn rt_nea_foldl1(f: u64, xs: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_nea_traverse1(ap: u64, mp: u64, f: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_nea_traverse1(ap: u64, mp: u64, f: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let n = es.len();
     let fin = effect(final_cell, &[]);
@@ -801,10 +801,10 @@ pub unsafe extern "C" fn rt_nea_traverse1(ap: u64, mp: u64, f: u64, xs: u64) -> 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_peek_partial(i: u64, w: u64) -> u64 { borrowed(slots(cell(w))[(i as i64 >> 1) as usize]) }
+pub unsafe extern "C-unwind" fn rt_st_arr_peek_partial(i: u64, w: u64) -> u64 { borrowed(slots(cell(w))[(i as i64 >> 1) as usize]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_st_arr_poke_partial(i: u64, a: u64, w: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_st_arr_poke_partial(i: u64, a: u64, w: u64) -> u64 {
     let slot = &mut slots(cell(w))[(i as i64 >> 1) as usize];
     let old = std::mem::replace(slot, borrowed(a));
     dec(old);

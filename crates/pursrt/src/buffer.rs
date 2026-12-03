@@ -241,44 +241,44 @@ unsafe fn copy_range(src: u64, start: i64, end: i64, targ: u64, at: i64) -> u64 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_alloc(size: u64) -> u64 { zeros(int_of(size) as usize) }
+pub unsafe extern "C-unwind" fn rt_buffer_alloc(size: u64) -> u64 { zeros(int_of(size) as usize) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_from_array(arr: u64) -> u64 { new_buf(&[&elems_bytes(arr)]) }
+pub unsafe extern "C-unwind" fn rt_buffer_from_array(arr: u64) -> u64 { new_buf(&[&elems_bytes(arr)]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_from_array_buffer(ab: u64) -> u64 { new_buf(&[data(ab)]) }
+pub unsafe extern "C-unwind" fn rt_buffer_from_array_buffer(ab: u64) -> u64 { new_buf(&[data(ab)]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_to_array_buffer(b: u64) -> u64 { new_buf(&[data(b)]) }
+pub unsafe extern "C-unwind" fn rt_buffer_to_array_buffer(b: u64) -> u64 { new_buf(&[data(b)]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_from_string(s: u64, enc: u64) -> u64 { new_buf(&[&encode(&utf8(s), encoding(&utf8(enc)))]) }
+pub unsafe extern "C-unwind" fn rt_buffer_from_string(s: u64, enc: u64) -> u64 { new_buf(&[&encode(&utf8(s), encoding(&utf8(enc)))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_show(b: u64) -> u64 { new_str(&[&show(data(b))]) }
+pub unsafe extern "C-unwind" fn rt_buffer_show(b: u64) -> u64 { new_str(&[&show(data(b))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_eq(a: u64, b: u64) -> u64 { if data(a) == data(b) { TRUE } else { FALSE } }
+pub unsafe extern "C-unwind" fn rt_buffer_eq(a: u64, b: u64) -> u64 { if data(a) == data(b) { TRUE } else { FALSE } }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_compare(a: u64, b: u64) -> u64 { ord(data(a).cmp(data(b))) }
+pub unsafe extern "C-unwind" fn rt_buffer_compare(a: u64, b: u64) -> u64 { ord(data(a).cmp(data(b))) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_read(name: u64, off: u64, b: u64) -> u64 { num(read_num(&utf8(name), data(b), int_of(off) as usize)) }
+pub unsafe extern "C-unwind" fn rt_buffer_read(name: u64, off: u64, b: u64) -> u64 { num(read_num(&utf8(name), data(b), int_of(off) as usize)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_read_string(enc: u64, start: u64, end: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_buffer_read_string(enc: u64, start: u64, end: u64, b: u64) -> u64 {
     let d = data(b);
     let (s, e) = (clamp(int_of(start), d.len()), clamp(int_of(end), d.len()));
     new_str(&[&decode(&d[s..e.max(s)], encoding(&utf8(enc)))])
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_to_string(enc: u64, b: u64) -> u64 { new_str(&[&decode(data(b), encoding(&utf8(enc)))]) }
+pub unsafe extern "C-unwind" fn rt_buffer_to_string(enc: u64, b: u64) -> u64 { new_str(&[&decode(data(b), encoding(&utf8(enc)))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_to_array(b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_buffer_to_array(b: u64) -> u64 {
     let d = data(b);
     let p = rt_alloc(ARR, 1 + d.len() as u64);
     *p.add(1) = d.len() as u64;
@@ -287,7 +287,7 @@ pub unsafe extern "C" fn rt_buffer_to_array(b: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_get_at_offset(off: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_buffer_get_at_offset(off: u64, b: u64) -> u64 {
     match data(b).get(int_of(off) as usize) {
         Some(&c) if int_of(off) >= 0 => imm(c as i64),
         _ => NULLISH,
@@ -295,30 +295,30 @@ pub unsafe extern "C" fn rt_buffer_get_at_offset(off: u64, b: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_slice(start: u64, end: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_buffer_slice(start: u64, end: u64, b: u64) -> u64 {
     let d = data(b);
     let (s, e) = (relative(int_of(start), d.len()), relative(int_of(end), d.len()));
     new_buf(&[&d[s..e.max(s)]])
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_concat(arr: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_buffer_concat(arr: u64) -> u64 {
     let parts: Vec<&[u8]> = elems(arr).iter().map(|&b| data(b)).collect();
     new_buf(&parts)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_concat_to_length(arr: u64, total: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_buffer_concat_to_length(arr: u64, total: u64) -> u64 {
     let mut all: Vec<u8> = elems(arr).iter().flat_map(|&b| data(b).iter().copied()).collect();
     all.resize(int_of(total) as usize, 0);
     new_buf(&[&all])
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_size(b: u64) -> u64 { imm(data(b).len() as i64) }
+pub unsafe extern "C-unwind" fn rt_buffer_size(b: u64) -> u64 { imm(data(b).len() as i64) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_encoding_byte_length(s: u64, enc: u64) -> u64 { imm(byte_length(&utf8(s), &utf8(enc)) as i64) }
+pub unsafe extern "C-unwind" fn rt_encoding_byte_length(s: u64, enc: u64) -> u64 { imm(byte_length(&utf8(s), &utf8(enc)) as i64) }
 
 
 crate::effect_fn!(rt_buffer_compare_parts, compare_parts_code(src, target, ts, te, ss, se) {
@@ -405,6 +405,6 @@ crate::effect_fn!(rt_buffer_transcode, transcode_code(b, from, to) {
 });
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_pool_size() -> u64 { effect(pool_size_code, &[]) }
+pub unsafe extern "C-unwind" fn rt_buffer_pool_size() -> u64 { effect(pool_size_code, &[]) }
 
-extern "C" fn pool_size_code(_: u64, _: u64) -> u64 { unsafe { imm(POOL_SIZE) } }
+extern "C-unwind" fn pool_size_code(_: u64, _: u64) -> u64 { unsafe { imm(POOL_SIZE) } }

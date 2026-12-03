@@ -17,7 +17,7 @@ unsafe fn record(kv: &[u64]) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_record_has(name: u64, r: u64, table: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_record_has(name: u64, r: u64, table: u64) -> u64 {
     match label(name, table) {
         Some(l) if pairs(r as *mut u64).chunks_exact(2).any(|c| c[0] == l) => TRUE,
         _ => FALSE,
@@ -25,14 +25,14 @@ pub unsafe extern "C" fn rt_record_has(name: u64, r: u64, table: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_record_get(name: u64, r: u64, table: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_record_get(name: u64, r: u64, table: u64) -> u64 {
     let v = field(r, label(name, table).expect("record label"));
     inc(v);
     v
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_record_set(name: u64, v: u64, r: u64, table: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_record_set(name: u64, v: u64, r: u64, table: u64) -> u64 {
     let l = label(name, table).expect("record label");
     let (mut kv, mut found) = (vec![], false);
     for c in pairs(r as *mut u64).chunks_exact(2) {
@@ -48,7 +48,7 @@ pub unsafe extern "C" fn rt_record_set(name: u64, v: u64, r: u64, table: u64) ->
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_record_delete(name: u64, r: u64, table: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_record_delete(name: u64, r: u64, table: u64) -> u64 {
     let l = label(name, table);
     let mut kv = vec![];
     for c in pairs(r as *mut u64).chunks_exact(2).filter(|c| Some(c[0]) != l) {
