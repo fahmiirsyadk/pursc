@@ -23,6 +23,14 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Timings (fah-void, under other agents' load).** Cold install of the 42-package examples set into an empty cache: 0.46 s, 2.8 MB of archives. Cold build with the purs download and a full compile of 235 modules: 36 s. Warm build with no changes: 2.6 s. Incremental build after touching one file (`Fib.purs`): 5.5 s. Offline build from the lock and cache with the registry hosts pointed at an invalid host, after removing `output/`: 32 s, and an offline install with the lock present: 0.02 s.
 - **Limits.** Package sets only, with no solver. No `pursc add`. No user FFI, so a project's own `foreign import` is a compile error unless the built-in table covers it. `--release` is accepted and changes nothing. The managed purs covers linux and macOS, x86_64 and arm64. Binaries link with the system `cc`. The examples' `pursc.lock` files are committed, and `output/` and `bin/` are ignored.
 
+## 4.1e: Node.Path, Buffer, Process and FS natively (`fdca2ec`)
+
+- **Node.Path** is fully native and the `node-path` corpus suite passes (output, exit code, 0 leaked cells).
+- **Node.Buffer** is a new mutable byte-array cell (tag `0xFFF3`, bytes skipped by the RC walk), with UTF8, ASCII, Base64, Hex, Latin1 and UTF16LE conversions. **Node.FS.Sync** covers read/write/append (text and buffer), exists, stat, mkdir, readdir, unlink, rename and rm. Node errors map to exceptions with Node's messages. **Node.Process** covers argv, exit, cwd, chdir, platform and pid.
+- `examples/cli` (word count and copy, using Node.FS.Sync and Node.Process.argv) gives the same output and exit codes on pursc and Node.
+- Not done: Node.FS.Async/Aff, streams, env lookups and stdout/stderr writes. `node-fs` and `node-buffer` suites still need `Effect.Exception.catchException`, `Data.Date`/`JSDate` and some ST foreigns. `node-process` has no test suite at its pinned tag.
+- Merging the parallel areas exposed hard-coded runtime label numbers and a tag collision (BUF and WSTR were both `0xFFFB`). Both are fixed. The fixed labels are aff 1–7, array 8–11, string 12–13, node 14–21.
+
 ## 4.1b: Number, Int conversions, Math (`7235f19`)
 
 - **Representation.** A Number is a boxed f64 cell `[rc | NUM | 1][f64 bits]`, the tag the literals already used. An immediate f64 would need NaN-boxing, and that clashes with the odd/even word scheme: a float's bits can look like an Int immediate or a pointer, so every word would need a second test. Boxing keeps Numbers as pointers, so reference counting frees them like any cell and Int words keep their tagged fast paths. Each Number op is a runtime call that allocates its result.
