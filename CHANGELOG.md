@@ -7,7 +7,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 4.4a: recursive values, pattern-match failures, and two Aff crashes (uncommitted)
+## 4.4a: recursive values, pattern-match failures, and two Aff crashes (`b5c9550`)
 
 - **Recursive values.** A `let` or `where` value that refers to itself, such as `go = pure unit >>= \_ -> f go`, is bound to a one-field record cell before its right side is lowered, and the right side fills the cell. A read loads the cell, so a closure that captures the value sees what the binding wrote. This is what `Control.Lazy.fix` needs, and aff's `Lazy Aff` test matches Node with 0 leaks.
 - **A failed pattern match throws.** A `Partial` function that no clause accepts, such as `head Nil`, calls `rt_pattern_fail`, which throws Node's `Error`. Before, the match ended in a trap, so `assertThrows` in the lists corpus killed the process. Now `try` and `catchException` catch it, and with neither open the program ends with status 1.
