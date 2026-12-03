@@ -10,6 +10,7 @@ mod array;
 mod effect;
 mod http;
 mod number;
+mod record;
 mod string;
 
 const CLASSES: usize = 16;

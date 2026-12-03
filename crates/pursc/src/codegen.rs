@@ -67,7 +67,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         s.returns.push(AbiParam::new(I64));
         s
     };
-    let names = RUNTIME.iter().copied().chain(foreign::exts().map(|e| (e.1, e.2 + if e.3 { foreign::http::SERVE_LABELS.len() } else { 0 })));
+    let names = RUNTIME.iter().copied().chain(foreign::exts().map(|e| (e.1, e.2 + if e.3 { foreign::http::SERVE_LABELS.len() } else if foreign::record::LABELED.contains(&e.0) { 1 } else { 0 })));
     let rt = names.map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, a))).collect::<Result<Vec<_>, _>>()?;
     let fns = p.funcs.iter().map(|f| {
         let link = if f.name == "pursc_main" { Linkage::Export } else { Linkage::Local };
