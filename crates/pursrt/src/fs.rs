@@ -9,9 +9,9 @@ use std::ffi::OsStr;
 use std::fs::{self, Metadata, OpenOptions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-const ENCODING: i64 = 13;
-const RECURSIVE: i64 = 14;
-const FORCE: i64 = 15;
+const ENCODING: i64 = 17;
+const RECURSIVE: i64 = 18;
+const FORCE: i64 = 19;
 
 unsafe fn field(r: u64, label: i64) -> Option<u64> {
     let p = r as *mut u64;

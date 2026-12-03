@@ -78,14 +78,14 @@ pub unsafe extern "C" fn rt_path_sep() -> u64 { new_str(&[b"/"]) }
 #[no_mangle]
 pub unsafe extern "C" fn rt_path_delimiter() -> u64 { new_str(&[b":"]) }
 
-/// A record of the five strings of `parse`, under the labels `foreign::node::LABELS` registers after the
-/// Aff labels: root, dir, base, ext and name.
+/// A record of the five strings of `parse`, under the labels `foreign::node::LABELS` registers after the Aff and array
+/// labels: root, dir, base, ext and name.
 #[no_mangle]
 pub unsafe extern "C" fn rt_path_parse(p: u64) -> u64 {
     let parts = path::parse(bytes(p));
     let r = rt_alloc(REC, 10);
     for (i, part) in parts.iter().enumerate() {
-        *r.add(1 + 2 * i) = imm(8 + i as i64);
+        *r.add(1 + 2 * i) = imm(12 + i as i64);
         *r.add(2 + 2 * i) = new_str(&[part.as_slice()]);
     }
     r as u64
