@@ -7,6 +7,7 @@ pub mod core;
 pub mod effect;
 pub mod http;
 pub mod number;
+pub mod record;
 pub mod string;
 
 use crate::corefn::Ex;
@@ -16,7 +17,7 @@ use crate::lower::Op;
 /// the request and response records after its arguments (see `http::SERVE_LABELS`).
 pub type Ext = (&'static str, &'static str, usize, bool);
 
-const AREAS: &[&[Ext]] = &[aff::EXT, effect::EXT, http::EXT];
+const AREAS: &[&[Ext]] = &[aff::EXT, effect::EXT, http::EXT, number::EXT, record::EXT];
 
 /// Every runtime import, in the order of the runtime's declarations. `Op::Ext` indexes this list.
 pub fn exts() -> impl Iterator<Item = &'static Ext> { AREAS.iter().flat_map(|a| a.iter()) }
@@ -33,4 +34,4 @@ pub fn lookup(k: &str) -> Option<Fx> {
     core::foreign(k).or_else(|| number::foreign(k)).or_else(|| string::foreign(k)).or_else(|| array::foreign(k)).or_else(|| effect::foreign(k)).or_else(|| http::foreign(k))
 }
 
-pub fn shim(k: &str) -> Option<Ex> { core::shim(k).or_else(|| effect::shim(k)) }
+pub fn shim(k: &str) -> Option<Ex> { core::shim(k).or_else(|| number::shim(k)).or_else(|| effect::shim(k)) }

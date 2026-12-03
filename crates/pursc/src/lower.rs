@@ -114,6 +114,11 @@ pub const NUM: u16 = 0xFFD0;
 
 pub fn bx(t: T) -> Box<T> { Box::new(t) }
 
+/// Equality of two boxed Numbers, the runtime's `eqNumberImpl`, for Number literal patterns.
+fn num_eq() -> Op {
+    match foreign::lookup("Data.Eq.eqNumberImpl") { Some(Fx::Op(op)) => op, _ => unreachable!("eqNumberImpl is a runtime import") }
+}
+
 #[derive(Clone)]
 enum G { Fn(usize, usize), Ctor(u16, u16), Fx(Fx), Alias(Ex), Const(Ex), Caf(Ex), Busy }
 
@@ -430,6 +435,8 @@ struct Lw {
     caf_slots: HashMap<String, usize>,
     running: Vec<String>,
     collect: bool,
+    /// Static table of the program's labels, `[name, label]` pairs, filled at the end (see `foreign::record`).
+    table: Option<usize>,
     missing: BTreeSet<String>,
 }
 
@@ -439,7 +446,7 @@ pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
         specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
-        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, missing: BTreeSet::new(),
+        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, table: None, missing: BTreeSet::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
         let mut tags: HashMap<String, u16> = HashMap::new();
@@ -493,6 +500,12 @@ pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
     let u = lw.fresh();
     all.push((u, Rhs::Imm(UNIT)));
     lw.funcs.push(Func { name: "pursc_main".into(), params: vec![], body: wrap(all, T::Ret(u)), closure: false });
+    if let Some(t) = lw.table {
+        let mut labels: Vec<(String, i64)> = lw.labels.iter().map(|(s, &l)| (s.clone(), l)).collect();
+        labels.sort();
+        let ws = labels.iter().flat_map(|(s, l)| [SVal::Ref(lw.str_static(s)), SVal::Imm(imm(*l))]).collect();
+        lw.statics[t] = Static::Cell(REC, ws);
+    }
     Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing })
 }
 
@@ -940,6 +953,10 @@ impl Lw {
                 vs.push(self.bind(b, Rhs::Imm(k)));
             }
         }
+        if matches!(op, Op::Ext(i) if foreign::record::LABELED.contains(&foreign::ext(i).0)) {
+            let t = *self.table.get_or_insert_with(|| { self.statics.push(Static::Str(String::new())); self.statics.len() - 1 });
+            vs.push(self.bind(b, Rhs::Static(t)));
+        }
         Rhs::Prim(op, vs)
     }
 
@@ -1052,13 +1069,40 @@ impl Lw {
     fn binds(&mut self, bs: &[(String, Ex, bool)], env: &Env, b: &mut B) -> Result<Env> {
         let mut env = env.clone();
         for (n, e, rec) in bs {
-            let l = match e {
-                Ex::Abs(..) => Local::Fn(self.lift(rec.then_some(n.as_str()), e, &env, b)?),
+            let fun = if *rec && !matches!(e, Ex::Abs(..)) { self.recursive_fn(e)? } else { None };
+            let l = match (fun, e) {
+                (Some(f), _) => Local::Fn(self.lift(Some(n.as_str()), &f, &env, b)?),
+                (None, Ex::Abs(..)) => Local::Fn(self.lift(rec.then_some(n.as_str()), e, &env, b)?),
                 _ => Local::Val(self.val(e, &env, b)?),
             };
             env.insert(n.clone(), l);
         }
         Ok(env)
+    }
+
+    /// A recursive binding that is a function once its known calls are resolved, such as `go = defer \_ -> f go`
+    /// with the Lazy instance for functions: the function is lifted with its own name in scope.
+    fn recursive_fn(&mut self, e: &Ex) -> Result<Option<Ex>> {
+        let mut r = self.resolve(e)?;
+        loop {
+            let (h, mut args) = spine(&r);
+            let Ex::Abs(x, body) = h else { break };
+            if args.is_empty() { break }
+            let a = args.remove(0);
+            r = rebuild(Ex::Let(vec![(x, a, false)], body), args);
+        }
+        let (h, args) = spine(&r);
+        let missing = match &h { Ex::Global(k) => match self.kind(k) { Kind::Fn(ar) => ar.saturating_sub(args.len()), _ => 0 }, _ => 0 };
+        if missing > 0 {
+            let names: Vec<String> = (0..missing).map(|i| format!("eta\x24{i}")).collect();
+            let call = names.iter().fold(r, |f, x| Ex::App(Box::new(f), Box::new(Ex::Var(x.clone()))));
+            return Ok(Some(names.iter().rev().fold(call, |b, x| Ex::Abs(x.clone(), Box::new(b)))));
+        }
+        Ok(match &r {
+            Ex::Abs(..) => Some(r),
+            Ex::Let(_, body) if matches!(**body, Ex::Abs(..)) => Some(Ex::Abs("eta\x24".into(), Box::new(Ex::App(Box::new(r), Box::new(Ex::Var("eta\x24".into())))))),
+            _ => None,
+        })
     }
 
     /// `e` in tail position. With `run`, `e` is an `Effect` and the result is what running it returns.
@@ -1243,9 +1287,9 @@ impl Lw {
             Binder::Lit(Lit::Bool(b)) => self.bool_node(&rows, &cols, c, excl, cx, b),
             Binder::Lit(Lit::Int(n)) => self.int_node(&rows, &cols, c, excl, cx, n),
             Binder::Lit(Lit::Str(s)) => self.str_node(&rows, &cols, c, excl, cx, &s),
+            Binder::Lit(Lit::Num(n)) => self.num_node(&rows, &cols, c, excl, cx, n),
             Binder::Arr(bs) => self.arr_node(&rows, &cols, c, excl, cx, bs.len()),
             Binder::Rec(_) => self.rec_node(&rows, &cols, c, excl, cx),
-            Binder::Lit(Lit::Num(_)) => bail!("Number patterns are not supported yet"),
             Binder::Lit(Lit::Other(t)) => bail!("{t} patterns are not supported yet"),
             _ => unreachable!("refutable patterns only"),
         }
@@ -1319,6 +1363,19 @@ impl Lw {
         Ok(wrap(vec![(i, Rhs::Static(lit)), (t, Rhs::Prim(Op::SEq, vec![x, i]))], T::If(t, bx(then_t), bx(else_t))))
     }
 
+    fn num_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, n: f64) -> Result<T> {
+        let x = cols[c];
+        let (yes, no) = split(rows, c, 0, |p| match p {
+            Binder::Null => Spec::Any,
+            Binder::Lit(Lit::Num(m)) if *m == n => Spec::Only(vec![]),
+            _ => Spec::No,
+        });
+        let then_t = self.tree(yes, splice(cols, c, vec![]), excl, cx)?;
+        let else_t = self.tree(no, cols.to_vec(), excl, cx)?;
+        let (lit, i, t) = (self.num_static(n), self.fresh(), self.fresh());
+        Ok(wrap(vec![(i, Rhs::Static(lit)), (t, Rhs::Prim(num_eq(), vec![x, i]))], T::If(t, bx(then_t), bx(else_t))))
+    }
+
     fn arr_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, len: usize) -> Result<T> {
         let x = cols[c];
         let (yes, no) = split(rows, c, len, |p| match p {
@@ -1381,12 +1438,17 @@ impl Lw {
                 wrap(vec![(i, Rhs::Int(n as i32 as i64)), (c, Rhs::Prim(Op::Eq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
             }
             Binder::Lit(Lit::Other(t)) => bail!("{t} patterns are not supported yet"),
-            Binder::Lit(Lit::Num(_)) => bail!("Number patterns are not supported yet"),
             Binder::Lit(Lit::Str(s)) => {
                 let k = self.matches(pats, env, body, j, run)?;
                 let (i, c) = (self.fresh(), self.fresh());
                 let lit = self.str_static(&s);
                 wrap(vec![(i, Rhs::Static(lit)), (c, Rhs::Prim(Op::SEq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
+            }
+            Binder::Lit(Lit::Num(n)) => {
+                let k = self.matches(pats, env, body, j, run)?;
+                let (i, c) = (self.fresh(), self.fresh());
+                let lit = self.num_static(n);
+                wrap(vec![(i, Rhs::Static(lit)), (c, Rhs::Prim(num_eq(), vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
             }
             Binder::Rec(fs) => {
                 let (mut loads, mut sub) = (vec![], vec![]);
