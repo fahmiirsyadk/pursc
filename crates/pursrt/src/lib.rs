@@ -13,6 +13,7 @@ mod registry;
 mod effect;
 mod fs;
 mod http;
+mod lazy;
 mod node;
 mod nullable;
 mod number;
@@ -43,6 +44,7 @@ const IMMORTAL: u32 = 1 << 30;
 unsafe fn tag(p: *mut u64) -> u64 { (*p >> 32) & 0xFFFF }
 
 /// Words after the header. A string's count comes from its byte length, so it is not limited to 16 bits.
+#[inline(always)]
 unsafe fn fields(p: *mut u64) -> usize {
     match tag(p) {
         STR | WSTR => 2 + ((1 + (tag(p) == WSTR) as usize) * *p.add(2) as usize).div_ceil(8),
@@ -54,6 +56,7 @@ unsafe fn fields(p: *mut u64) -> usize {
 }
 
 /// Indices of the reference-counted fields: a closure's code address and a string's bytes are raw.
+#[inline(always)]
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
     match tag(p) { CLO | ARR => 2..=fields(p), STA => 3..=fields(p), STR | WSTR | NUM | BUF => 1..=0, _ => 1..=fields(p) }
 }
@@ -84,6 +87,7 @@ unsafe fn get(n: usize) -> *mut u64 {
     p as *mut u64
 }
 
+#[inline(always)]
 unsafe fn put(p: *mut u64) {
     STATS[2] += 1;
     let n = fields(p);
@@ -91,6 +95,7 @@ unsafe fn put(p: *mut u64) {
 }
 
 /// Decrements every pointer field; cells reaching zero are queued (no recursion, so long lists are safe).
+#[inline(always)]
 unsafe fn release_children(p: *mut u64) {
     for i in children(p) {
         let f = *p.add(i);

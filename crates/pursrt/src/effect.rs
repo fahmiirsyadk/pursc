@@ -7,6 +7,22 @@ use crate::string::{new_str, utf8};
 use std::io::Write;
 use std::time::Instant;
 
+/// `Effect.Random.random`: a generator seeded from the clock (xorshift64), giving a Number in [0, 1).
+static mut RNG: u64 = 0;
+
+extern "C" fn random_code(_: u64, _: u64) -> u64 {
+    unsafe {
+        if RNG == 0 { RNG = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 }
+        RNG ^= RNG << 13;
+        RNG ^= RNG >> 7;
+        RNG ^= RNG << 17;
+        crate::buffer::num((RNG >> 11) as f64 / (1u64 << 53) as f64)
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_random() -> u64 { effect(random_code, &[]) }
+
 /// The indentation of `console.group`, in spaces.
 static mut INDENT: usize = 0;
 static mut TIMERS: Vec<(Vec<u8>, Instant)> = Vec::new();

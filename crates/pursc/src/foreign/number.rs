@@ -39,6 +39,7 @@ pub fn shim(k: &str) -> Option<Ex> {
 
 /// Number and Int foreigns that the runtime implements (`crates/pursrt/src/number.rs`).
 pub const EXT: &[Ext] = &[
+    ("Test.QuickCheck.Gen.float32ToInt32", "rt_float32_to_int32", 1, false),
     ("Data.Semiring.numAdd", "rt_num_add", 2, false),
     ("Data.Semiring.numMul", "rt_num_mul", 2, false),
     ("Data.Ring.numSub", "rt_num_sub", 2, false),

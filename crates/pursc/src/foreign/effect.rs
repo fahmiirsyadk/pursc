@@ -7,6 +7,7 @@ use crate::corefn::Ex;
 use crate::lower::{Op, UNIT};
 
 pub const EXT: &[Ext] = &[
+    ("Effect.Random.random", "rt_random", 0, false),
     ("Effect.foreachE", "rt_foreach_e", 3, false),
     ("Control.Monad.ST.Internal.foreach", "rt_foreach_e", 3, false),
     ("Effect.Ref._new", "rt_ref_new", 2, false),

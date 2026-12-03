@@ -94,7 +94,7 @@ unsafe fn array(xs: &[u64]) -> u64 {
 /// An Int or Char argument, which is an immediate.
 fn num(v: u64) -> i64 { v as i64 >> 1 }
 
-fn throw(msg: &str) -> ! {
+pub(crate) fn throw(msg: &str) -> ! {
     eprintln!("[pursc] uncaught exception: {msg}");
     std::process::exit(1)
 }

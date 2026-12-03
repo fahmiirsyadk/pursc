@@ -34,6 +34,8 @@ tags! {
     /// The wrapper of a mutable array (see `STA`).
     STW = 0xFFF1
     LIST = 0xFFF2
+    /// Lazy cells `[rc | LAZY | 2][thunk, BUSY or UNIT once evaluated][value]`, see lazy.rs.
+    LAZY = 0xFFF4
     REF = 0xFFCF
     ERR = 0xFFD1
     FIBER = 0xFFD2

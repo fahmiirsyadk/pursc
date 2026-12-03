@@ -199,6 +199,10 @@ pub unsafe extern "C" fn rt_int_from_num(_: u64, _: u64, n: u64) -> u64 {
     if x.fract() == 0.0 && (i32::MIN as f64..=i32::MAX as f64).contains(&x) { just(word(x as i64)) } else { NOTHING }
 }
 
+/// Quickcheck's `float32ToInt32`: the bits of `n` rounded to a 32-bit float, read as a signed Int.
+#[no_mangle]
+pub unsafe extern "C" fn rt_float32_to_int32(n: u64) -> u64 { word((num(n) as f32).to_bits() as i32 as i64) }
+
 /// `fromStringAsImpl(just, nothing, radix, s)`.
 #[no_mangle]
 pub unsafe extern "C" fn rt_int_from_string(_: u64, _: u64, radix: u64, s: u64) -> u64 {
