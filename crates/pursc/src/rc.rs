@@ -6,6 +6,7 @@
 //! - Drop specialization: when a parent dies, a unique parent hands its live fields
 //!   over without touching their counts; only a shared parent pays.
 //! - Reuse: a dying unique cell becomes the memory of the next same-sized allocation.
+use crate::foreign;
 use crate::lower::*;
 use crate::repr::Repr;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -138,6 +139,10 @@ impl Rc {
             Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Global(_) => (vec![], vec![]),
             Rhs::SetGlobal(_, v) => (vec![*v], vec![]),
             Rhs::Prim(Op::SAppend, a) => (vec![a[0]], vec![a[1]]),
+            Rhs::Prim(Op::Ext(i), a) => match foreign::consumed(*i) {
+                Some(k) => (vec![a[k]], a.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, x)| *x).collect()),
+                None => (vec![], a.clone()),
+            },
             Rhs::Prim(_, a) => (vec![], a.clone()),
             Rhs::Call(g, a) => {
                 let (owned, borrowed) = a.iter().zip(&self.sig[*g]).partition::<Vec<_>, _>(|(_, o)| **o);

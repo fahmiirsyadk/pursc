@@ -15,6 +15,8 @@ use tokio::runtime::Runtime;
 use tokio::sync::{oneshot, Notify};
 use tokio::task::LocalSet;
 
+mod par;
+
 const NIL: u64 = UNIT;
 const LEFT: u64 = 0;
 
@@ -38,7 +40,8 @@ const JOIN_ID: usize = 8;
 const JOINS: usize = 9;
 const RETHROW: usize = 10;
 const RUN_TICK: usize = 11;
-const FIBER_FIELDS: usize = 12;
+const SUP: usize = 12;
+const FIBER_FIELDS: usize = 13;
 
 /// An owned reference to a value. Dropping it releases the reference.
 pub(crate) struct Own(pub(crate) u64);
@@ -150,9 +153,9 @@ unsafe fn clo(code: extern "C-unwind" fn(u64, u64) -> u64, caps: &[u64]) -> Own 
 pub(crate) struct Fib(Own);
 
 impl Fib {
-    fn new(aff: Own) -> Fib {
+    fn new(aff: Own, sup: Own) -> Fib {
         let p = unsafe { rt_alloc(FIBER, FIBER_FIELDS as u64) };
-        let init = [Own::int(SUSPENDED), aff, Own::nil(), Own::nil(), Own::nil(), Own::nil(), Own::nil(), Own::int(0), Own::int(0), Own::nil(), Own::int(1), Own::int(0)];
+        let init = [Own::int(SUSPENDED), aff, Own::nil(), Own::nil(), Own::nil(), Own::nil(), Own::nil(), Own::int(0), Own::int(0), Own::nil(), Own::int(1), Own::int(0), sup];
         for (i, v) in init.into_iter().enumerate() { unsafe { *p.add(1 + i) = v.into_raw() } }
         Fib(Own(p as u64))
     }
@@ -314,9 +317,14 @@ unsafe fn run(f: &Fib, tick: i64) {
                     }
                     FORK => {
                         f.set_num(STATUS, STEP_RESULT);
-                        let child = Fib::new(at(c, 1));
+                        let sup = f.get(SUP);
+                        let child = Fib::new(at(c, 1), sup.clone());
+                        if !sup.is_nil() { par::register(&sup, &child) }
                         if *(c as *const u64).add(1) == TRUE { fiber_run(&child) }
                         f.set(STEP, right(child.record()));
+                    }
+                    SEQ => {
+                        f.set(STEP, par::sequential(f.get(SUP), at(c, 0)));
                     }
                     _ => panic!("pursc: unknown Aff constructor"),
                 }
@@ -606,7 +614,7 @@ unsafe fn drain() {
 }
 
 extern "C-unwind" fn fiber_eff(c: u64, _: u64) -> u64 {
-    unsafe { Fib::new(Own::share(cap(c, 0))).record().into_raw() }
+    unsafe { Fib::new(Own::share(cap(c, 0)), Own::nil()).record().into_raw() }
 }
 
 #[no_mangle]
@@ -617,7 +625,7 @@ pub unsafe extern "C-unwind" fn rt_run_aff(k: u64, aff: u64) -> u64 { clo(run_af
 
 extern "C-unwind" fn run_aff_eff(c: u64, _: u64) -> u64 {
     unsafe {
-        let f = Fib::new(Own::share(cap(c, 0)));
+        let f = Fib::new(Own::share(cap(c, 0)), Own::nil());
         drop(on_complete(&f, false, Own::share(cap(c, 1))));
         fiber_run(&f);
         UNIT

@@ -11,9 +11,11 @@
             "effect",
             "enums",
             "exceptions",
+            "foldable-traversable",
             "lists",
             "maybe",
             "ordered-collections",
+            "parallel",
             "prelude",
             "strings"
           ]

@@ -84,7 +84,7 @@ unsafe fn sub(s: u64, from: usize, to: usize) -> u64 {
     }
 }
 
-unsafe fn array(xs: &[u64]) -> u64 {
+pub(crate) unsafe fn array(xs: &[u64]) -> u64 {
     let p = rt_alloc(ARR, 1 + xs.len() as u64);
     *p.add(1) = xs.len() as u64;
     std::ptr::copy_nonoverlapping(xs.as_ptr(), p.add(2), xs.len());
@@ -100,7 +100,7 @@ pub(crate) fn throw(msg: &str) -> ! {
 }
 
 /// `just x` or `nothing`, where `just` and `nothing` are borrowed.
-unsafe fn maybe(just: u64, nothing: u64, x: Option<u64>) -> u64 {
+pub(crate) unsafe fn maybe(just: u64, nothing: u64, x: Option<u64>) -> u64 {
     match x {
         Some(v) => { inc(just); rt_apply(just, v) }
         None => { inc(nothing); nothing }

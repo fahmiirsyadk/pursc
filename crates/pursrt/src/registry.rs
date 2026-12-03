@@ -53,6 +53,15 @@ tags! {
     FINALIZER = 0xFFEB
     FINALIZED = 0xFFEC
     JOIN = 0xFFED
+    /// `Data.String.Regex` cells, from fancy-regex, and the `par.rs` combinators' cells (see regex.rs and aff/par.rs).
+    REGEX = 0xFFB8
+    PARMAP = 0xFFB9
+    PARAPPLY = 0xFFBA
+    PARALT = 0xFFBB
+    SUPERVISOR = 0xFFBC
+    SEQ = 0xFFBD
+    BOX = 0xFFBE
+    FORKED = 0xFFBF
 }
 
 labels! {
@@ -77,10 +86,18 @@ labels! {
     ENCODING = 19 "encoding"
     RECURSIVE = 20 "recursive"
     FORCE = 21 "force"
+    MULTILINE = 40 "multiline"
+    IGNORE_CASE = 41 "ignoreCase"
+    GLOBAL = 42 "global"
+    DOT_ALL = 43 "dotAll"
+    STICKY = 44 "sticky"
+    UNICODE = 45 "unicode"
+    FIBER = 46 "fiber"
+    SUPERVISOR = 47 "supervisor"
 }
 
-/// The compiler numbers every other label from this value on. Labels 22 to 29 are free; 30 to 39 are reserved for
-/// the exceptions and node area and 40 to 49 for the library area, until their labels join `label`.
+/// The compiler numbers every other label from this value on. Labels 22 to 29 and 48 to 49 are free; 30 to 39 are
+/// reserved for the exceptions and node area.
 pub const DYNAMIC_LABELS: u64 = 50;
 
 const fn same(a: &str, b: &str) -> bool {
