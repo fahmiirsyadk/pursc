@@ -84,7 +84,7 @@ unsafe fn get(n: usize) -> *mut u64 {
     }
     STATS[0] += 1;
     if n >= CLASSES { return alloc(layout(n)) as *mut u64 }
-    let bytes = 8 * (n + 1);
+    let bytes = 8 * (n.max(1) + 1);
     if (BUMP.1 as usize) - (BUMP.0 as usize) < bytes {
         let chunk = alloc(Layout::from_size_align_unchecked(BUMP_CHUNK, 8));
         BUMP = (chunk, chunk.add(BUMP_CHUNK));
