@@ -5,8 +5,10 @@
 mod buffer;
 mod fs;
 mod http;
+mod io;
 mod node;
 mod path;
+mod stream;
 mod sys;
 
 #[allow(dead_code)]
@@ -23,6 +25,8 @@ pub(crate) const REC: u64 = 0xFFFE;
 pub(crate) const ARR: u64 = 0xFFFC;
 pub(crate) const STR: u64 = 0xFFFD;
 pub(crate) const BUF: u64 = 0xFFF3;
+pub(crate) const ERR: u64 = 0xFFD1;
+pub(crate) const EMIT: u64 = 0xFFB7;
 pub(crate) const NUM: u64 = 0xFFD0;
 pub(crate) const TRUE: u64 = 3;
 pub(crate) const FALSE: u64 = 1;
@@ -82,3 +86,20 @@ pub(crate) unsafe fn cap(f: u64, i: usize) -> u64 { rt_cap(f, i as u64) }
 
 /// Ends the process as an uncaught exception does: the message on stderr, status 1.
 pub(crate) fn uncaught(msg: &str) -> ! { unsafe { rt_uncaught(msg.as_ptr(), msg.len() as u64) } }
+
+/// Throws an `Error` with `msg` as its message: `catchException`, `try` and Aff's error channel catch it, and a
+/// throw with nothing open ends the process as `uncaught` does. This is how Node's failures reach PureScript.
+pub(crate) fn throw(msg: &str) -> ! { unsafe { rt_throw(msg.as_ptr(), msg.len() as u64) } }
+
+/// An owned reference to a value. Dropping it releases the reference.
+pub(crate) struct Own(u64);
+
+impl Own {
+    pub(crate) fn share(v: u64) -> Own { unsafe { inc(v) }; Own(v) }
+    pub(crate) fn raw(&self) -> u64 { self.0 }
+    pub(crate) fn into_raw(self) -> u64 { let v = self.0; std::mem::forget(self); v }
+}
+
+impl Drop for Own {
+    fn drop(&mut self) { unsafe { dec(self.0) } }
+}

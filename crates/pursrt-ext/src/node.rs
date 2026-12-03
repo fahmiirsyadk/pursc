@@ -7,6 +7,12 @@ use std::os::unix::ffi::OsStringExt;
 /// with them when the effect is applied to unit.
 #[macro_export]
 macro_rules! effect_fn {
+    ($name:ident, $code:ident() $body:block) => {
+        #[no_mangle]
+        pub unsafe extern "C-unwind" fn $name() -> u64 { $crate::effect($code, &[]) }
+
+        extern "C-unwind" fn $code(_: u64, _: u64) -> u64 { unsafe { $body } }
+    };
     ($name:ident, $code:ident($($arg:ident),+) $body:block) => {
         #[no_mangle]
         pub unsafe extern "C-unwind" fn $name($($arg: u64),+) -> u64 { $crate::effect($code, &[$($arg),+]) }

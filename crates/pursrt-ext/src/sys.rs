@@ -19,6 +19,7 @@ extern "C-unwind" {
     pub fn rt_effect(code: extern "C-unwind" fn(u64, u64) -> u64, caps: *const u64, n: u64) -> u64;
     pub fn rt_cap(f: u64, i: u64) -> u64;
     pub fn rt_uncaught(p: *const u8, n: u64) -> !;
+    pub fn rt_throw(p: *const u8, n: u64) -> !;
     pub fn rt_stats_from_here();
     pub fn rt_report_stats();
     pub fn rt_loop_started() -> u64;

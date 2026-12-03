@@ -2,6 +2,7 @@ target/
 examples/output/
 examples/.spago/
 examples/bin/
+examples/tmp/
 examples/bench/output/
 examples/bench/.spago/
 examples/bench/bin/

@@ -34,19 +34,6 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 /// Status, headers and body of a response.
 type Out = (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>);
 
-/// An owned reference to a value. Dropping it releases the reference.
-struct Own(u64);
-
-impl Own {
-    fn share(v: u64) -> Own { unsafe { inc(v) }; Own(v) }
-    fn raw(&self) -> u64 { self.0 }
-    fn into_raw(self) -> u64 { let v = self.0; std::mem::forget(self); v }
-}
-
-impl Drop for Own {
-    fn drop(&mut self) { unsafe { dec(self.0) } }
-}
-
 /// Labels of the request and response fields, in the order the compiler passes them.
 static mut LABELS: [u64; 7] = [0; 7];
 /// Respond callbacks by id: open until answered, then holding the response until its connection takes it, or

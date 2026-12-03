@@ -64,13 +64,13 @@ row() { # name url tag extra
     return
   fi
   compiles=yes
-  t0=$(now); timeout 120 $bin/pursc > $bin/pursc.out 2> /dev/null; code=$?; t1=$(now)
+  t0=$(now); (cd $dir && timeout 120 ../../../$bin/pursc) > $bin/pursc.out 2> /dev/null; code=$?; t1=$(now)
   ptime=$(secs $t0 $t1)
   t0=$(now); node_run $dir > $bin/node.out 2> /dev/null; local ncode=$?; t1=$(now)
   ntime=$(secs $t0 $t1)
   cmp -s $bin/pursc.out $bin/node.out && match=yes || match=no
   [ $code -eq $ncode ] && exit=yes || exit=no
-  $pursc $corefn -o $bin/checked --checked > /dev/null 2>&1 && PURSC_STATS=1 timeout 120 $bin/checked > /dev/null 2> $bin/stats.txt
+  $pursc $corefn -o $bin/checked --checked > /dev/null 2>&1 && (cd $dir && PURSC_STATS=1 timeout 120 ../../../$bin/checked) > /dev/null 2> $bin/stats.txt
   if grep -q "live at exit=0 " $bin/stats.txt; then leaks=none; else leaks=$(grep -o "live at exit=[-0-9]*" $bin/stats.txt | cut -d= -f2)" live"; k=$(grep -o "caught throws [0-9]*" $bin/stats.txt | cut -d' ' -f3); [ "${k:-0}" -gt 0 ] && leaks="$leaks after $k caught throws"; fi
   echo -e "$name\t$compiles\t$match\t$exit\t$leaks\t$ctime\t$ptime\t$ntime\t$missing" >> $rows
 }
