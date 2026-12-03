@@ -12,6 +12,8 @@ package:
     - prelude
     - strings
     - enums
+    - foldable-traversable
+    - parallel
 workspace:
   packageSet:
     registry: 77.10.1
