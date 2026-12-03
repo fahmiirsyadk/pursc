@@ -7,15 +7,15 @@
 
 ## Results (fah-void, 8 cores)
 
-These are compute benchmarks, median of 3. Node runs the `purs` JS output. purust is the earlier route that generates Rust source. The 3.1 changes (typed scalars, untagged Ints, borrowed parameters) cut Fib's instructions by 23%, and the rows below are from before them; see [CHANGELOG.md](CHANGELOG.md) for the instruction counts. The 3.2 changes (decision-tree matching, inlining of `balance`-sized functions) cut RBTree's instructions by 21% and Records' by 8%. In the 3.2 session under load, RBTree's wall median went from 1.36 s to 1.05 s and Records' from 1.34 s to 0.92 s; the table below predates 3.2.
+These are compute benchmarks, median of 3, measured after 3.2 at load average about 5. Node runs the `purs` JS output. purust is the earlier route that generates Rust source; its numbers come from its own results file. Instruction counts per milestone are in [CHANGELOG.md](CHANGELOG.md).
 
 | Program | pursc | Node | purust |
 |---|---|---|---|
-| Fib 32 | 0.06 s, 3 MB | 0.18 s, 57 MB | 0.02 s, 7 MB |
-| ListOps (2M) | **0.35 s, 63 MB** | 1.87 s, 455 MB | 0.71 s, 448 MB |
-| MapBench (300k) | 2.28 s, **20 MB** | 2.02 s, 231 MB | 3.03 s, 39 MB |
-| RBTree (1M) | 1.17 s, **47 MB** | 4.73 s, 244 MB | **0.70 s**, 67 MB |
-| Records (20M updates) | **1.08 s, 3 MB** | 1.10 s, 60 MB | 3.67 s, 7 MB |
+| Fib 32 | 0.05 s, 3 MB | 0.18 s, 57 MB | 0.02 s, 7 MB |
+| ListOps (2M) | **0.35 s, 62 MB** | 2.25 s, 451 MB | 0.71 s, 448 MB |
+| MapBench (300k) | **2.20 s, 20 MB** | 2.32 s, 230 MB | 3.03 s, 39 MB |
+| RBTree (1M) | 1.07–1.21 s, **47 MB** | 5.37 s, 244 MB | **0.70 s**, 67 MB |
+| Records (20M updates) | **0.90 s, 3 MB** | 1.26 s, 60 MB | 3.67 s, 7 MB |
 
 The HTTP server is one `Server.purs` program. Each server is pinned to cores 0–3 and wrk runs `-t2` on cores 6–7, 15 s per run. "pursc, 4 workers" is `PURSC_WORKERS=4`. "Node, 4 workers" is the same program through `node:cluster`, and node-es is purust's reference server.
 
