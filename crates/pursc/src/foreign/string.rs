@@ -5,9 +5,6 @@ use super::{Ext, Fx};
 use crate::corefn::Ex;
 use crate::lower::{imm, Op};
 
-/// Labels of the record `splitAt` returns, numbered after the Aff and array labels (the runtime reads them by these numbers).
-pub const LABELS: [&str; 2] = ["before", "after"];
-
 pub fn foreign(k: &str) -> Option<Fx> {
     Some(Fx::Op(match k {
         "Data.Eq.eqStringImpl" => Op::SEq,
@@ -58,6 +55,7 @@ pub const EXT: &[Ext] = &[
     ("Data.String.Common.toUpper", "rt_str_to_upper", 1, false),
     ("Data.String.Common.trim", "rt_str_trim", 1, false),
     ("Data.String.Common.joinWith", "rt_str_join_with", 2, false),
+    ("Data.Show.Generic.intercalate", "rt_str_join_with", 2, false),
 ];
 
 /// `toCharCode` is the identity on a Char, which is already its code unit.

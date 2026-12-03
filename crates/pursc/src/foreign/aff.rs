@@ -1,10 +1,6 @@
 //! `Effect.Aff` on the runtime's fiber loop (aff.rs), with the exceptions and `Partial` that go with it.
 use super::Ext;
 
-/// Labels that the runtime reads, registered first so that they have fixed numbers: the Fiber record's fields
-/// `run`, `kill`, `join`, `isSuspended`, then BracketConditions' `killed`, `failed`, `completed`.
-pub const LABELS: [&str; 7] = ["run", "kill", "join", "isSuspended", "killed", "failed", "completed"];
-
 pub const EXT: &[Ext] = &[
     ("Effect.Aff._pure", "rt_aff_pure", 1, false),
     ("Effect.Aff._throwError", "rt_aff_throw", 1, false),

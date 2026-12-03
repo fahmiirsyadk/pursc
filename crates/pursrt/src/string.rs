@@ -4,9 +4,6 @@
 use super::*;
 use std::borrow::Cow;
 
-/// Labels of the record `splitAt` returns: they follow `aff::LABELS` and `array::LABELS`, in the compiler's order.
-const BEFORE_L: u64 = imm(12);
-const AFTER_L: u64 = imm(13);
 const DOLLAR: u16 = b'$' as u16;
 
 /// The units of a string, borrowed.
@@ -97,7 +94,7 @@ unsafe fn array(xs: &[u64]) -> u64 {
 /// An Int or Char argument, which is an immediate.
 fn num(v: u64) -> i64 { v as i64 >> 1 }
 
-fn throw(msg: &str) -> ! {
+pub(crate) fn throw(msg: &str) -> ! {
     eprintln!("[pursc] uncaught exception: {msg}");
     std::process::exit(1)
 }
@@ -289,9 +286,9 @@ pub unsafe extern "C-unwind" fn rt_str_split_at(i: u64, s: u64) -> u64 {
     let len = units(s).len();
     let k = num(i).clamp(0, len as i64) as usize;
     let r = rt_alloc(REC, 4);
-    *r.add(1) = BEFORE_L;
+    *r.add(1) = label::BEFORE;
     *r.add(2) = sub(s, 0, k);
-    *r.add(3) = AFTER_L;
+    *r.add(3) = label::AFTER;
     *r.add(4) = sub(s, k, len);
     r as u64
 }

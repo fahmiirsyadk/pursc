@@ -8,9 +8,12 @@ use std::collections::HashSet;
 mod aff;
 mod array;
 mod buffer;
+#[allow(dead_code)]
+mod registry;
 mod effect;
 mod fs;
 mod http;
+mod lazy;
 mod node;
 mod nullable;
 mod number;
@@ -18,10 +21,9 @@ mod record;
 mod path;
 mod string;
 
+use registry::*;
+
 const CLASSES: usize = 16;
-/// Tags of record cells (`[label, value]` pairs) and boxed Numbers (one raw field, the f64 bits).
-pub const REC: u64 = 0xFFFE;
-const NUM: u64 = 0xFFD0;
 /// Free list heads per field count. Generated code pops/pushes these inline (see codegen).
 #[no_mangle]
 pub static mut FREE: [*mut u64; CLASSES] = [std::ptr::null_mut(); CLASSES];
@@ -35,16 +37,6 @@ static mut BASE: ([u64; 3], usize) = ([0; 3], 0);
 /// Heap cells made immortal as values of top-level constants.
 static mut ROOTS: Vec<*mut u64> = Vec::new();
 
-const CLO: u64 = 0xFFFF;
-const STR: u64 = 0xFFFD;
-/// Two-byte strings: the same cell with UTF-16 units (see string.rs).
-const WSTR: u64 = 0xFFFB;
-const ARR: u64 = 0xFFFC;
-/// Tag of buffer cells `[rc | BUF | 1 + bytes/8][byte length, raw][bytes...]`. Bytes are raw, never counted.
-const BUF: u64 = 0xFFF3;
-/// Mutable arrays: a buffer `[header][length, raw][capacity, raw][elements...]` and the wrapper that points at it.
-const STA: u64 = 0xFFF0;
-const STW: u64 = 0xFFF1;
 /// Reference count of static data and top-level constants. It never comes down to 1, so these cells are
 /// never freed and inc/dec on them need no check.
 const IMMORTAL: u32 = 1 << 30;
@@ -52,19 +44,41 @@ const IMMORTAL: u32 = 1 << 30;
 unsafe fn tag(p: *mut u64) -> u64 { (*p >> 32) & 0xFFFF }
 
 /// Words after the header. A string's count comes from its byte length, so it is not limited to 16 bits.
+#[inline(always)]
 unsafe fn fields(p: *mut u64) -> usize {
     match tag(p) {
-        STR | WSTR => 2 + ((1 + (tag(p) == WSTR) as usize) * *p.add(2) as usize).div_ceil(8),
-        BUF => 1 + (*p.add(1) as usize).div_ceil(8),
-        ARR => 1 + *p.add(1) as usize,
-        STA => 2 + *p.add(2) as usize,
+        STR | WSTR | BUF | ARR | STA => wide_fields(p),
         _ => (*p >> 48) as usize,
     }
 }
 
+/// The cell kinds whose word count is not in the header.
+#[cold]
+#[inline(never)]
+unsafe fn wide_fields(p: *mut u64) -> usize {
+    match tag(p) {
+        STR | WSTR => 2 + ((1 + (tag(p) == WSTR) as usize) * *p.add(2) as usize).div_ceil(8),
+        BUF => 1 + (*p.add(1) as usize).div_ceil(8),
+        ARR => 1 + *p.add(1) as usize,
+        _ => 2 + *p.add(2) as usize,
+    }
+}
+
 /// Indices of the reference-counted fields: a closure's code address and a string's bytes are raw.
+#[inline(always)]
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
-    match tag(p) { CLO | ARR => 2..=fields(p), STA => 3..=fields(p), STR | WSTR | NUM | BUF => 1..=0, _ => 1..=fields(p) }
+    match tag(p) {
+        CLO | ARR => 2..=fields(p),
+        STR | WSTR | NUM | BUF | STA => leaf_children(p),
+        _ => 1..=fields(p),
+    }
+}
+
+/// The cell kinds that are leaves or start their fields later than the generic cells do.
+#[cold]
+#[inline(never)]
+unsafe fn leaf_children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
+    match tag(p) { STA => 3..=fields(p), _ => 1..=0 }
 }
 
 unsafe fn immortal(p: *mut u64) -> bool { *(p as *mut u32) >= IMMORTAL / 2 }
@@ -93,6 +107,7 @@ unsafe fn get(n: usize) -> *mut u64 {
     p as *mut u64
 }
 
+#[inline(always)]
 unsafe fn put(p: *mut u64) {
     STATS[2] += 1;
     let n = fields(p);
@@ -100,6 +115,7 @@ unsafe fn put(p: *mut u64) {
 }
 
 /// Decrements every pointer field; cells reaching zero are queued (no recursion, so long lists are safe).
+#[inline(always)]
 unsafe fn release_children(p: *mut u64) {
     for i in children(p) {
         let f = *p.add(i);

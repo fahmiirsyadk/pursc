@@ -1,0 +1,32 @@
+//! `Data.Lazy`: a memoizing thunk cell `[rc | LAZY | 2][thunk, BUSY or UNIT once evaluated][value]`. `defer` keeps its
+//! thunk, and `force` runs it once, keeps the value in the cell and returns that value owned. A force from inside its own
+//! thunk ends the program, where the JavaScript version overflows the stack.
+use super::*;
+
+const BUSY: u64 = imm(1);
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_lazy_defer(thunk: u64) -> u64 {
+    inc(thunk);
+    let p = rt_alloc(LAZY, 2);
+    *p.add(1) = thunk;
+    *p.add(2) = UNIT;
+    p as u64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_lazy_force(l: u64) -> u64 {
+    let p = l as *mut u64;
+    match *p.add(1) {
+        BUSY => crate::string::throw("Data.Lazy.force: the thunk forces its own Lazy."),
+        st if st & 1 == 0 => {
+            *p.add(1) = BUSY;
+            *p.add(2) = rt_apply(st, UNIT);
+            *p.add(1) = UNIT;
+        }
+        _ => {}
+    }
+    let v = *p.add(2);
+    inc(v);
+    v
+}

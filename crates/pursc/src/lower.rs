@@ -101,18 +101,12 @@ pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
 pub const TRUE: i64 = imm(1);
 pub const FALSE: i64 = imm(0);
 pub const UNIT: i64 = imm(0);
-/// Tag of closure cells `[rc | CLO | 1 + ncaptured][code address, raw][captured...]`.
-pub const CLO: u16 = 0xFFFF;
-/// Tag of record cells `[rc | REC | 2n][label0, value0, label1, value1, ...]`; labels are immediates.
-pub const REC: u16 = 0xFFFE;
-/// Tag of one-byte string cells `[rc | STR | words][length in units, raw][capacity, raw][units, one byte each...]`.
-pub const STR: u16 = 0xFFFD;
-/// Tag of two-byte string cells, the same layout with UTF-16 units (every string of two-byte width has a unit of 256 or more).
-pub const WSTR: u16 = 0xFFFB;
-/// Tag of array cells `[rc | ARR | 1 + len][len raw][elements...]`.
-pub const ARR: u16 = 0xFFFC;
-/// Tag of boxed Numbers `[rc | NUM | 1][f64 bits, raw]`.
-pub const NUM: u16 = 0xFFD0;
+pub const CLO: u16 = crate::registry::CLO as u16;
+pub const REC: u16 = crate::registry::REC as u16;
+pub const STR: u16 = crate::registry::STR as u16;
+pub const WSTR: u16 = crate::registry::WSTR as u16;
+pub const ARR: u16 = crate::registry::ARR as u16;
+pub const NUM: u16 = crate::registry::NUM as u16;
 
 pub fn bx(t: T) -> Box<T> { Box::new(t) }
 
@@ -446,7 +440,7 @@ struct Lw {
 pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
-        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().chain(foreign::array::LABELS.iter()).chain(foreign::string::LABELS.iter()).chain(foreign::node::LABELS.iter()).enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
+        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, table: None, missing: BTreeSet::new(),
     };
@@ -505,7 +499,7 @@ pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
     if let Some(t) = lw.table {
         let mut labels: Vec<(String, i64)> = lw.labels.iter().map(|(s, &l)| (s.clone(), l)).collect();
         labels.sort();
-        let ws = labels.iter().flat_map(|(s, l)| [SVal::Ref(lw.str_static(&s.encode_utf16().collect::<Vec<u16>>())), SVal::Imm(imm(*l))]).collect();
+        let ws = labels.iter().flat_map(|(s, l)| [SVal::Ref(lw.str_static(&s.encode_utf16().collect::<Vec<u16>>())), SVal::Imm(*l)]).collect();
         lw.statics[t] = Static::Cell(REC, ws);
     }
     Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing })
@@ -517,8 +511,8 @@ impl Lw {
     fn bind(&mut self, b: &mut B, r: Rhs) -> V { let v = self.fresh(); b.push((v, r)); v }
 
     fn label(&mut self, s: &str) -> i64 {
-        let n = self.labels.len() as i64 + 1;
-        imm(*self.labels.entry(s.to_string()).or_insert(n))
+        let n = imm((crate::registry::DYNAMIC_LABELS as usize + self.labels.len() - crate::registry::label::ALL.len()) as i64);
+        *self.labels.entry(s.to_string()).or_insert(n)
     }
 
     fn vals(&mut self, es: &[Ex], env: &Env, b: &mut B) -> Result<Vec<V>> {
@@ -607,6 +601,7 @@ impl Lw {
     }
 
     fn resolve_global(&mut self, k: &str, args: Vec<Ex>) -> Result<Ex> {
+        if let (true, [Ex::Lit(Lit::Num(x))]) = (k.starts_with("Data.Ring.negate<"), args.as_slice()) { return Ok(Ex::Lit(Lit::Num(-x))) }
         match self.kind(k) {
             Kind::Val if !self.busy(k) => {
                 if let G::Alias(a) = self.global(k)? { return self.resolve(&rebuild(a, args)) }
@@ -1025,25 +1020,34 @@ impl Lw {
         caps
     }
 
-    /// Lifts a local function to a declaration of its own. Its free locals come first as parameters, so
-    /// saturated calls are direct and self tail calls become loops; `me` names the function inside its body.
-    fn lift(&mut self, me: Option<&str>, e: &Ex, env: &Env, b: &mut B) -> Result<Lfn> {
-        let (mut names, mut body) = (vec![], e);
-        while let Ex::Abs(x, inner) = body { names.push(x.clone()); body = inner; }
-        let mut bound: Vec<String> = me.map(String::from).into_iter().collect();
+    /// Lifts local functions to declarations of their own. A group of `rec` functions shares its free locals, which
+    /// come first as parameters of every member, so saturated calls are direct and self tail calls become loops.
+    fn lift(&mut self, fs: &[(String, Ex)], rec: bool, env: &Env, b: &mut B) -> Result<Vec<Lfn>> {
+        let names: Vec<String> = if rec { fs.iter().map(|f| f.0.clone()).collect() } else { vec![] };
         let mut fv = BTreeSet::new();
-        free(e, &mut bound, &mut fv);
+        for (_, e) in fs { free(e, &mut names.clone(), &mut fv) }
         let caps = self.captures(fv, env, b);
-        let idx = self.reserve();
-        let ar = caps.len() + names.len();
-        let params: Vec<V> = (0..ar).map(|_| self.fresh()).collect();
-        let mut inner = Env::new();
-        for ((n, _), &p) in caps.iter().zip(&params) { inner.insert(n.clone(), Local::Val(p)); }
-        if let Some(s) = me { inner.insert(s.to_string(), Local::Fn(Lfn { idx, caps: params[..caps.len()].to_vec(), ar })); }
-        for (x, &p) in names.iter().zip(&params[caps.len()..]) { inner.insert(x.clone(), Local::Val(p)); }
-        let t = self.tail(body, &inner, false)?;
-        self.funcs[idx] = Func { name: format!("pursc_local{idx}"), params, body: t, closure: false };
-        Ok(Lfn { idx, caps: caps.into_iter().map(|(_, v)| v).collect(), ar })
+        let capv: Vec<V> = caps.iter().map(|c| c.1).collect();
+        let idxs: Vec<usize> = fs.iter().map(|_| self.reserve()).collect();
+        let lfns: Vec<Lfn> = fs.iter().zip(&idxs).map(|((_, e), &idx)| {
+            let mut ar = capv.len();
+            let mut x = e;
+            while let Ex::Abs(_, body) = x { ar += 1; x = body; }
+            Lfn { idx, caps: capv.clone(), ar }
+        }).collect();
+        for ((_, e), lfn) in fs.iter().zip(&lfns) {
+            let params: Vec<V> = (0..lfn.ar).map(|_| self.fresh()).collect();
+            let mut scope = Env::new();
+            for ((n, _), &p) in caps.iter().zip(&params) { scope.insert(n.clone(), Local::Val(p)); }
+            if rec {
+                for ((n, _), g) in fs.iter().zip(&lfns) { scope.insert(n.clone(), Local::Fn(Lfn { caps: params[..capv.len()].to_vec(), ..g.clone() })); }
+            }
+            let (mut body, mut k) = (e, capv.len());
+            while let Ex::Abs(x, inner) = body { scope.insert(x.clone(), Local::Val(params[k])); k += 1; body = inner; }
+            let t = self.tail(body, &scope, false)?;
+            self.funcs[lfn.idx] = Func { name: format!("pursc_local{}", lfn.idx), params, body: t, closure: false };
+        }
+        Ok(lfns)
     }
 
     /// The code of a partially applied `c` that has `k` arguments: a closure taking the next argument.
@@ -1067,17 +1071,35 @@ impl Lw {
         idx
     }
 
-    /// `let` bindings in order. A recursive function binding may refer to itself.
+    /// `let` bindings in order. A recursive group of functions is lifted together, so its members may refer to each other.
     fn binds(&mut self, bs: &[(String, Ex, bool)], env: &Env, b: &mut B) -> Result<Env> {
         let mut env = env.clone();
-        for (n, e, rec) in bs {
-            let fun = if *rec && !matches!(e, Ex::Abs(..)) { self.recursive_fn(e)? } else { None };
-            let l = match (fun, e) {
-                (Some(f), _) => Local::Fn(self.lift(Some(n.as_str()), &f, &env, b)?),
-                (None, Ex::Abs(..)) => Local::Fn(self.lift(rec.then_some(n.as_str()), e, &env, b)?),
-                _ => Local::Val(self.val(e, &env, b)?),
-            };
-            env.insert(n.clone(), l);
+        let mut i = 0;
+        while i < bs.len() {
+            let end = if bs[i].2 { bs[i..].iter().position(|x| !x.2).map_or(bs.len(), |p| i + p) } else { i + 1 };
+            let group = &bs[i..end];
+            i = end;
+            let mut funs = vec![];
+            for (_, e, rec) in group {
+                funs.push(match e {
+                    Ex::Abs(..) => Some(e.clone()),
+                    _ if *rec => self.recursive_fn(e)?,
+                    _ => None,
+                });
+            }
+            if funs.iter().all(Option::is_some) {
+                let fs: Vec<(String, Ex)> = group.iter().zip(funs).filter_map(|((n, _, _), f)| Some((n.clone(), f?))).collect();
+                let lfns = self.lift(&fs, group[0].2, &env, b)?;
+                for ((n, _), l) in fs.iter().zip(lfns) { env.insert(n.clone(), Local::Fn(l)); }
+                continue;
+            }
+            for ((n, e, rec), f) in group.iter().zip(funs) {
+                let l = match f {
+                    Some(f) => Local::Fn(self.lift(&[(n.clone(), f)], *rec, &env, b)?.remove(0)),
+                    None => Local::Val(self.val(e, &env, b)?),
+                };
+                env.insert(n.clone(), l);
+            }
         }
         Ok(env)
     }
@@ -1088,10 +1110,18 @@ impl Lw {
         let mut r = self.resolve(e)?;
         loop {
             let (h, mut args) = spine(&r);
-            let Ex::Abs(x, body) = h else { break };
-            if args.is_empty() { break }
-            let a = args.remove(0);
-            r = rebuild(Ex::Let(vec![(x, a, false)], body), args);
+            r = match h {
+                Ex::Let(bs, body) if bs.iter().all(|b| !b.2 && matches!(b.1, Ex::Abs(..))) => {
+                    let mut m = HashMap::new();
+                    for (n, x, _) in bs { let x = subst(&x, &m); m.insert(n, x); }
+                    rebuild(subst(&body, &m), args)
+                }
+                Ex::Abs(x, body) if !args.is_empty() => {
+                    let a = args.remove(0);
+                    rebuild(Ex::Let(vec![(x, a, false)], body), args)
+                }
+                _ => break,
+            };
         }
         let (h, args) = spine(&r);
         let missing = match &h { Ex::Global(k) => match self.kind(k) { Kind::Fn(ar) => ar.saturating_sub(args.len()), _ => 0 }, _ => 0 };

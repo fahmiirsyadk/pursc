@@ -1,5 +1,5 @@
 //! Node's `fs` synchronous functions and `Stats`, implemented in pursrt's fs.rs. The option labels are registered in
-//! `node::LABELS`, so the runtime finds `encoding`, `recursive` and `force` at fixed numbers.
+//! the registry, so the runtime finds `encoding`, `recursive` and `force` at fixed numbers.
 use super::Ext;
 
 pub const EXT: &[Ext] = &[

@@ -4,7 +4,9 @@
 //! resumptions share it by reference count. The PureScript record `Fiber` holds the closures that drive it.
 use crate::effect::{attempt, cap, catching, effect, take_thrown};
 use crate::string::text;
-use crate::{dec, field, imm, inc, rt_alloc, rt_apply, tag, REC, TRUE, UNIT};
+use crate::registry::label;
+use crate::registry::*;
+use crate::{dec, field, imm, inc, rt_alloc, rt_apply, tag, TRUE, UNIT};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -12,32 +14,6 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::{oneshot, Notify};
 use tokio::task::LocalSet;
-
-const ERR: u64 = 0xFFD1;
-const FIBER: u64 = 0xFFD2;
-const PURE: u64 = 0xFFE0;
-const THROW: u64 = 0xFFE1;
-const CATCH: u64 = 0xFFE2;
-const SYNC: u64 = 0xFFE3;
-const ASYNC: u64 = 0xFFE4;
-const BIND: u64 = 0xFFE5;
-const BRACKET: u64 = 0xFFE6;
-const FORK: u64 = 0xFFE7;
-const CONS: u64 = 0xFFE8;
-const RESUME: u64 = 0xFFE9;
-const RELEASE: u64 = 0xFFEA;
-const FINALIZER: u64 = 0xFFEB;
-const FINALIZED: u64 = 0xFFEC;
-const JOIN: u64 = 0xFFED;
-
-/// Labels of the Fiber and BracketConditions records, pre-registered by the compiler in this order.
-const RUN_L: u64 = imm(1);
-const KILL_L: u64 = imm(2);
-const JOIN_L: u64 = imm(3);
-const SUSP_L: u64 = imm(4);
-const KILLED: u64 = imm(5);
-const FAILED: u64 = imm(6);
-const COMPLETED_L: u64 = imm(7);
 
 const NIL: u64 = UNIT;
 const LEFT: u64 = 0;
@@ -192,10 +168,10 @@ impl Fib {
     unsafe fn record(&self) -> Own {
         let p = rt_alloc(REC, 8);
         let fields = [
-            (RUN_L, clo(run_m, &[self.p()])),
-            (KILL_L, clo(kill1, &[self.p()])),
-            (JOIN_L, clo(join1, &[self.p()])),
-            (SUSP_L, clo(susp, &[self.p()])),
+            (label::RUN, clo(run_m, &[self.p()])),
+            (label::KILL, clo(kill1, &[self.p()])),
+            (label::JOIN, clo(join1, &[self.p()])),
+            (label::IS_SUSPENDED, clo(susp, &[self.p()])),
         ];
         for (i, (l, v)) in fields.into_iter().enumerate() {
             *p.add(1 + 2 * i) = l;
@@ -678,7 +654,7 @@ pub unsafe extern "C-unwind" fn rt_aff_async(f: u64) -> u64 { node(ASYNC, [Own::
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_aff_bracket(acq: u64, opts: u64, k: u64) -> u64 {
-    let fs = [Own::share(acq), Own::share(field(opts, KILLED)), Own::share(field(opts, FAILED)), Own::share(field(opts, COMPLETED_L)), Own::share(k)];
+    let fs = [Own::share(acq), Own::share(field(opts, label::KILLED)), Own::share(field(opts, label::FAILED)), Own::share(field(opts, label::COMPLETED)), Own::share(k)];
     node(BRACKET, fs).into_raw()
 }
 

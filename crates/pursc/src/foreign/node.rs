@@ -1,8 +1,5 @@
-//! Node's `path` and `process` modules, implemented in pursrt's node.rs. `LABELS` are the record labels the runtime
-//! builds, registered after the Aff, array and string labels so that their numbers are fixed.
+//! Node's `path` and `process` modules, implemented in pursrt's node.rs.
 use super::Ext;
-
-pub const LABELS: [&str; 8] = ["root", "dir", "base", "ext", "name", "encoding", "recursive", "force"];
 
 pub const EXT: &[Ext] = &[
     ("Node.Path.normalize", "rt_path_normalize", 1, false),
