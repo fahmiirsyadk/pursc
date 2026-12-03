@@ -7,7 +7,7 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 4.1a: Effect, Ref, ST, exceptions, assert, console, ParAff (`TBD`)
+## 4.1a: Effect, Ref, ST, exceptions, assert, console, Record.Unsafe (`1ab1e64`)
 
 - **Effects as arguments.** A foreign that returns an `Effect` takes its `unit` as one more argument. Applied to its other arguments it is a closure, so `Effect` values, `ST` values and partial applications share one path. The runtime op does the work when the closure runs.
 - **Ref and ST.** `Effect.Ref` and `Control.Monad.ST.Internal` share the representation: a ref cell with one field. `ST` `write` returns the value, as in its JS. `modifyImpl` is an expression over `read` and `write`. `ST`'s `pure_`, `bind_`, `while`, `for` and `run` reuse the `Effect` ops, and `map_` and `run` are shims.
