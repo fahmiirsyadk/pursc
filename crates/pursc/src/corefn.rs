@@ -4,7 +4,7 @@ use serde_json::Value as J;
 use std::{collections::HashSet, path::Path};
 
 #[derive(Clone, Debug)]
-pub enum Lit { Int(i64), Bool(bool), Str(String), Other(String) }
+pub enum Lit { Int(i64), Num(f64), Bool(bool), Str(String), Other(String) }
 
 /// Globals are module-qualified (`Data.Semiring.add`); locals are plain names.
 #[derive(Clone, Debug)]
@@ -96,6 +96,7 @@ fn binds(j: &J) -> Result<Vec<(String, Ex, bool)>> {
 fn lit(j: &J) -> Result<Lit> {
     Ok(match j["literalType"].as_str() {
         Some("IntLiteral") => Lit::Int(j["value"].as_i64().ok_or_else(|| anyhow!("int"))?),
+        Some("NumberLiteral") => Lit::Num(j["value"].as_f64().ok_or_else(|| anyhow!("number"))?),
         Some("BooleanLiteral") => Lit::Bool(j["value"].as_bool().ok_or_else(|| anyhow!("bool"))?),
         Some("StringLiteral") => Lit::Str(s(&j["value"])?),
         t => Lit::Other(t.unwrap_or_default().trim_end_matches("Literal").to_string()),

@@ -1,12 +1,15 @@
 package:
   name: pursc-examples
   dependencies:
-    - prelude
-    - effect
+    - aff
     - console
+    - datetime
+    - effect
+    - exceptions
     - lists
     - maybe
     - ordered-collections
+    - prelude
 workspace:
   packageSet:
     registry: 77.10.1

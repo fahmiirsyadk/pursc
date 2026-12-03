@@ -1,40 +1,53 @@
-//! `Pursc.HTTP.serve`: an HTTP/1 server on hyper, driven by tokio's current-thread runtime on the program's
-//! thread. Only that thread touches PureScript values: a request is read off the socket, turned into a
-//! record and handled synchronously, and its response is copied out before the connection task awaits again.
-//! With `PURSC_WORKERS` > 1 the program runs as that many such servers, one per process, each with its own heap.
-use crate::{bytes, cap, dec, effect, elems, fields, inc, new_str, report_stats, rt_alloc, rt_apply, stats_from_here, UNIT};
-use http_body_util::{BodyExt, Full};
+//! `Pursc.HTTP`: an HTTP/1 server on hyper, on the program's event loop (see aff.rs). `serve` answers synchronously
+//! from its handler's effect. `serveAsync` hands the handler a respond callback, and the connection waits on a
+//! oneshot until the callback runs, which can be after the handler awaits. Only the program's thread touches
+//! PureScript values: a request is read off the socket, turned into a record and handled there, and its response is
+//! copied out before the connection task awaits again. With `PURSC_WORKERS` > 1 the program runs as that many such
+//! servers, one per process, each with its own heap.
+use crate::aff::{block_on, spawn, started, Own};
+use crate::{bytes, cap, dec, effect, elems, field, imm, inc, new_str, report_stats, rt_alloc, rt_apply, stats_from_here, REC, UNIT};
+use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
-use hyper::header::CONNECTION;
+use hyper::client::conn::http1 as client;
+use hyper::header::{CONNECTION, HOST};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use socket2::{Domain, Socket, Type};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io;
 use std::net::{SocketAddr, TcpListener as StdListener};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
-use tokio::net::TcpListener;
-use tokio::sync::Notify;
-use tokio::task::{spawn_local, LocalSet};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{oneshot, Notify};
+use tokio::task::spawn_local;
 
-const REC: u64 = 0xFFFE;
 const MAX_WORKERS: usize = 64;
 /// Pids of the forked workers, zeroed once reaped, so the signal handler only signals live workers.
 static KIDS: [AtomicI32; MAX_WORKERS] = [const { AtomicI32::new(0) }; MAX_WORKERS];
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
-/// Labels of the request fields and response fields, in the order the compiler passes them.
+/// Status, headers and body of a response.
+type Out = (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>);
+
+/// Labels of the request and response fields, in the order the compiler passes them.
+static mut LABELS: [u64; 7] = [0; 7];
+/// Respond callbacks still waiting for their connection, by id.
+static mut RESPONDERS: Option<HashMap<i64, oneshot::Sender<Out>>> = None;
+static mut NEXT_ID: i64 = 0;
+
 struct Server {
     handler: u64,
-    labels: [u64; 7],
     served: Cell<u64>,
+    open: Cell<usize>,
     max: u64,
     stop: Notify,
+    asynchronous: bool,
 }
 
 #[no_mangle]
@@ -42,38 +55,58 @@ pub unsafe extern "C" fn rt_serve(port: u64, handler: u64, method: u64, path: u6
     effect(serve_code, &[port, handler, method, path, body, status, headers, name, value])
 }
 
-/// Serves on 127.0.0.1 until this worker has answered `PURSC_MAX_REQUESTS` requests (forever when unset).
+#[no_mangle]
+pub unsafe extern "C" fn rt_serve_async(port: u64, handler: u64, method: u64, path: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
+    effect(serve_async_code, &[port, handler, method, path, body, status, headers, name, value])
+}
+
+extern "C" fn serve_code(f: u64, _: u64) -> u64 {
+    unsafe { serve(f, false) }
+    UNIT
+}
+
+extern "C" fn serve_async_code(f: u64, _: u64) -> u64 {
+    unsafe { serve(f, true) }
+    UNIT
+}
+
+/// Serves on 127.0.0.1 until this worker has answered `PURSC_MAX_REQUESTS` requests (forever when unset), and no
+/// connection of it is still open.
 ///
 /// With N workers, all N listeners are bound with SO_REUSEPORT before the first fork, so the port never closes
 /// and the kernel spreads new connections over the live listeners by hash. Forking is safe here because the
 /// program thread is the only thread that allocates or prints, and the main thread only waits in join, so no
-/// lock is held by a thread the child lacks. Each child keeps its own listener, serves, reports its stats and
-/// exits, so it never returns into the program. The parent is worker 0 and returns once every worker is reaped.
-extern "C" fn serve_code(f: u64, _: u64) -> u64 {
-    unsafe {
-        let port = (cap(f, 0) as i64 >> 1) as u16;
-        let max = std::env::var("PURSC_MAX_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(u64::MAX);
-        let server = Rc::new(Server { handler: cap(f, 1), labels: std::array::from_fn(|i| cap(f, 2 + i)), served: Cell::new(0), max, stop: Notify::new() });
-        let n = workers();
-        let mut listeners = (0..n).map(|_| listener(port, n > 1)).collect::<io::Result<Vec<_>>>().expect("binding the port");
-        let parent = std::process::id() as i32;
-        let mut me = 0;
-        for i in 1..n {
-            match libc::fork() {
-                0 => { me = i; break }
-                pid if pid < 0 => panic!("fork: {}", io::Error::last_os_error()),
-                pid => KIDS[i - 1].store(pid, Ordering::SeqCst),
-            }
-        }
-        let mine = listeners.swap_remove(me);
-        listeners.clear();
-        if me > 0 { become_worker(parent) }
-        let watcher = (me == 0 && n > 1).then(|| { stop_on_signal(); thread::spawn(move || watch(n - 1)) });
-        run(server, mine);
-        if me > 0 { report_stats(); std::process::exit(0) }
-        if let Some(w) = watcher { let _ = w.join(); }
+/// lock is held by a thread the child lacks. The event loop must not exist yet, since its epoll instance would be
+/// shared with the children. Each child keeps its own listener, serves, reports its stats and exits, so it never
+/// returns into the program. The parent is worker 0 and returns once every worker is reaped.
+unsafe fn serve(f: u64, asynchronous: bool) {
+    let port = (cap(f, 0) as i64 >> 1) as u16;
+    let max = std::env::var("PURSC_MAX_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(u64::MAX);
+    let labels: [u64; 7] = std::array::from_fn(|i| cap(f, 2 + i));
+    LABELS = labels;
+    let server = Rc::new(Server { handler: cap(f, 1), served: Cell::new(0), open: Cell::new(0), max, stop: Notify::new(), asynchronous });
+    let n = workers();
+    if n > 1 && started() {
+        eprintln!("[pursc] start async work after serve, not before: workers fork from the program's thread");
+        std::process::exit(1)
     }
-    UNIT
+    let mut listeners = (0..n).map(|_| listener(port, n > 1)).collect::<io::Result<Vec<_>>>().expect("binding the port");
+    let parent = std::process::id() as i32;
+    let mut me = 0;
+    for i in 1..n {
+        match libc::fork() {
+            0 => { me = i; break }
+            pid if pid < 0 => panic!("fork: {}", io::Error::last_os_error()),
+            pid => KIDS[i - 1].store(pid, Ordering::SeqCst),
+        }
+    }
+    let mine = listeners.swap_remove(me);
+    listeners.clear();
+    if me > 0 { become_worker(parent) }
+    let watcher = (me == 0 && n > 1).then(|| { stop_on_signal(); thread::spawn(move || watch(n - 1)) });
+    run(server, mine);
+    if me > 0 { report_stats(); std::process::exit(0) }
+    if let Some(w) = watcher { let _ = w.join(); }
 }
 
 /// Workers to run: `PURSC_WORKERS`, else one per core, within 1..=MAX_WORKERS. Only Linux forks: elsewhere the
@@ -130,10 +163,7 @@ fn watch(workers: usize) {
     }
 }
 
-fn run(server: Rc<Server>, listener: StdListener) {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().expect("tokio runtime");
-    rt.block_on(LocalSet::new().run_until(accept(listener, server)));
-}
+fn run(server: Rc<Server>, listener: StdListener) { block_on(accept(listener, server)) }
 
 async fn accept(listener: StdListener, server: Rc<Server>) {
     let listener = TcpListener::from_std(listener).expect("listening");
@@ -143,9 +173,11 @@ async fn accept(listener: StdListener, server: Rc<Server>) {
                 let Ok((stream, _)) = conn else { continue };
                 let _ = stream.set_nodelay(true);
                 let server = server.clone();
+                server.open.set(server.open.get() + 1);
                 spawn_local(async move {
                     let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), service_fn(|req| request(server.clone(), req))).await;
-                    if server.served.get() >= server.max { server.stop.notify_one() }
+                    server.open.set(server.open.get() - 1);
+                    if server.served.get() >= server.max && server.open.get() == 0 { server.stop.notify_one() }
                 });
             }
             _ = server.stop.notified() => return,
@@ -153,20 +185,25 @@ async fn accept(listener: StdListener, server: Rc<Server>) {
     }
 }
 
-/// Reads the body, then answers synchronously. The request that reaches `max` closes its connection, so the
-/// accept loop can stop once that connection has been written.
+/// Reads the body, then answers. The request that reaches `max` closes its connection.
 async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = req.into_parts();
     let Ok(body) = body.collect().await else { return Ok(respond(400, vec![], vec![], false)) };
     let served = server.served.get() + 1;
     server.served.set(served);
-    let (status, headers, out) = unsafe { call(&server, parts.method.as_str(), parts.uri.path(), &body.to_bytes()) };
+    let (method, path, body) = (parts.method.as_str(), parts.uri.path(), body.to_bytes());
+    let (status, headers, out) = if server.asynchronous {
+        let (tx, rx) = oneshot::channel();
+        unsafe { call_async(&server, tx, method, path, &body) };
+        rx.await.unwrap_or((500, vec![], b"Internal Server Error".to_vec()))
+    } else {
+        unsafe { call(&server, method, path, &body) }
+    };
     Ok(respond(status, headers, out, served == server.max))
 }
 
-/// Builds the request record, runs the handler's effect, and copies the response fields out.
-unsafe fn call(server: &Server, method: &str, path: &str, body: &[u8]) -> (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>) {
-    let [m, p, b, st, hs, nm, vl] = server.labels;
+unsafe fn request_record(method: &str, path: &str, body: &[u8]) -> u64 {
+    let [m, p, b, ..] = LABELS;
     let req = rt_alloc(REC, 6);
     *req.add(1) = m;
     *req.add(2) = new_str(&[method.as_bytes()]);
@@ -174,20 +211,53 @@ unsafe fn call(server: &Server, method: &str, path: &str, body: &[u8]) -> (u16, 
     *req.add(4) = new_str(&[path.as_bytes()]);
     *req.add(5) = b;
     *req.add(6) = new_str(&[body]);
-    inc(server.handler);
-    let res = rt_apply(rt_apply(server.handler, req as u64), UNIT);
-    let status = (field(res, st) as i64 >> 1) as u16;
-    let headers = elems(field(res, hs)).iter().map(|&h| (bytes(field(h, nm)).to_vec(), bytes(field(h, vl)).to_vec())).collect();
-    let out = bytes(field(res, b)).to_vec();
-    dec(res);
-    (status, headers, out)
+    req as u64
 }
 
-/// The value of `label` in record `r`, which is borrowed.
-unsafe fn field(r: u64, label: u64) -> u64 {
-    let p = r as *mut u64;
-    let pairs = std::slice::from_raw_parts(p.add(1), fields(p));
-    pairs.chunks_exact(2).find(|c| c[0] == label).map(|c| c[1]).expect("record field")
+/// Builds the request record, runs the handler's effect, and copies the response fields out.
+unsafe fn call(server: &Server, method: &str, path: &str, body: &[u8]) -> Out {
+    let req = request_record(method, path, body);
+    inc(server.handler);
+    let res = rt_apply(rt_apply(server.handler, req), UNIT);
+    let out = response(res);
+    dec(res);
+    out
+}
+
+/// Runs the handler with a respond callback that sends its response to `tx`.
+unsafe fn call_async(server: &Server, tx: oneshot::Sender<Out>, method: &str, path: &str, body: &[u8]) {
+    let req = request_record(method, path, body);
+    let id = NEXT_ID + 1;
+    NEXT_ID = id;
+    RESPONDERS.get_or_insert_with(HashMap::new).insert(id, tx);
+    let respond = effect(respond_code, &[imm(id)]);
+    inc(server.handler);
+    let eff = rt_apply(rt_apply(server.handler, req), respond);
+    dec(rt_apply(eff, UNIT));
+}
+
+extern "C" fn respond_code(f: u64, res: u64) -> u64 {
+    unsafe {
+        let res = Own(res);
+        effect(respond_eff, &[cap(f, 0), res.raw()])
+    }
+}
+
+extern "C" fn respond_eff(f: u64, _: u64) -> u64 {
+    unsafe {
+        let id = cap(f, 0) as i64 >> 1;
+        let Some(tx) = RESPONDERS.as_mut().and_then(|m| m.remove(&id)) else { return UNIT };
+        let _ = tx.send(response(cap(f, 1)));
+        UNIT
+    }
+}
+
+/// Reads status, headers and body of a response record, which is borrowed.
+unsafe fn response(res: u64) -> Out {
+    let [_, _, b, st, hs, nm, vl] = LABELS;
+    let status = (field(res, st) as i64 >> 1) as u16;
+    let headers = elems(field(res, hs)).iter().map(|&h| (bytes(field(h, nm)).to_vec(), bytes(field(h, vl)).to_vec())).collect();
+    (status, headers, bytes(field(res, b)).to_vec())
 }
 
 fn respond(status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>, body: Vec<u8>, close: bool) -> Response<Full<Bytes>> {
@@ -199,4 +269,38 @@ fn respond(status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>, body: Vec<u8>, close: 
         *r.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
         r
     })
+}
+
+/// `fetchText url`, with `ok` and `err` taking the body or the failure message as strings.
+#[no_mangle]
+pub unsafe extern "C" fn rt_fetch_text(url: u64, ok: u64, err: u64) -> u64 { effect(fetch_code, &[url, ok, err]) }
+
+extern "C" fn fetch_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        let url = String::from_utf8_lossy(bytes(cap(f, 0))).into_owned();
+        let (ok, err) = (Own::share(cap(f, 1)), Own::share(cap(f, 2)));
+        spawn(async move {
+            let (k, text) = match fetch_text(&url).await {
+                Ok(body) => (ok, body),
+                Err(msg) => (err, msg.into_bytes()),
+            };
+            let s = Own(new_str(&[&text]));
+            dec(rt_apply(rt_apply(k.into_raw(), s.into_raw()), UNIT));
+        });
+        UNIT
+    }
+}
+
+/// GET of an `http://` URL, on this thread's event loop.
+async fn fetch_text(url: &str) -> Result<Vec<u8>, String> {
+    let rest = url.strip_prefix("http://").ok_or("only http:// URLs are supported")?;
+    let (host, path) = rest.split_once('/').map_or((rest, "/".to_string()), |(h, p)| (h, format!("/{p}")));
+    let addr = if host.contains(':') { host.to_string() } else { format!("{host}:80") };
+    let stream = TcpStream::connect(&addr).await.map_err(|e| e.to_string())?;
+    let (mut sender, conn) = client::handshake(TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
+    spawn_local(async move { let _ = conn.await; });
+    let req = Request::get(path).header(HOST, host).header(CONNECTION, "close").body(Empty::<Bytes>::new()).map_err(|e| e.to_string())?;
+    let res = sender.send_request(req).await.map_err(|e| e.to_string())?;
+    let body = res.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
+    Ok(body.to_vec())
 }

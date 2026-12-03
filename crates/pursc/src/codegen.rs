@@ -66,7 +66,8 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         s.returns.push(AbiParam::new(I64));
         s
     };
-    let rt = RUNTIME.iter().map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, *a))).collect::<Result<Vec<_>, _>>()?;
+    let names = RUNTIME.iter().copied().chain(EXT.iter().map(|e| (e.1, e.2 + if e.3 { SERVE_LABELS.len() } else { 0 })));
+    let rt = names.map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, a))).collect::<Result<Vec<_>, _>>()?;
     let fns = p.funcs.iter().map(|f| {
         let link = if f.name == "pursc_main" { Linkage::Export } else { Linkage::Local };
         m.declare_function(&f.name, link, &sig(&m, f.params.len()))
@@ -577,6 +578,7 @@ impl Cg<'_, '_> {
             Op::ArrEq => self.rt(ARR_EQ, x),
             Op::ArrOrd => self.rt(ARR_ORD, x),
             Op::Serve => self.rt(SERVE, x),
+            Op::Ext(i) => self.rt(RUNTIME.len() + i, x),
             Op::ALen => {
                 let n = self.b.ins().load(I64, F, x[0], 8);
                 let n = self.b.ins().ishl_imm_s(n, 1);

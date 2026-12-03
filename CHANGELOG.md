@@ -7,6 +7,15 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 2.3: async handlers with Aff (`TBD`)
+
+- `Effect.Aff` from the unmodified `aff` package runs on the program's event loop. `aff.rs` implements its foreign imports: Aff.js's fiber state machine ported over heap cells, with timers on tokio, `makeAff`, `bracket`, `forkAff`, `joinFiber` and `killFiber`. Not implemented: `parallel`/`sequential`, `supervise`, `throwException`, and Number arithmetic (literals and `delay` work).
+- `Pursc.HTTP.serveAff` takes an `Aff` handler, and an uncaught error becomes a 500. `fetchText` is an `Aff` GET of an `http://` URL. `serve` stays synchronous.
+- `AffTests.purs` matches Node byte for byte, and `--checked` reports 0 live cells. These checks found a leak in the delay cancel path (aborting the task left its guard unrun) and an interrupt cell that a closure ignored.
+- `server-test.sh` hits `/`, `/work`, `/sleep`, `/proxy` and `/par` on both servers with 1 and 4 workers.
+- `/` at 50 connections: the Aff server on one worker answers 10,943 req/s against Node's 6,228. The Aff path costs about 3 times the synchronous `/`.
+- A same-session A/B against 2.2 under load shows the synchronous `/` and `/work` within noise (medians of three: `/` 15.6k vs 17.2k req/s at 1 worker, 21.8k vs 20.1k at 4; `/work` 1.22k vs 1.11k at 1, 3.13k vs 3.15k at 4).
+
 ## 2.2: multi-core serving (`4b60260`)
 
 - `Pursc.HTTP.serve` runs one worker process per core (`PURSC_WORKERS`, default the core count, at most 64). The port is bound once per worker with SO_REUSEPORT before the first fork, so the kernel spreads connections over the workers with no dispatcher. Each worker is the 2.1 server on its own heap, so RC stays non-atomic and the generated fast paths are unchanged.

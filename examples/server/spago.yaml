@@ -1,8 +1,11 @@
 package:
   name: pursc-server
   dependencies:
-    - prelude
+    - aff
+    - datetime
     - effect
+    - exceptions
+    - prelude
 workspace:
   packageSet:
     registry: 77.10.1

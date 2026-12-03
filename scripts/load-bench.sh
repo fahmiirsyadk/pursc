@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Load test of examples/server: pursc with PURSC_WORKERS=1 and 4, the same Server.purs on Node (examples/server/main.mjs,
-# Pursc.HTTP's HTTP.js) with one process and with 4 workers through node:cluster, and purust's node-es reference server
-# when NODE_ES names it. Each server is pinned to cores 0-3 and wrk runs -t2 on cores 6-7 for D seconds (default 15) per
+# Load test of examples/server. The synchronous Server.purs: pursc with PURSC_WORKERS=1 and 4, the same program on Node
+# (examples/server/main.mjs, Pursc.HTTP's HTTP.js) with one process and with 4 workers through node:cluster, and
+# purust's node-es reference server when NODE_ES names it. Then the AsyncServer.purs (serveAff) on the same four
+# variants, with routes that await: /sleep holds each request for 10 ms, /proxy fetches the server's own /. Each server is pinned to cores 0-3 and wrk runs -t2 on cores 6-7 for D seconds (default 15) per
 # run. CPU and RSS cover the whole process tree; PSS comes from smaps_rollup. Prints and saves CSV to
 # examples/server/bin/load-results.csv.
 # Needs: cargo, purs 0.15 and spago on PATH, wrk, node, curl, taskset. Run inside `nix shell nixpkgs#wrk nixpkgs#nodejs_24 nixpkgs#curl`.
@@ -13,6 +14,7 @@ cargo build --release -q
 (cd examples/server && spago build -q)
 mkdir -p examples/server/bin
 target/release/pursc examples/server/output/Server/corefn.json -o examples/server/bin/server
+target/release/pursc examples/server/output/AsyncServer/corefn.json -o examples/server/bin/async
 csv=examples/server/bin/load-results.csv
 tree() { # pid, then every descendant
   local c
@@ -72,5 +74,12 @@ run() { # variant path conns cmd...
     run node-1 "$1" "$2" node examples/server/main.mjs
     run node-cluster4 "$1" "$2" env PURSC_WORKERS=4 node examples/server/main.mjs
     if [ -n "$ES" ]; then run node-es "$1" "$2" node "$ES"; fi
+  done
+  for cfg in "/ 50" "/sleep 200" "/proxy 50"; do
+    set -- $cfg
+    run async-pursc-1 "$1" "$2" env PURSC_WORKERS=1 examples/server/bin/async
+    run async-pursc-4 "$1" "$2" env PURSC_WORKERS=4 examples/server/bin/async
+    run async-node-1 "$1" "$2" node examples/server/main-async.mjs
+    run async-node-cluster4 "$1" "$2" env PURSC_WORKERS=4 node examples/server/main-async.mjs
   done
 } | tee $csv

@@ -38,6 +38,16 @@ Memory, summed over every process of the variant. PSS counts shared pages once, 
 
 wrk limits the `/` rows. `wrk -t2` used 191% of its two cores while pursc with 4 workers was running, so it was saturated before the server was. With wrk on cores 4–7 (`-t4`, 200 connections, server still on 0–3), one worker reaches 50,159 req/s and four reach 77,712 req/s, p99 6.8 ms and 7.7 ms. On the CPU-bound `/work` route, four workers reach 2.8 times one worker's throughput.
 
+Async handlers, `AsyncServer.purs` with `serveAff`. `/sleep` holds each request for 10 ms, and `/proxy` fetches the server's own `/`. These ran in the same session as the rows above, under the same load, so compare within this table only.
+
+| Route | pursc, 1 worker | pursc, 4 workers | Node, 1 process | Node, 4 workers |
+|---|---|---|---|---|
+| `/`, 50 | 10,943 req/s, p99 21 ms | 13,555 req/s, p99 25 ms | 6,228 req/s, p99 549 ms | 8,706 req/s, p99 43 ms |
+| `/sleep`, 200 | 7,235 req/s, p99 73 ms | 9,380 req/s, p99 47 ms | 7,364 req/s, p99 353 ms | 12,646 req/s, p99 279 ms |
+| `/proxy`, 50 | 4,138 req/s, p99 30 ms | 3,985 req/s, p99 44 ms | 697 req/s, p99 890 ms | 1,099 req/s, p99 515 ms |
+
+The Aff handler costs about three times the synchronous `/` (33,461 req/s with one worker in this session). `/proxy` is latency-bound: four workers each run at about a quarter of their CPU and do no better than one.
+
 Binary sizes: the hello program is 0.37 MB and the server is 0.78 MB, both stripped.
 
 ## Quick start
@@ -48,10 +58,10 @@ You need `cargo` and `cc`. The examples also need `purs` 0.15 and `spago`, plus 
 cargo build --release
 cd examples && spago build && cd ..
 target/release/pursc examples/output/Tests/corefn.json -o tests --time && ./tests
-scripts/test.sh          # Tests.purs output must match Node byte for byte, and a --checked build must leak 0 cells
+scripts/test.sh          # Tests.purs and AffTests.purs output must match Node byte for byte, and a --checked build must leak 0 cells
 scripts/bench-suite.sh   # the six benchmark programs: pursc vs Node, median of 3, outputs diffed, leaks checked
-scripts/server-test.sh   # the HTTP server with 1 and 4 workers: both routes, each worker stops after 4 requests, leaks 0 cells
-scripts/load-bench.sh    # the wrk load test: pursc with 1 and 4 workers, the same program on Node with 1 and 4, and node-es (set NODE_ES)
+scripts/server-test.sh   # the sync and async HTTP servers with 1 and 4 workers: every route, each worker stops after 4 answers, leaks 0 cells
+scripts/load-bench.sh    # the wrk load test: the sync and async servers on pursc with 1 and 4 workers and on Node with 1 and 4, and node-es (set NODE_ES)
 ```
 
 Flags:
@@ -65,11 +75,12 @@ Flags:
 - **Functions:** closures, partial application, and local recursive functions.
 - **Type classes:** user and Prelude classes, derived `Eq`/`Ord`/`Functor`, superclasses and constrained instances.
 - **Data:** `Int`, `Boolean`, records, ADTs, UTF-8 strings, Prelude-level arrays, and top-level constants.
-- **Effects:** `Effect`, and an HTTP server through `Pursc.HTTP.serve`, one worker process per core (`PURSC_WORKERS` sets the count).
+- **Effects:** `Effect`, and `Aff` from the unmodified `aff` package (`pure`/`bind`, `delay`, `forkAff`/`joinFiber`, `killFiber`, `bracket`, `attempt`, `makeAff`) on one event loop per worker.
+- **HTTP:** `Pursc.HTTP.serve` answers synchronously, `serveAff` takes an `Aff` handler, and `fetchText` is an `Aff` GET of an `http://` URL. Each runs one worker process per core (`PURSC_WORKERS` sets the count).
 
 Not yet:
-- `Number` and `Char`.
-- `Aff` and async handlers.
+- `Number` arithmetic and `Char`. Number literals and `delay` work.
+- `parallel`/`sequential`, `supervise`, `throwException`.
 - `Data.Array` functions.
 - String functions that depend on UTF-16.
 - Mutually recursive local functions.

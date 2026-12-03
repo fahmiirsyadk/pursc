@@ -20,7 +20,8 @@ flowchart LR
 | [pursc/src/rc.rs](../crates/pursc/src/rc.rs) | Inserts every reference count increment and decrement at compile time. |
 | [pursc/src/codegen.rs](../crates/pursc/src/codegen.rs) | Emits a Cranelift object. Allocation, refcounting and record access are inline machine code. |
 | [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, strings, arrays, `Effect` foreigns, and a 1 GB-stack main thread. |
-| [pursrt/src/http.rs](../crates/pursrt/src/http.rs) | `Pursc.HTTP.serve`: hyper and tokio, one process per worker. |
+| [pursrt/src/http.rs](../crates/pursrt/src/http.rs) | `Pursc.HTTP.serve` and `serveAsync`: hyper and tokio, one process per worker, and the `fetchText` client. |
+| [pursrt/src/aff.rs](../crates/pursrt/src/aff.rs) | `Aff` from the `aff` package: the fiber run loop, the event loop, timers. |
 
 ## Lowering
 
@@ -56,6 +57,9 @@ Every value is one 64-bit word:
 | Record `0xFFFE` | `[label, value]` pairs. An accessor first probes the slot where its label was last found, then scans inline. |
 | String `0xFFFD` | `[length][capacity][UTF-8 bytes]` |
 | Array `0xFFFC` | `[length][elements…]` |
+| Number `0xFFD0` | `[f64 bits]`, raw, never counted |
+| Error `0xFFD1` | `[message string]` |
+| Aff nodes `0xFFE0`–`0xFFED`, fiber `0xFFD2` | see Aff below |
 
 Int semantics follow PureScript: 32-bit wrapping, Euclidean `div`/`mod`, and division by zero gives 0.
 
@@ -72,6 +76,39 @@ There is no garbage collector. `rc.rs` places every `dup` and `drop` at compile 
 
 `--checked` builds count every cell, and every test script requires 0 live cells at exit. This is how each milestone proved it leaks nothing.
 
+## Aff
+
+`Effect.Aff` from the `aff` package is compiled unmodified. pursc implements its foreign imports in `aff.rs`, and the
+foreign table in `lower.rs` maps each one to a runtime function (`EXT`).
+
+- **Representation.** Each constructor of Aff.js (`Pure`, `Throw`, `Catch`, `Sync`, `Async`, `Bind`, `Bracket`, `Fork`)
+  is a cell with a reserved tag and the same fields. The machine's internal frames (`CONS`, `RESUME`, `RELEASE`,
+  `FINALIZER`, `FINALIZED`, `JOIN`) are cells too. A bracket's record is flattened at creation into its three
+  handlers, so the record's labels are read once.
+- **Fibers.** A fiber is a `FIBER` cell with 12 fields: status, step, fail, bind stack head and tail, attempts,
+  interrupt, bracket depth, join counter and joins, rethrow flag, and run tick. The state lives in the cell, so
+  reentrant calls (a fiber killed from inside its own effect) see what Aff.js sees. The PureScript `Fiber` is a record
+  of four closures over that cell: `run`, `kill`, `join` and `isSuspended`. The record's labels are the first numbers
+  the compiler registers (`RUNTIME_LABELS`), so the runtime can build it without a label table. `onComplete` is not
+  part of the record, because nothing reachable reads it.
+- **Run loop.** `run` is Aff.js's state machine, ported state by state. It returns when a fiber suspends in an
+  `Async`, and it completes when the attempts stack is empty. `Scheduler` is Aff.js's queue: a resumption, or a fiber
+  started with `run`, goes through `enqueue`, and nothing nests while the queue drains.
+- **Async and the event loop.** One tokio current-thread runtime and `LocalSet` per process (`event_loop`), created
+  on first use. `serve` runs on it too, so the server and Aff tasks share one thread and one loop. `Async` gives the
+  effect a callback cell; the callback checks the fiber's tick and enqueues the resumption. `delay` and `fetchText`
+  spawn tasks that call the callback when they finish. Cancelling a timer sends on a oneshot the task also waits on.
+  Aborting the task would leave it pending, and the program would never exit. After `main`, `drive` runs the loop
+  until no spawned task is pending, as Node keeps a process alive for its timers.
+- **Errors.** `error` is an `ERR` cell holding the message. An error that reaches the top of a fiber, with no join to
+  take it, prints `[pursc] uncaught exception` and exits with status 1, as Node does. The exit happens after the
+  current turn, so a later join can still take the error.
+- **Reference counts.** Runtime code holds owned references in `Own`, which releases on drop. A closure's code receives
+  its argument owned, so a code that ignores the argument must release it. That was the one leak found while
+  building this, and `--checked` builds catch it.
+- **Numbers.** A Number is a boxed f64 cell, not an immediate, so every Int stays a tagged word. Only literals and
+  `delay` are supported; arithmetic on Number is a compile error.
+
 ## HTTP server
 
 ```purescript
@@ -80,7 +117,11 @@ type Response = { status :: Int, headers :: Array { name :: String, value :: Str
 foreign import serve :: Int -> (Request -> Effect Response) -> Effect Unit
 ```
 
-`serve` is a foreign op. Each worker runs hyper's HTTP/1 server on its own single-threaded tokio runtime, on the program's own thread. Reference counts and the allocator aren't thread-safe, so PureScript values only ever exist on that thread of one process, and no value is held across an `await`.
+`serve` is a foreign op. Each worker runs hyper's HTTP/1 server on its own single-threaded event loop, on the program's own thread. Reference counts and the allocator aren't thread-safe, so PureScript values only ever exist on that thread of one process. A value may be held across an `await`, because Aff tasks run on that same thread.
+
+`serveAsync` is the same server for an effect that may await. The runtime passes the handler a respond callback and
+waits on a oneshot until the callback sends the response; `serveAff` in `Pursc.HTTP` wraps an `Aff` handler with it, and an
+uncaught error becomes a 500. `fetchText` is a GET of an `http://` URL on the same loop.
 
 For each request, the runtime:
 1. reads the request in full;
@@ -112,5 +153,6 @@ The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load 
 ## Known gaps
 
 - **Ints are tagged and fields untyped.** Every refcount checks whether the word is a pointer. Typed, unboxed values are the fix, and would close the 1.7x gap with purust on RBTree.
-- **Workers share nothing.** Each worker is single-threaded and synchronous with its own heap, so any state a handler keeps lives in one process. Next steps are `Aff` on tokio, then a shared-state design if a server needs one.
+- **Workers share nothing.** Each worker is single-threaded with its own heap, so any state a handler keeps lives in one process. A shared-state design comes next if a server needs one.
+- **Aff gaps.** `parallel` and `sequential` (`ParAff`), `supervise`, `throwException` (an Effect that throws), and `onComplete` are not implemented, so reachable use is a compile error. Async work started before `serve` with more than one worker is refused, because the event loop would be shared across the fork.
 - **Cranelift only.** An LLVM release mode is planned.

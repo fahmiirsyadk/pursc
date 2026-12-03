@@ -5,7 +5,7 @@
 //! records, pattern matching as tests + join points, top-level constants as static data or evaluated
 //! once before `main`, and `Effect` run inline where it is applied.
 use crate::corefn::*;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, ensure, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub type V = u32;
@@ -16,22 +16,51 @@ pub enum Op {
     Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge, Max, Min, And, Or, Not, OrdInt, SAppend, SEq, OrdStr, ShowInt, ShowStr,
     PureE, BindE, UntilE, WhileE, ForE, Log,
     ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen, Serve,
+    /// An entry of `EXT`.
+    Ext(usize),
 }
+
+/// Foreign imports that runtime functions implement (aff.rs, http.rs): foreign, symbol, arity, and whether the
+/// runtime also takes the labels of the request and response records after its arguments.
+pub const EXT: &[(&str, &str, usize, bool)] = &[
+    ("Effect.Aff._pure", "rt_aff_pure", 1, false),
+    ("Effect.Aff._throwError", "rt_aff_throw", 1, false),
+    ("Effect.Aff._catchError", "rt_aff_catch", 2, false),
+    ("Effect.Aff._bind", "rt_aff_bind", 2, false),
+    ("Effect.Aff._map", "rt_aff_map", 2, false),
+    ("Effect.Aff._fork", "rt_aff_fork", 2, false),
+    ("Effect.Aff._liftEffect", "rt_aff_sync", 1, false),
+    ("Effect.Aff.makeAff", "rt_aff_async", 1, false),
+    ("Effect.Aff.generalBracket", "rt_aff_bracket", 3, false),
+    ("Effect.Aff._makeFiber", "rt_make_fiber", 2, false),
+    ("Effect.Aff._delay", "rt_aff_delay", 2, false),
+    ("Partial.Unsafe._unsafePartial", "rt_unsafe_partial", 1, false),
+    ("Partial._crashWith", "rt_crash_with", 1, false),
+    ("Effect.Exception.error", "rt_error", 1, false),
+    ("Effect.Exception.message", "rt_message", 1, false),
+    ("Pursc.HTTP.serveAsync", "rt_serve_async", 2, true),
+    ("Pursc.HTTP.fetchTextFx", "rt_fetch_text", 3, false),
+];
+
+/// Labels that the runtime reads, registered first so that they have fixed numbers: the Fiber record's fields
+/// `run`, `kill`, `join`, `isSuspended`, then BracketConditions' `killed`, `failed`, `completed`.
+const RUNTIME_LABELS: [&str; 7] = ["run", "kill", "join", "isSuspended", "killed", "failed", "completed"];
 
 /// Labels of the request and response records that `serve` reads and writes, passed to the runtime after
 /// its two arguments in this order.
-const SERVE_LABELS: [&str; 7] = ["method", "path", "body", "status", "headers", "name", "value"];
+pub const SERVE_LABELS: [&str; 7] = ["method", "path", "body", "status", "headers", "name", "value"];
 
 impl Op {
     /// The result is a new heap value; every other op yields an immediate.
     pub fn allocates(self) -> bool {
-        matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::Serve)
+        matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::Serve | Op::Ext(_))
     }
     fn arity(self) -> usize {
         match self {
             Op::Not | Op::ShowInt | Op::ShowStr | Op::PureE | Op::UntilE | Op::Log | Op::ALen => 1,
             Op::ForE | Op::ArrEq | Op::ArrOrd => 3,
             Op::OrdInt | Op::OrdStr => 5,
+            Op::Ext(i) => EXT[i].2,
             _ => 2,
         }
     }
@@ -101,6 +130,8 @@ pub const REC: u16 = 0xFFFE;
 pub const STR: u16 = 0xFFFD;
 /// Tag of array cells `[rc | ARR | 1 + len][len raw][elements...]`.
 pub const ARR: u16 = 0xFFFC;
+/// Tag of boxed Numbers `[rc | NUM | 1][f64 bits, raw]`.
+pub const NUM: u16 = 0xFFD0;
 
 pub fn bx(t: T) -> Box<T> { Box::new(t) }
 
@@ -112,6 +143,7 @@ enum Fx { Imm(i64), Op(Op) }
 /// The specializations of Int comparisons are listed too: the generic ones compute an `Ordering`
 /// and branch on it, and these sit in every hot loop.
 fn foreign(k: &str) -> Option<Fx> {
+    if let Some(i) = EXT.iter().position(|e| e.0 == k) { return Some(Fx::Op(Op::Ext(i))) }
     Some(Fx::Op(match k {
         "Data.Ord.lessThan<Data.Ord.ordInt>" => Op::Lt,
         "Data.Ord.lessThanOrEq<Data.Ord.ordInt>" => Op::Le,
@@ -387,7 +419,7 @@ struct Lw {
 pub fn lower(mods: &[Module]) -> Result<Program> {
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
-        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: HashMap::new(), nv: 0, nj: 0, ninl: 0,
+        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: RUNTIME_LABELS.iter().enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![],
     };
@@ -415,6 +447,9 @@ pub fn lower(mods: &[Module]) -> Result<Program> {
             if let Some(e) = shim(&key) { lw.decls.insert(key.clone(), e); }
             lw.foreigns.insert(key);
         }
+    }
+    if let (Some(&(l, _)), Some(&(r, _))) = (lw.tags.get("Data.Either.Left"), lw.tags.get("Data.Either.Right")) {
+        ensure!(l == 0 && r == 1, "Data.Either constructors are not in declaration order");
     }
     let main = format!("{}.main", mods.last().ok_or_else(|| anyhow!("no modules"))?.name);
     if !lw.decls.contains_key(&main) { bail!("{main} is not defined") }
@@ -705,6 +740,7 @@ impl Lw {
             Ex::Lit(Lit::Int(n)) => return Ok(SVal::Imm(imm(*n as i32 as i64))),
             Ex::Lit(Lit::Bool(x)) => return Ok(SVal::Imm(if *x { TRUE } else { FALSE })),
             Ex::Lit(Lit::Str(s)) => return Ok(SVal::Ref(self.str_static(s))),
+            Ex::Lit(Lit::Num(x)) => return Ok(SVal::Ref(self.num_static(*x))),
             Ex::Lit(Lit::Other(t)) => bail!("{t} values are not supported yet"),
             Ex::Raw(n) => return Ok(SVal::Imm(*n)),
             Ex::Rec(fs) => {
@@ -757,6 +793,7 @@ impl Lw {
             Ex::Lit(Lit::Int(n)) => Ok(self.bind(b, Rhs::Imm(imm(*n as i32 as i64)))),
             Ex::Lit(Lit::Bool(x)) => Ok(self.bind(b, Rhs::Imm(if *x { TRUE } else { FALSE }))),
             Ex::Lit(Lit::Str(s)) => { let i = self.str_static(s); Ok(self.bind(b, Rhs::Static(i))) }
+            Ex::Lit(Lit::Num(x)) => { let i = self.num_static(*x); Ok(self.bind(b, Rhs::Static(i))) }
             Ex::Raw(n) => Ok(self.bind(b, Rhs::Imm(*n))),
             Ex::Lit(Lit::Other(t)) => bail!("{t} values are not supported yet"),
             Ex::Var(n) => { let l = env.get(n).cloned().ok_or_else(|| anyhow!("unbound {n}"))?; Ok(self.local(&l, b)) }
@@ -874,13 +911,18 @@ impl Lw {
 
     /// A foreign op on `vs`. `serve` gets the labels of its records after its arguments.
     fn prim(&mut self, op: Op, mut vs: Vec<V>, b: &mut B) -> Rhs {
-        if op == Op::Serve {
+        if op == Op::Serve || matches!(op, Op::Ext(i) if EXT[i].3) {
             for l in SERVE_LABELS {
                 let k = self.label(l);
                 vs.push(self.bind(b, Rhs::Imm(k)));
             }
         }
         Rhs::Prim(op, vs)
+    }
+
+    fn num_static(&mut self, x: f64) -> usize {
+        self.statics.push(Static::Cell(NUM, vec![SVal::Imm(x.to_bits() as i64)]));
+        self.statics.len() - 1
     }
 
     fn str_static(&mut self, s: &str) -> usize {
@@ -1097,6 +1139,7 @@ impl Lw {
                 wrap(vec![(i, Rhs::Imm(imm(n))), (c, Rhs::Prim(Op::Eq, vec![x, i]))], T::If(c, bx(k), bx(T::Jump(j))))
             }
             Binder::Lit(Lit::Other(t)) => bail!("{t} patterns are not supported yet"),
+            Binder::Lit(Lit::Num(_)) => bail!("Number patterns are not supported yet"),
             Binder::Lit(Lit::Str(s)) => {
                 let k = self.matches(pats, env, body, j, run)?;
                 let (i, c) = (self.fresh(), self.fresh());

@@ -5,9 +5,13 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::collections::HashSet;
 use std::io::Write;
 
+mod aff;
 mod http;
 
 const CLASSES: usize = 16;
+/// Tags of record cells (`[label, value]` pairs) and boxed Numbers (one raw field, the f64 bits).
+pub const REC: u64 = 0xFFFE;
+const NUM: u64 = 0xFFD0;
 /// Free list heads per field count. Generated code pops/pushes these inline (see codegen).
 #[no_mangle]
 pub static mut FREE: [*mut u64; CLASSES] = [std::ptr::null_mut(); CLASSES];
@@ -41,7 +45,7 @@ unsafe fn fields(p: *mut u64) -> usize {
 
 /// Indices of the reference-counted fields: a closure's code address and a string's bytes are raw.
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
-    match tag(p) { CLO | ARR => 2..=fields(p), STR => 1..=0, _ => 1..=fields(p) }
+    match tag(p) { CLO | ARR => 2..=fields(p), STR | NUM => 1..=0, _ => 1..=fields(p) }
 }
 
 unsafe fn immortal(p: *mut u64) -> bool { *(p as *mut u32) >= IMMORTAL / 2 }
@@ -120,6 +124,13 @@ pub unsafe extern "C" fn rt_apply(f: u64, x: u64) -> u64 {
     r
 }
 
+/// The value of `label` in record `r`, which is borrowed.
+pub unsafe fn field(r: u64, label: u64) -> u64 {
+    let p = r as *mut u64;
+    let pairs = std::slice::from_raw_parts(p.add(1), fields(p));
+    pairs.chunks_exact(2).find(|c| c[0] == label).map(|c| c[1]).expect("record field")
+}
+
 /// Record cells are `[label, value]` pairs with immediate labels, so release_children skips the labels.
 /// A record about to be updated: the record itself when unique, otherwise a copy (`r` is consumed).
 #[no_mangle]
@@ -182,7 +193,7 @@ pub unsafe extern "C" fn rt_str_append(a: u64, b: u64) -> u64 {
 }
 
 /// Arrays are `[header][length, raw][elements...]`. Callbacks take their function borrowed.
-unsafe fn elems<'a>(a: u64) -> &'a [u64] {
+pub unsafe fn elems<'a>(a: u64) -> &'a [u64] {
     std::slice::from_raw_parts((a as *const u64).add(2), *(a as *const u64).add(1) as usize)
 }
 
@@ -312,7 +323,7 @@ const UNIT: u64 = 1;
 const TRUE: u64 = 3;
 const FALSE: u64 = 1;
 
-fn imm(n: i64) -> u64 { ((n << 1) | 1) as u64 }
+const fn imm(n: i64) -> u64 { ((n << 1) | 1) as u64 }
 
 unsafe fn effect(code: extern "C" fn(u64, u64) -> u64, caps: &[u64]) -> u64 {
     let p = rt_alloc(CLO, 1 + caps.len() as u64);
@@ -403,7 +414,7 @@ extern "C" { fn pursc_main() -> u64; }
 /// Runs the program on a thread with a large stack (deep non-tail recursion is common in FP).
 #[no_mangle]
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
-    let t = std::thread::Builder::new().stack_size(1 << 30).spawn(|| unsafe { pursc_main() });
+    let t = std::thread::Builder::new().stack_size(1 << 30).spawn(|| unsafe { pursc_main(); aff::drive() });
     t.expect("spawn main thread").join().expect("main thread");
     unsafe { report_stats() };
     0
