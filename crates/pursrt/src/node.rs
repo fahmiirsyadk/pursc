@@ -3,7 +3,7 @@
 use super::*;
 use crate::array::elems;
 use crate::effect::{cap, effect};
-use crate::string::{bytes, new_str};
+use crate::string::{new_str, utf8};
 use std::os::unix::ffi::OsStringExt;
 
 /// A runtime import that returns an Effect: `$name` builds the effect over its arguments, and `$code` runs `$body`
@@ -35,13 +35,15 @@ pub(crate) fn cwd() -> Vec<u8> {
 }
 
 /// The strings of a borrowed array.
-unsafe fn strs<'a>(arr: u64) -> Vec<&'a [u8]> { elems(arr).iter().map(|&s| bytes(s)).collect() }
+unsafe fn strs(arr: u64) -> Vec<Vec<u8>> { elems(arr).iter().map(|&s| utf8(s).into_owned()).collect() }
+
+fn refs(v: &[Vec<u8>]) -> Vec<&[u8]> { v.iter().map(Vec::as_slice).collect() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_normalize(p: u64) -> u64 { new_str(&[&path::normalize(bytes(p))]) }
+pub unsafe extern "C" fn rt_path_normalize(p: u64) -> u64 { new_str(&[&path::normalize(&utf8(p))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_concat(segments: u64) -> u64 { new_str(&[&path::join(&strs(segments))]) }
+pub unsafe extern "C" fn rt_path_concat(segments: u64) -> u64 { new_str(&[&path::join(&refs(&strs(segments)))]) }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_path_resolve(from: u64, to: u64) -> u64 { effect(resolve_code, &[from, to]) }
@@ -49,28 +51,28 @@ pub unsafe extern "C" fn rt_path_resolve(from: u64, to: u64) -> u64 { effect(res
 extern "C" fn resolve_code(f: u64, _: u64) -> u64 {
     unsafe {
         let mut segments = strs(cap(f, 0));
-        segments.push(bytes(cap(f, 1)));
-        new_str(&[&path::resolve(&segments, &cwd())])
+        segments.push(utf8(cap(f, 1)).into_owned());
+        new_str(&[&path::resolve(&refs(&segments), &cwd())])
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_relative(from: u64, to: u64) -> u64 { new_str(&[&path::relative(bytes(from), bytes(to), &cwd())]) }
+pub unsafe extern "C" fn rt_path_relative(from: u64, to: u64) -> u64 { new_str(&[&path::relative(&utf8(from), &utf8(to), &cwd())]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_dirname(p: u64) -> u64 { new_str(&[&path::normalize(&path::dirname(bytes(p)))]) }
+pub unsafe extern "C" fn rt_path_dirname(p: u64) -> u64 { new_str(&[&path::normalize(&path::dirname(&utf8(p)))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_basename(p: u64) -> u64 { new_str(&[&path::basename(bytes(p), None)]) }
+pub unsafe extern "C" fn rt_path_basename(p: u64) -> u64 { new_str(&[&path::basename(&utf8(p), None)]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_basename_ext(p: u64, ext: u64) -> u64 { new_str(&[&path::basename(bytes(p), Some(bytes(ext)))]) }
+pub unsafe extern "C" fn rt_path_basename_ext(p: u64, ext: u64) -> u64 { new_str(&[&path::basename(&utf8(p), Some(&utf8(ext)))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_extname(p: u64) -> u64 { new_str(&[&path::extname(bytes(p))]) }
+pub unsafe extern "C" fn rt_path_extname(p: u64) -> u64 { new_str(&[&path::extname(&utf8(p))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_is_absolute(p: u64) -> u64 { if path::is_absolute(bytes(p)) { TRUE } else { FALSE } }
+pub unsafe extern "C" fn rt_path_is_absolute(p: u64) -> u64 { if path::is_absolute(&utf8(p)) { TRUE } else { FALSE } }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_path_sep() -> u64 { new_str(&[b"/"]) }
@@ -78,14 +80,14 @@ pub unsafe extern "C" fn rt_path_sep() -> u64 { new_str(&[b"/"]) }
 #[no_mangle]
 pub unsafe extern "C" fn rt_path_delimiter() -> u64 { new_str(&[b":"]) }
 
-/// A record of the five strings of `parse`, under the labels `foreign::node::LABELS` registers after the Aff and array
+/// A record of the five strings of `parse`, under the labels `foreign::node::LABELS` registers after the Aff, array and string
 /// labels: root, dir, base, ext and name.
 #[no_mangle]
 pub unsafe extern "C" fn rt_path_parse(p: u64) -> u64 {
-    let parts = path::parse(bytes(p));
+    let parts = path::parse(&utf8(p));
     let r = rt_alloc(REC, 10);
     for (i, part) in parts.iter().enumerate() {
-        *r.add(1 + 2 * i) = imm(12 + i as i64);
+        *r.add(1 + 2 * i) = imm(14 + i as i64);
         *r.add(2 + 2 * i) = new_str(&[part.as_slice()]);
     }
     r as u64
@@ -116,8 +118,7 @@ pub unsafe extern "C" fn rt_process_chdir(dir: u64) -> u64 { effect(chdir_code, 
 
 extern "C" fn chdir_code(f: u64, _: u64) -> u64 {
     unsafe {
-        let dir = std::ffi::OsStr::from_encoded_bytes_unchecked(bytes(cap(f, 0)));
-        if let Err(e) = std::env::set_current_dir(dir) { uncaught(&e.to_string()) }
+        if let Err(e) = std::env::set_current_dir(std::ffi::OsStr::from_encoded_bytes_unchecked(&utf8(cap(f, 0)))) { uncaught(&e.to_string()) }
         UNIT
     }
 }

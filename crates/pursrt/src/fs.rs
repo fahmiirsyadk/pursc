@@ -4,14 +4,15 @@
 use super::*;
 use crate::buffer::{data, decode, encode, encoding, int_of, new_buf, num};
 use crate::node::uncaught;
-use crate::string::{bytes, new_str};
-use std::ffi::OsStr;
+use crate::string::{new_str, utf8};
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::fs::{self, Metadata, OpenOptions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-const ENCODING: i64 = 17;
-const RECURSIVE: i64 = 18;
-const FORCE: i64 = 19;
+const ENCODING: i64 = 19;
+const RECURSIVE: i64 = 20;
+const FORCE: i64 = 21;
 
 unsafe fn field(r: u64, label: i64) -> Option<u64> {
     let p = r as *mut u64;
@@ -20,7 +21,7 @@ unsafe fn field(r: u64, label: i64) -> Option<u64> {
 
 unsafe fn flag(r: u64, label: i64) -> bool { field(r, label).is_some_and(|v| v == TRUE) }
 
-unsafe fn path<'a>(p: u64) -> &'a OsStr { OsStr::from_encoded_bytes_unchecked(bytes(p)) }
+unsafe fn path(p: u64) -> PathBuf { OsString::from_encoded_bytes_unchecked(utf8(p).into_owned()).into() }
 
 /// Node's message for a failed call: the code and description of the errno, the syscall and the path.
 fn io_fail(e: std::io::Error, syscall: &str, path: u64) -> ! {
@@ -34,15 +35,15 @@ fn io_fail(e: std::io::Error, syscall: &str, path: u64) -> ! {
         Some(39) => ("ENOTEMPTY", "directory not empty"),
         _ => ("EIO", "i/o error"),
     };
-    let p = String::from_utf8_lossy(unsafe { bytes(path) });
+    let p = String::from_utf8_lossy(&unsafe { utf8(path) }).into_owned();
     uncaught(&format!("{code}: {text}, {syscall} '{p}'"))
 }
 
 /// The bytes a write stores: a string in the `encoding` option (UTF-8 by default), or a buffer as it is.
 unsafe fn payload(v: u64, opts: u64) -> Vec<u8> {
     if tag(v as *mut u64) == STR {
-        let enc = field(opts, ENCODING).map_or(encoding(b"utf8"), |e| encoding(bytes(e)));
-        encode(bytes(v), enc)
+        let enc = field(opts, ENCODING).map_or(encoding(b"utf8"), |e| encoding(&utf8(e)));
+        encode(&utf8(v), enc)
     } else {
         data(v).to_vec()
     }
@@ -78,7 +79,7 @@ unsafe fn mode_is(s: u64, kind: u32) -> u64 { if stat_field(s, 2) as u32 & 0o170
 crate::effect_fn!(rt_fs_read_file, read_file_code(p, opts) {
     match fs::read(path(p)) {
         Ok(b) => match field(opts, ENCODING) {
-            Some(e) => new_str(&[&decode(&b, encoding(bytes(e)))]),
+            Some(e) => new_str(&[&decode(&b, encoding(&utf8(e)))]),
             None => new_buf(&[&b]),
         },
         Err(e) => io_fail(e, "open", p),
@@ -161,7 +162,7 @@ crate::effect_fn!(rt_fs_rm, rm_code(p, opts) {
 
 crate::effect_fn!(rt_fs_copy_file, copy_file_code(from, to, mode) {
     if int_of(mode) & 1 != 0 && fs::metadata(path(to)).is_ok() {
-        uncaught(&format!("EEXIST: file already exists, copyfile '{}'", String::from_utf8_lossy(bytes(to))))
+        uncaught(&format!("EEXIST: file already exists, copyfile '{}'", String::from_utf8_lossy(&utf8(to))))
     }
     if let Err(e) = fs::copy(path(from), path(to)) { io_fail(e, "copyfile", from) }
     UNIT
@@ -174,7 +175,7 @@ crate::effect_fn!(rt_fs_truncate, truncate_code(p, len) {
 });
 
 crate::effect_fn!(rt_fs_chmod, chmod_code(p, mode) {
-    let bits = u32::from_str_radix(&String::from_utf8_lossy(bytes(mode)), 8).unwrap_or_else(|_| uncaught("invalid mode"));
+    let bits = u32::from_str_radix(&String::from_utf8_lossy(&utf8(mode)), 8).unwrap_or_else(|_| uncaught("invalid mode"));
     if let Err(e) = fs::set_permissions(path(p), fs::Permissions::from_mode(bits)) { io_fail(e, "chmod", p) }
     UNIT
 });

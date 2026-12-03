@@ -6,7 +6,7 @@ use crate::array::elems;
 use crate::effect::effect;
 use crate::node::uncaught;
 use crate::nullable::NULLISH;
-use crate::string::{bytes, new_str};
+use crate::string::{new_str, utf8};
 
 static mut POOL_SIZE: i64 = 65536;
 
@@ -253,7 +253,7 @@ pub unsafe extern "C" fn rt_buffer_from_array_buffer(ab: u64) -> u64 { new_buf(&
 pub unsafe extern "C" fn rt_buffer_to_array_buffer(b: u64) -> u64 { new_buf(&[data(b)]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_from_string(s: u64, enc: u64) -> u64 { new_buf(&[&encode(bytes(s), encoding(bytes(enc)))]) }
+pub unsafe extern "C" fn rt_buffer_from_string(s: u64, enc: u64) -> u64 { new_buf(&[&encode(&utf8(s), encoding(&utf8(enc)))]) }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_buffer_show(b: u64) -> u64 { new_str(&[&show(data(b))]) }
@@ -265,17 +265,17 @@ pub unsafe extern "C" fn rt_buffer_eq(a: u64, b: u64) -> u64 { if data(a) == dat
 pub unsafe extern "C" fn rt_buffer_compare(a: u64, b: u64) -> u64 { ord(data(a).cmp(data(b))) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_read(name: u64, off: u64, b: u64) -> u64 { num(read_num(bytes(name), data(b), int_of(off) as usize)) }
+pub unsafe extern "C" fn rt_buffer_read(name: u64, off: u64, b: u64) -> u64 { num(read_num(&utf8(name), data(b), int_of(off) as usize)) }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_buffer_read_string(enc: u64, start: u64, end: u64, b: u64) -> u64 {
     let d = data(b);
     let (s, e) = (clamp(int_of(start), d.len()), clamp(int_of(end), d.len()));
-    new_str(&[&decode(&d[s..e.max(s)], encoding(bytes(enc)))])
+    new_str(&[&decode(&d[s..e.max(s)], encoding(&utf8(enc)))])
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_buffer_to_string(enc: u64, b: u64) -> u64 { new_str(&[&decode(data(b), encoding(bytes(enc)))]) }
+pub unsafe extern "C" fn rt_buffer_to_string(enc: u64, b: u64) -> u64 { new_str(&[&decode(data(b), encoding(&utf8(enc)))]) }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_buffer_to_array(b: u64) -> u64 {
@@ -318,7 +318,7 @@ pub unsafe extern "C" fn rt_buffer_concat_to_length(arr: u64, total: u64) -> u64
 pub unsafe extern "C" fn rt_buffer_size(b: u64) -> u64 { imm(data(b).len() as i64) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_encoding_byte_length(s: u64, enc: u64) -> u64 { imm(byte_length(bytes(s), bytes(enc)) as i64) }
+pub unsafe extern "C" fn rt_encoding_byte_length(s: u64, enc: u64) -> u64 { imm(byte_length(&utf8(s), &utf8(enc)) as i64) }
 
 
 crate::effect_fn!(rt_buffer_compare_parts, compare_parts_code(src, target, ts, te, ss, se) {
@@ -335,13 +335,13 @@ crate::effect_fn!(rt_buffer_alloc_unsafe, alloc_unsafe_code(size) { zeros(int_of
 crate::effect_fn!(rt_buffer_freeze, freeze_code(b) { new_buf(&[data(b)]) });
 
 crate::effect_fn!(rt_buffer_write, write_code(name, value, off, b) {
-    write_num(bytes(name), data_mut(b), num_of(value), int_of(off) as usize);
+    write_num(&utf8(name), data_mut(b), num_of(value), int_of(off) as usize);
     UNIT
 });
 
 crate::effect_fn!(rt_buffer_write_string, write_string_code(enc, off, len, value, b) {
-    let enc = encoding(bytes(enc));
-    let encoded = encode(bytes(value), enc);
+    let enc = encoding(&utf8(enc));
+    let encoded = encode(&utf8(value), enc);
     let out = data_mut(b);
     let off = (int_of(off) as usize).min(out.len());
     let room = out.len().saturating_sub(off).min(int_of(len).max(0) as usize);
@@ -391,10 +391,10 @@ unsafe fn swap(b: u64, w: usize) -> u64 {
 }
 
 crate::effect_fn!(rt_buffer_transcode, transcode_code(b, from, to) {
-    let text = decode(data(b), encoding(bytes(from)));
+    let text = decode(data(b), encoding(&utf8(from)));
     let text = String::from_utf8_lossy(&text);
     let units: Vec<u16> = text.encode_utf16().collect();
-    let out: Vec<u8> = match encoding(bytes(to)) {
+    let out: Vec<u8> = match encoding(&utf8(to)) {
         Enc::Utf8 => text.as_bytes().to_vec(),
         Enc::Utf16Le => units.iter().flat_map(|u| u.to_le_bytes()).collect(),
         Enc::Ascii => units.iter().map(|&u| if u <= 0x7F { u as u8 } else { b'?' }).collect(),

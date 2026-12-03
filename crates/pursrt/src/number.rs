@@ -3,7 +3,7 @@
 use super::*;
 use crate::effect::{cap, effect};
 use std::io::Write;
-use crate::string::{bytes, new_str};
+use crate::string::{new_str, text, utf8};
 
 const JUST: u64 = 1;
 const NOTHING: u64 = 1;
@@ -183,7 +183,7 @@ pub unsafe extern "C" fn rt_num_is_finite(x: u64) -> u64 { boolean(num(x).is_fin
 /// `fromStringImpl(str, isFinite, just, nothing)`: a finite parse is `Just`, and the callbacks are not needed.
 #[no_mangle]
 pub unsafe extern "C" fn rt_num_from_string(s: u64, _: u64, _: u64, _: u64) -> u64 {
-    let x = js_parse_float(std::str::from_utf8(bytes(s)).unwrap_or(""));
+    let x = js_parse_float(std::str::from_utf8(&utf8(s)).unwrap_or(""));
     if x.is_finite() { just(boxed(x)) } else { NOTHING }
 }
 
@@ -203,7 +203,7 @@ pub unsafe extern "C" fn rt_int_from_num(_: u64, _: u64, n: u64) -> u64 {
 /// `fromStringAsImpl(just, nothing, radix, s)`.
 #[no_mangle]
 pub unsafe extern "C" fn rt_int_from_string(_: u64, _: u64, radix: u64, s: u64) -> u64 {
-    match parse_radix(std::str::from_utf8(bytes(s)).unwrap_or(""), int(radix)) {
+    match parse_radix(std::str::from_utf8(&utf8(s)).unwrap_or(""), int(radix)) {
         Some(n) => just(word(n)),
         None => NOTHING,
     }
@@ -261,8 +261,8 @@ extern "C" fn show_cases(f: u64, _: u64) -> u64 {
         for (x, want) in SHOW_CASES {
             inc(show);
             let got = rt_apply(show, boxed(x));
-            if bytes(got) != want.as_bytes() {
-                eprintln!("For {x}, expected {want}, got: {}.", String::from_utf8_lossy(bytes(got)));
+            if &utf8(got)[..] != want.as_bytes() {
+                eprintln!("For {x}, expected {want}, got: {}.", text(got));
                 std::process::exit(1)
             }
             dec(got);
@@ -277,7 +277,7 @@ pub unsafe extern "C" fn rt_test_number_show(show: u64) -> u64 { effect(show_cas
 extern "C" fn assert_code(f: u64, _: u64) -> u64 {
     unsafe {
         if cap(f, 1) != TRUE {
-            eprintln!("{}", String::from_utf8_lossy(bytes(cap(f, 0))));
+            eprintln!("{}", text(cap(f, 0)));
             std::process::exit(1)
         }
         UNIT
@@ -389,7 +389,7 @@ pub unsafe extern "C" fn rt_num_to_string(x: u64) -> u64 { new_str(&[js_number(n
 extern "C" fn error_code(f: u64, _: u64) -> u64 {
     unsafe {
         let mut err = std::io::stderr();
-        let _ = err.write_all(bytes(cap(f, 0))).and_then(|_| err.write_all(b"\n"));
+        let _ = err.write_all(&utf8(cap(f, 0))).and_then(|_| err.write_all(b"\n"));
         UNIT
     }
 }

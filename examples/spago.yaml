@@ -10,6 +10,8 @@ package:
     - maybe
     - ordered-collections
     - prelude
+    - strings
+    - enums
 workspace:
   packageSet:
     registry: 77.10.1

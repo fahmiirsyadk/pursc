@@ -4,7 +4,7 @@ use serde_json::Value as J;
 use std::{collections::HashSet, path::Path};
 
 #[derive(Clone, Debug)]
-pub enum Lit { Int(i64), Num(f64), Bool(bool), Str(String), Other(String) }
+pub enum Lit { Int(i64), Num(f64), Bool(bool), Str(Vec<u16>), Other(String) }
 
 /// Globals are module-qualified (`Data.Semiring.add`); locals are plain names.
 #[derive(Clone, Debug)]
@@ -71,6 +71,15 @@ fn s(j: &J) -> Result<String> {
     j.as_str().map(String::from).ok_or_else(|| anyhow!("expected string, got {j}"))
 }
 
+/// The code units of a string literal: a JSON string, or an array of units when it holds a lone surrogate.
+fn units(j: &J) -> Result<Vec<u16>> {
+    match j {
+        J::String(x) => Ok(x.encode_utf16().collect()),
+        J::Array(a) => a.iter().map(|u| u.as_u64().map(|n| n as u16).ok_or_else(|| anyhow!("expected code unit, got {u}"))).collect(),
+        _ => Err(anyhow!("expected string, got {j}")),
+    }
+}
+
 fn arr(j: &J) -> Result<&Vec<J>> {
     j.as_array().ok_or_else(|| anyhow!("expected array, got {j}"))
 }
@@ -98,7 +107,8 @@ fn lit(j: &J) -> Result<Lit> {
         Some("IntLiteral") => Lit::Int(j["value"].as_i64().ok_or_else(|| anyhow!("int"))?),
         Some("NumberLiteral") => Lit::Num(j["value"].as_f64().ok_or_else(|| anyhow!("number"))?),
         Some("BooleanLiteral") => Lit::Bool(j["value"].as_bool().ok_or_else(|| anyhow!("bool"))?),
-        Some("StringLiteral") => Lit::Str(s(&j["value"])?),
+        Some("StringLiteral") => Lit::Str(units(&j["value"])?),
+        Some("CharLiteral") => Lit::Int(*units(&j["value"])?.first().ok_or_else(|| anyhow!("empty char literal"))? as i64),
         t => Lit::Other(t.unwrap_or_default().trim_end_matches("Literal").to_string()),
     })
 }

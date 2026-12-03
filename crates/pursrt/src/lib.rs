@@ -36,9 +36,11 @@ static mut ROOTS: Vec<*mut u64> = Vec::new();
 
 const CLO: u64 = 0xFFFF;
 const STR: u64 = 0xFFFD;
+/// Two-byte strings: the same cell with UTF-16 units (see string.rs).
+const WSTR: u64 = 0xFFFB;
 const ARR: u64 = 0xFFFC;
 /// Tag of buffer cells `[rc | BUF | 1 + bytes/8][byte length, raw][bytes...]`. Bytes are raw, never counted.
-const BUF: u64 = 0xFFFB;
+const BUF: u64 = 0xFFF3;
 /// Mutable arrays: a buffer `[header][length, raw][capacity, raw][elements...]` and the wrapper that points at it.
 const STA: u64 = 0xFFF0;
 const STW: u64 = 0xFFF1;
@@ -51,7 +53,7 @@ unsafe fn tag(p: *mut u64) -> u64 { (*p >> 32) & 0xFFFF }
 /// Words after the header. A string's count comes from its byte length, so it is not limited to 16 bits.
 unsafe fn fields(p: *mut u64) -> usize {
     match tag(p) {
-        STR => 2 + (*p.add(2) as usize).div_ceil(8),
+        STR | WSTR => 2 + ((1 + (tag(p) == WSTR) as usize) * *p.add(2) as usize).div_ceil(8),
         BUF => 1 + (*p.add(1) as usize).div_ceil(8),
         ARR => 1 + *p.add(1) as usize,
         STA => 2 + *p.add(2) as usize,
@@ -61,7 +63,7 @@ unsafe fn fields(p: *mut u64) -> usize {
 
 /// Indices of the reference-counted fields: a closure's code address and a string's bytes are raw.
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
-    match tag(p) { CLO | ARR => 2..=fields(p), STA => 3..=fields(p), STR | NUM | BUF => 1..=0, _ => 1..=fields(p) }
+    match tag(p) { CLO | ARR => 2..=fields(p), STA => 3..=fields(p), STR | WSTR | NUM | BUF => 1..=0, _ => 1..=fields(p) }
 }
 
 unsafe fn immortal(p: *mut u64) -> bool { *(p as *mut u32) >= IMMORTAL / 2 }

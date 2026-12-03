@@ -1,12 +1,12 @@
 //! `Effect` values: closures that run when applied to `unit`, and console output.
 use super::*;
-use crate::string::bytes;
+use crate::string::utf8;
 use std::io::Write;
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_print(s: u64) -> u64 {
     let mut out = std::io::stdout();
-    let _ = out.write_all(bytes(s)).and_then(|_| out.write_all(b"\n"));
+    let _ = out.write_all(&utf8(s)).and_then(|_| out.write_all(b"\n"));
     0
 }
 

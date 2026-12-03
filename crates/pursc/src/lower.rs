@@ -94,7 +94,7 @@ pub struct Func { pub name: String, pub params: Vec<V>, pub body: T, pub closure
 #[derive(Clone, Copy, Debug)]
 pub enum SVal { Imm(i64), Ref(usize), Code(usize) }
 #[derive(Debug)]
-pub enum Static { Cell(u16, Vec<SVal>), Str(String) }
+pub enum Static { Cell(u16, Vec<SVal>), Str(Vec<u16>) }
 pub struct Program { pub funcs: Vec<Func>, pub statics: Vec<Static>, pub ncafs: usize, pub nvars: V, pub missing: BTreeSet<String> }
 
 pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
@@ -105,8 +105,10 @@ pub const UNIT: i64 = imm(0);
 pub const CLO: u16 = 0xFFFF;
 /// Tag of record cells `[rc | REC | 2n][label0, value0, label1, value1, ...]`; labels are immediates.
 pub const REC: u16 = 0xFFFE;
-/// Tag of string cells `[rc | STR | words][byte length, raw][UTF-8 bytes...]`.
+/// Tag of one-byte string cells `[rc | STR | words][length in units, raw][capacity, raw][units, one byte each...]`.
 pub const STR: u16 = 0xFFFD;
+/// Tag of two-byte string cells, the same layout with UTF-16 units (every string of two-byte width has a unit of 256 or more).
+pub const WSTR: u16 = 0xFFFB;
 /// Tag of array cells `[rc | ARR | 1 + len][len raw][elements...]`.
 pub const ARR: u16 = 0xFFFC;
 /// Tag of boxed Numbers `[rc | NUM | 1][f64 bits, raw]`.
@@ -428,7 +430,7 @@ struct Lw {
     work: Vec<(String, usize)>,
     stages: HashMap<(Callee, usize), usize>,
     statics: Vec<Static>,
-    strs: HashMap<String, usize>,
+    strs: HashMap<Vec<u16>, usize>,
     fstatics: HashMap<Callee, usize>,
     const_slots: HashMap<String, usize>,
     cafs: Vec<String>,
@@ -442,7 +444,7 @@ struct Lw {
 pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
-        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().chain(foreign::array::LABELS.iter()).chain(foreign::node::LABELS.iter()).enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
+        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: foreign::aff::LABELS.iter().chain(foreign::array::LABELS.iter()).chain(foreign::string::LABELS.iter()).chain(foreign::node::LABELS.iter()).enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, missing: BTreeSet::new(),
     };
@@ -953,10 +955,10 @@ impl Lw {
         self.statics.len() - 1
     }
 
-    fn str_static(&mut self, s: &str) -> usize {
+    fn str_static(&mut self, s: &[u16]) -> usize {
         if let Some(&i) = self.strs.get(s) { return i }
-        self.statics.push(Static::Str(s.to_string()));
-        self.strs.insert(s.to_string(), self.statics.len() - 1);
+        self.statics.push(Static::Str(s.to_vec()));
+        self.strs.insert(s.to_vec(), self.statics.len() - 1);
         self.statics.len() - 1
     }
 
@@ -1311,7 +1313,7 @@ impl Lw {
         Ok(wrap(vec![(i, Rhs::Int(n as i32 as i64)), (t, Rhs::Prim(Op::Eq, vec![x, i]))], T::If(t, bx(then_t), bx(else_t))))
     }
 
-    fn str_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, s: &str) -> Result<T> {
+    fn str_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, s: &[u16]) -> Result<T> {
         let x = cols[c];
         let (yes, no) = split(rows, c, 0, |p| match p {
             Binder::Null => Spec::Any,
