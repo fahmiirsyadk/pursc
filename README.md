@@ -38,15 +38,15 @@ Memory, summed over every process of the variant. PSS counts shared pages once, 
 
 wrk limits the `/` rows. `wrk -t2` used 191% of its two cores while pursc with 4 workers was running, so it was saturated before the server was. With wrk on cores 4–7 (`-t4`, 200 connections, server still on 0–3), one worker reaches 50,159 req/s and four reach 77,712 req/s, p99 6.8 ms and 7.7 ms. On the CPU-bound `/work` route, four workers reach 2.8 times one worker's throughput.
 
-Async handlers, `AsyncServer.purs` with `serveAff`. `/sleep` holds each request for 10 ms, and `/proxy` fetches the server's own `/`. These ran in the same session as the rows above, under the same load, so compare within this table only.
+Async handlers, `AsyncServer.purs` with `serveAff`, measured in the 2.4 session. `/sleep` holds each request for 10 ms, and `/proxy` fetches the server's own `/` over pooled keep-alive connections. Load average was 4.4 to 5.8 on 8 cores, and the synchronous rows from the same session are below the table.
 
 | Route | pursc, 1 worker | pursc, 4 workers | Node, 1 process | Node, 4 workers |
 |---|---|---|---|---|
-| `/`, 50 | 10,943 req/s, p99 21 ms | 13,555 req/s, p99 25 ms | 6,228 req/s, p99 549 ms | 8,706 req/s, p99 43 ms |
-| `/sleep`, 200 | 7,235 req/s, p99 73 ms | 9,380 req/s, p99 47 ms | 7,364 req/s, p99 353 ms | 12,646 req/s, p99 279 ms |
-| `/proxy`, 50 | 4,138 req/s, p99 30 ms | 3,985 req/s, p99 44 ms | 697 req/s, p99 890 ms | 1,099 req/s, p99 515 ms |
+| `/`, 50 | 63,833 req/s, p99 2.3 ms | 70,422 req/s, p99 2.1 ms | 26,306 req/s, p99 6.1 ms | 49,301 req/s, p99 11.0 ms |
+| `/sleep`, 200 | 14,188 req/s, p99 18 ms | 16,897 req/s, p99 13 ms | 15,917 req/s, p99 21 ms | 16,700 req/s, p99 58 ms |
+| `/proxy`, 50 | 11,863 req/s, p99 6.8 ms | 38,475 req/s, p99 5.7 ms | 3,387 req/s, p99 168 ms | 3,151 req/s, p99 134 ms |
 
-The Aff handler costs about three times the synchronous `/` (33,461 req/s with one worker in this session). `/proxy` is latency-bound: four workers each run at about a quarter of their CPU and do no better than one.
+The synchronous `serve` rows from that session are `/`, 50 at 67,767 req/s with one worker and 69,685 with four, and `/work`, 50 at 2,402 and 6,751. The Aff `/` is 6% behind the synchronous `/` at one worker, and its instruction count is 1.2 times the synchronous one (14.9k against 12.2k per request, callgrind). The 2.3 table's 10,943 req/s for this route does not reproduce here: the 2.3 build measured 54k to 63k req/s in spot checks this session with the same wrk settings, so the earlier gap was not the current Aff cost. Pooling is what moved `/proxy`: at four workers it went from 15.5k req/s (a connection per fetch, A/B in this session) to 31.9k in the A/B run and 38.5k in the table, which is 12 times the Node cluster on the same route.
 
 Binary sizes: the hello program is 0.37 MB and the server is 0.78 MB, both stripped.
 
@@ -76,7 +76,7 @@ Flags:
 - **Type classes:** user and Prelude classes, derived `Eq`/`Ord`/`Functor`, superclasses and constrained instances.
 - **Data:** `Int`, `Boolean`, records, ADTs, UTF-8 strings, Prelude-level arrays, and top-level constants.
 - **Effects:** `Effect`, and `Aff` from the unmodified `aff` package (`pure`/`bind`, `delay`, `forkAff`/`joinFiber`, `killFiber`, `bracket`, `attempt`, `makeAff`) on one event loop per worker.
-- **HTTP:** `Pursc.HTTP.serve` answers synchronously, `serveAff` takes an `Aff` handler, and `fetchText` is an `Aff` GET of an `http://` URL. Each runs one worker process per core (`PURSC_WORKERS` sets the count).
+- **HTTP:** `Pursc.HTTP.serve` answers synchronously, `serveAff` takes an `Aff` handler, and `fetchText` is an `Aff` GET of an `http://` URL over keep-alive connections pooled per worker. Each runs one worker process per core (`PURSC_WORKERS` sets the count).
 
 Not yet:
 - `Number` arithmetic and `Char`. Number literals and `delay` work.

@@ -30,6 +30,27 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - Wall medians of three, under load average 8: Fib 0.05 s both, RBTree 1.32 s to 1.30 s, Records 1.22 s to 1.28 s (noise), ListOps 0.52 s to 0.43 s, MapBench 2.88 s to 2.48 s.
 - `test.sh`, `bench-suite.sh` and `server-test.sh` pass, with 0 live cells in `--checked` builds.
 
+## 2.4: faster Aff handlers and pooled fetch (`TBD`)
+
+- **Profile first.** Callgrind on one worker answering 2,000 keep-alive `/` requests, unstripped build: the Aff handler was 37.5M instructions (18.8k per request) against 24.4M (12.2k) for the synchronous `serve`. The Aff path allocated 48 cells per request against 8. The extra instructions were `rt_free` (3.5k per request against 0.6k: the per-cell cost is the same in both, so the cost was the cell count), `aff::run` (1.1k), the responder `HashMap` with SipHash and a oneshot per request (about 0.3k), a `Vec` allocated for every `node` (about 0.2k in malloc and free), and the `attempt` and `launchAff` wrapper that `serveAff` put around each handler.
+- **Changes.** `node` takes arrays, so a cell allocates nothing beyond itself. `serveAff` runs its handler with a new primitive, `Pursc.HTTP.runAffFx` (`rt_run_aff`): a bare fiber with the join registered before the fiber runs, no `attempt`, no `launchAff`. The responder table is a `BTreeMap` with open, done and waiting states, so a handler that answers during its call returns its response with no oneshot. The Node reference runs `runAffFx` through `runAff_` in `HTTP.js`.
+- **Result.** Aff `/` is 29.7M instructions (14.9k per request, 23 cells), still against 24.4M for `/` synchronous: 1.22 times, down from 1.54 times. The synchronous `/` is unchanged.
+- **Pooled fetch.** `fetchText` keeps up to 8 idle connections per address in a per-process pool, with TCP_NODELAY. A reused connection that fails is retried once on a new connection. When the worker answers `PURSC_MAX_REQUESTS`, the pool closes, so a worker that is waiting to exit is not kept alive by its own idle connections to peers.
+- **Measured.** Load average 4.4 to 5.8 on 8 cores, load-bench one session (`examples/server/bin/load-results.csv`), 15 s per run:
+
+| Variant | `/`, 50 | `/sleep`, 200 | `/proxy`, 50 |
+|---|---|---|---|
+| pursc Aff, 1 worker | 63,833 req/s, p99 2.3 ms | 14,188 req/s, p99 18 ms | 11,863 req/s, p99 6.8 ms |
+| pursc Aff, 4 workers | 70,422 req/s, p99 2.1 ms | 16,897 req/s, p99 13 ms | 38,475 req/s, p99 5.7 ms |
+| pursc sync, 1 / 4 workers | 67,767 / 69,685 req/s | | |
+| Node Aff, 1 process / 4 workers | 26,306 / 49,301 req/s | 15,917 / 16,700 req/s | 3,387 / 3,151 req/s |
+
+  Before, in spot checks in the same session: Aff `/` at HEAD 54k to 63k req/s with one worker, Aff `/proxy` at HEAD 6.5k and 15.5k req/s at one and four workers, against 11.1k and 31.9k with pooling. The 2.3 figure of 10,943 req/s for Aff `/` did not reproduce, so it is not a baseline for this entry.
+- **Compute benchmarks** (`bench-suite.sh`) are unchanged within noise: ListOps 0.36 s, MapBench 2.20 s, RBTree 1.06 s, Records 0.91 s, Fib 0.05 s.
+- **Tests.** `test.sh` matches Node and leaks nothing. `server-test.sh` passes with one and four workers. It gained a `/boom` route, which checks that a failing handler gets a 500 and the worker keeps serving. Four-worker runs of the async server with the routes cycled leaked 3 of 12 runs during development and 0 of 12 after the fix: a fiber that failed during its first run queued an uncaught-error check, and the worker stopped before the check ran.
+- **Load-bench.** The `/proxy` row once showed one process at four workers. That did not reproduce in three runs of the base binary or in the 2.4 session, where it showed four. The script now reports the peak process count sampled during each run.
+- **Limits.** Pure and bind chains are not lowered at compile time. The target was met without it, and the example's `route` is not a known chain. The remaining Aff cost is the cell count and the reference counting of each run-loop step, and `rt_free` costs about 75 instructions per freed cell in both paths. The pool is per process, with no TLS, and only `http://` URLs are fetched.
+
 ## 2.3: async handlers with Aff (`c319070`)
 
 - `Effect.Aff` from the unmodified `aff` package runs on the program's event loop. `aff.rs` implements its foreign imports: Aff.js's fiber state machine ported over heap cells, with timers on tokio, `makeAff`, `bracket`, `forkAff`, `joinFiber` and `killFiber`. Not implemented: `parallel`/`sequential`, `supervise`, `throwException`, and Number arithmetic (literals and `delay` work).

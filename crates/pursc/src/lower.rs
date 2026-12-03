@@ -41,6 +41,7 @@ pub const EXT: &[(&str, &str, usize, bool)] = &[
     ("Effect.Exception.message", "rt_message", 1, false),
     ("Pursc.HTTP.serveAsync", "rt_serve_async", 2, true),
     ("Pursc.HTTP.fetchTextFx", "rt_fetch_text", 3, false),
+    ("Pursc.HTTP.runAffFx", "rt_run_aff", 2, false),
 ];
 
 /// Labels that the runtime reads, registered first so that they have fixed numbers: the Fiber record's fields

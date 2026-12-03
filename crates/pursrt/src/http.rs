@@ -16,7 +16,7 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use socket2::{Domain, Socket, Type};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io;
 use std::net::{SocketAddr, TcpListener as StdListener};
@@ -37,8 +37,10 @@ type Out = (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>);
 
 /// Labels of the request and response fields, in the order the compiler passes them.
 static mut LABELS: [u64; 7] = [0; 7];
-/// Respond callbacks still waiting for their connection, by id.
-static mut RESPONDERS: Option<HashMap<i64, oneshot::Sender<Out>>> = None;
+/// Respond callbacks by id: open until answered, then holding the response until its connection takes it, or
+/// holding the connection's sender when it waits for the response.
+enum Responder { Open, Done(Out), Waiting(oneshot::Sender<Out>) }
+static mut RESPONDERS: BTreeMap<i64, Responder> = BTreeMap::new();
 static mut NEXT_ID: i64 = 0;
 
 struct Server {
@@ -193,12 +195,14 @@ async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<
     server.served.set(served);
     let (method, path, body) = (parts.method.as_str(), parts.uri.path(), body.to_bytes());
     let (status, headers, out) = if server.asynchronous {
-        let (tx, rx) = oneshot::channel();
-        unsafe { call_async(&server, tx, method, path, &body) };
-        rx.await.unwrap_or((500, vec![], b"Internal Server Error".to_vec()))
+        match unsafe { call_async(&server, method, path, &body) } {
+            Ok(out) => out,
+            Err(rx) => rx.await.unwrap_or((500, vec![], b"Internal Server Error".to_vec())),
+        }
     } else {
         unsafe { call(&server, method, path, &body) }
     };
+    if served == server.max { drain_pool() }
     Ok(respond(status, headers, out, served == server.max))
 }
 
@@ -224,16 +228,25 @@ unsafe fn call(server: &Server, method: &str, path: &str, body: &[u8]) -> Out {
     out
 }
 
-/// Runs the handler with a respond callback that sends its response to `tx`.
-unsafe fn call_async(server: &Server, tx: oneshot::Sender<Out>, method: &str, path: &str, body: &[u8]) {
+/// Runs the handler with a respond callback. A handler that answers before it returns gives its response
+/// directly; otherwise the response comes later, and the connection waits for it.
+unsafe fn call_async(server: &Server, method: &str, path: &str, body: &[u8]) -> Result<Out, oneshot::Receiver<Out>> {
     let req = request_record(method, path, body);
     let id = NEXT_ID + 1;
     NEXT_ID = id;
-    RESPONDERS.get_or_insert_with(HashMap::new).insert(id, tx);
+    RESPONDERS.insert(id, Responder::Open);
     let respond = effect(respond_code, &[imm(id)]);
     inc(server.handler);
     let eff = rt_apply(rt_apply(server.handler, req), respond);
     dec(rt_apply(eff, UNIT));
+    match RESPONDERS.remove(&id) {
+        Some(Responder::Done(out)) => Ok(out),
+        _ => {
+            let (tx, rx) = oneshot::channel();
+            RESPONDERS.insert(id, Responder::Waiting(tx));
+            Err(rx)
+        }
+    }
 }
 
 extern "C" fn respond_code(f: u64, res: u64) -> u64 {
@@ -246,8 +259,13 @@ extern "C" fn respond_code(f: u64, res: u64) -> u64 {
 extern "C" fn respond_eff(f: u64, _: u64) -> u64 {
     unsafe {
         let id = cap(f, 0) as i64 >> 1;
-        let Some(tx) = RESPONDERS.as_mut().and_then(|m| m.remove(&id)) else { return UNIT };
-        let _ = tx.send(response(cap(f, 1)));
+        match RESPONDERS.get(&id) {
+            Some(Responder::Open) => { RESPONDERS.insert(id, Responder::Done(response(cap(f, 1)))); }
+            Some(Responder::Waiting(_)) => {
+                if let Some(Responder::Waiting(tx)) = RESPONDERS.remove(&id) { let _ = tx.send(response(cap(f, 1))); }
+            }
+            _ => {}
+        }
         UNIT
     }
 }
@@ -291,16 +309,65 @@ extern "C" fn fetch_code(f: u64, _: u64) -> u64 {
     }
 }
 
-/// GET of an `http://` URL, on this thread's event loop.
+type Sender = client::SendRequest<Empty<Bytes>>;
+
+/// Keep-alive connections of this process's `fetchText`, by address. Idle ones only: a connection in use is taken out.
+static mut POOL: BTreeMap<String, Vec<Sender>> = BTreeMap::new();
+/// Set once this worker has answered its last request: its pool is closed, so its connections to peers can close.
+static mut DRAINING: bool = false;
+const MAX_IDLE: usize = 8;
+
+fn idle(addr: &str) -> Option<Sender> {
+    let idle = unsafe { POOL.get_mut(addr)? };
+    while let Some(sender) = idle.pop() {
+        if !sender.is_closed() { return Some(sender) }
+    }
+    None
+}
+
+fn release(addr: &str, sender: Sender) {
+    if unsafe { DRAINING } || sender.is_closed() { return }
+    let idle = unsafe { POOL.entry(addr.to_string()).or_default() };
+    if idle.len() < MAX_IDLE { idle.push(sender) }
+}
+
+fn drain_pool() {
+    unsafe {
+        DRAINING = true;
+        POOL.clear();
+    }
+}
+
+/// GET of an `http://` URL, on this thread's event loop. Connections are kept alive and reused, and a reused one
+/// that fails before it answers is replaced by a new connection.
 async fn fetch_text(url: &str) -> Result<Vec<u8>, String> {
     let rest = url.strip_prefix("http://").ok_or("only http:// URLs are supported")?;
     let (host, path) = rest.split_once('/').map_or((rest, "/".to_string()), |(h, p)| (h, format!("/{p}")));
     let addr = if host.contains(':') { host.to_string() } else { format!("{host}:80") };
-    let stream = TcpStream::connect(&addr).await.map_err(|e| e.to_string())?;
-    let (mut sender, conn) = client::handshake(TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
+    if let Some(mut sender) = idle(&addr) {
+        if let Ok(res) = get(&mut sender, host, &path).await { return body(&addr, sender, res).await }
+    }
+    let mut sender = connect(&addr).await?;
+    let res = get(&mut sender, host, &path).await?;
+    body(&addr, sender, res).await
+}
+
+async fn connect(addr: &str) -> Result<Sender, String> {
+    let stream = TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
+    let _ = stream.set_nodelay(true);
+    let (sender, conn) = client::handshake(TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
     spawn_local(async move { let _ = conn.await; });
-    let req = Request::get(path).header(HOST, host).header(CONNECTION, "close").body(Empty::<Bytes>::new()).map_err(|e| e.to_string())?;
-    let res = sender.send_request(req).await.map_err(|e| e.to_string())?;
+    Ok(sender)
+}
+
+async fn get(sender: &mut Sender, host: &str, path: &str) -> Result<Response<Incoming>, String> {
+    let req = Request::get(path).header(HOST, host).body(Empty::<Bytes>::new()).map_err(|e| e.to_string())?;
+    sender.ready().await.map_err(|e| e.to_string())?;
+    sender.send_request(req).await.map_err(|e| e.to_string())
+}
+
+async fn body(addr: &str, sender: Sender, res: Response<Incoming>) -> Result<Vec<u8>, String> {
     let body = res.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
+    release(addr, sender);
     Ok(body.to_vec())
 }

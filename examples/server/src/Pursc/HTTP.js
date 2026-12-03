@@ -1,5 +1,6 @@
 import cluster from "node:cluster";
 import http from "node:http";
+import { runAff_ } from "../../output/Effect.Aff/index.js";
 
 const pathOf = (url) => url.split("?")[0];
 const workers = Number(process.env.PURSC_WORKERS || 1);
@@ -26,6 +27,8 @@ const listen = (port, handle) => {
 export const serve = (port) => (handler) => () => listen(port, (req, respond) => respond(handler(req)())());
 
 export const serveAsync = (port) => (handler) => () => listen(port, (req, respond) => handler(req)(respond)());
+
+export const runAffFx = (k) => (aff) => () => runAff_(k)(aff)();
 
 export const fetchTextFx = (url) => (ok) => (err) => () => {
   fetch(url).then((r) => r.text()).then((text) => ok(text)(), (e) => err(String(e.message))());

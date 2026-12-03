@@ -137,8 +137,8 @@ pub fn drive() {
 }
 
 /// A cell of tag `t` holding `fs`; each field is consumed.
-unsafe fn node(t: u64, fs: Vec<Own>) -> Own {
-    let p = rt_alloc(t, fs.len() as u64);
+unsafe fn node<const N: usize>(t: u64, fs: [Own; N]) -> Own {
+    let p = rt_alloc(t, N as u64);
     for (i, f) in fs.into_iter().enumerate() { *p.add(1 + i) = f.into_raw() }
     Own(p as u64)
 }
@@ -157,9 +157,9 @@ unsafe fn tagof(v: u64) -> u64 { tag(v as *mut u64) }
 
 unsafe fn int_of(v: u64) -> i64 { (v as i64) >> 1 }
 
-unsafe fn left(v: Own) -> Own { node(LEFT, vec![v]) }
+unsafe fn left(v: Own) -> Own { node(LEFT, [v]) }
 
-unsafe fn right(v: Own) -> Own { node(LEFT + 1, vec![v]) }
+unsafe fn right(v: Own) -> Own { node(LEFT + 1, [v]) }
 
 unsafe fn apply(f: Own, x: Own) -> Own { Own(rt_apply(f.into_raw(), x.into_raw())) }
 
@@ -204,14 +204,14 @@ impl Fib {
 }
 
 unsafe fn push(f: &Fib, item: Own) {
-    let it = node(CONS, vec![item, f.get(ATTEMPTS), f.get(INTERRUPT)]);
+    let it = node(CONS, [item, f.get(ATTEMPTS), f.get(INTERRUPT)]);
     f.set(ATTEMPTS, it)
 }
 
 /// Parks the pending bind stack and pushes `frame` on the attempts, as Catch and Bracket do.
 unsafe fn suspend(f: &Fib, frame: Own) {
     let bh = f.get(BHEAD);
-    if !bh.is_nil() { push(f, node(RESUME, vec![bh, f.get(BTAIL)])) }
+    if !bh.is_nil() { push(f, node(RESUME, [bh, f.get(BTAIL)])) }
     f.set(BHEAD, Own::nil());
     f.set(BTAIL, Own::nil());
     push(f, frame);
@@ -273,7 +273,7 @@ unsafe fn run(f: &Fib, tick: i64) {
                         let bh = f.get(BHEAD);
                         if !bh.is_nil() {
                             let bt = f.get(BTAIL);
-                            f.set(BTAIL, node(CONS, vec![bh, bt, Own::nil()]));
+                            f.set(BTAIL, node(CONS, [bh, bt, Own::nil()]));
                         }
                         f.set(BHEAD, at(c, 1));
                         f.set(STEP, at(c, 0));
@@ -364,9 +364,9 @@ unsafe fn run(f: &Fib, tick: i64) {
                             f.set_num(BRACKETS, bracket);
                             if fail.is_nil() {
                                 let result = at(step.raw(), 0);
-                                let release = node(RELEASE, vec![at(a, 1), at(a, 2), at(a, 3), result.clone()]);
+                                let release = node(RELEASE, [at(a, 1), at(a, 2), at(a, 3), result.clone()]);
                                 let rest = f.get(ATTEMPTS);
-                                f.set(ATTEMPTS, node(CONS, vec![release, rest, tmp.clone()]));
+                                f.set(ATTEMPTS, node(CONS, [release, rest, tmp.clone()]));
                                 if intr.raw() == tmp.raw() || bracket > 0 {
                                     f.set_num(STATUS, CONTINUE);
                                     f.set(STEP, apply(at(a, 4), result));
@@ -374,7 +374,7 @@ unsafe fn run(f: &Fib, tick: i64) {
                             }
                         }
                         RELEASE => {
-                            push(f, node(FINALIZED, vec![step.clone(), fail.clone()]));
+                            push(f, node(FINALIZED, [step.clone(), fail.clone()]));
                             f.set_num(STATUS, CONTINUE);
                             let result = at(a, 3);
                             let aff = if f.interrupted(&tmp) {
@@ -390,7 +390,7 @@ unsafe fn run(f: &Fib, tick: i64) {
                         }
                         FINALIZER => {
                             f.set_num(BRACKETS, f.num(BRACKETS) + 1);
-                            push(f, node(FINALIZED, vec![step, fail]));
+                            push(f, node(FINALIZED, [step, fail]));
                             f.set_num(STATUS, CONTINUE);
                             f.set(STEP, at(a, 0));
                         }
@@ -457,8 +457,8 @@ unsafe fn on_complete(f: &Fib, rethrow: bool, handler: Own) -> Own {
     }
     let jid = f.num(JOIN_ID);
     f.set_num(JOIN_ID, jid + 1);
-    let entry = node(JOIN, vec![Own::int(jid), Own::int(rethrow as i64), handler]);
-    f.set(JOINS, node(CONS, vec![entry, f.get(JOINS), Own::nil()]));
+    let entry = node(JOIN, [Own::int(jid), Own::int(rethrow as i64), handler]);
+    f.set(JOINS, node(CONS, [entry, f.get(JOINS), Own::nil()]));
     clo(cancel_join, &[f.p(), imm(jid)])
 }
 
@@ -474,7 +474,7 @@ extern "C" fn cancel_join(c: u64, _: u64) -> u64 {
             list = at(list.raw(), 1);
         }
         let mut out = Own::nil();
-        for e in kept.into_iter().rev() { out = node(CONS, vec![e, out, Own::nil()]) }
+        for e in kept.into_iter().rev() { out = node(CONS, [e, out, Own::nil()]) }
         f.set(JOINS, out);
         UNIT
     }
@@ -498,7 +498,7 @@ unsafe fn kill(f: &Fib, error: Own, cb: Own) -> Own {
         PENDING => {
             if f.get(INTERRUPT).is_nil() { f.set(INTERRUPT, left(error.clone())) }
             if f.num(BRACKETS) == 0 {
-                push(f, node(FINALIZER, vec![apply(f.get(STEP), error)]));
+                push(f, node(FINALIZER, [apply(f.get(STEP), error)]));
                 f.set_num(STATUS, RETURN);
                 f.set(STEP, Own::nil());
                 f.set(FAIL, Own::nil());
@@ -618,42 +618,54 @@ extern "C" fn fiber_eff(c: u64, _: u64) -> u64 {
 pub unsafe extern "C" fn rt_make_fiber(_util: u64, aff: u64) -> u64 { clo(fiber_eff, &[aff]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_pure(a: u64) -> u64 { node(PURE, vec![Own::share(a)]).into_raw() }
+pub unsafe extern "C" fn rt_run_aff(k: u64, aff: u64) -> u64 { clo(run_aff_eff, &[aff, k]).into_raw() }
 
-#[no_mangle]
-pub unsafe extern "C" fn rt_aff_throw(e: u64) -> u64 { node(THROW, vec![Own::share(e)]).into_raw() }
-
-#[no_mangle]
-pub unsafe extern "C" fn rt_aff_catch(a: u64, k: u64) -> u64 { node(CATCH, vec![Own::share(a), Own::share(k)]).into_raw() }
-
-#[no_mangle]
-pub unsafe extern "C" fn rt_aff_bind(a: u64, k: u64) -> u64 { node(BIND, vec![Own::share(a), Own::share(k)]).into_raw() }
-
-#[no_mangle]
-pub unsafe extern "C" fn rt_aff_map(f: u64, a: u64) -> u64 { node(BIND, vec![Own::share(a), clo(map_k, &[f])]).into_raw() }
-
-extern "C" fn map_k(c: u64, x: u64) -> u64 {
-    unsafe { node(PURE, vec![apply(Own::share(cap(c, 0)), Own(x))]).into_raw() }
+extern "C" fn run_aff_eff(c: u64, _: u64) -> u64 {
+    unsafe {
+        let f = Fib::new(Own::share(cap(c, 0)));
+        drop(on_complete(&f, false, Own::share(cap(c, 1))));
+        fiber_run(&f);
+        UNIT
+    }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_fork(immediate: u64, a: u64) -> u64 { node(FORK, vec![Own(immediate), Own::share(a)]).into_raw() }
+pub unsafe extern "C" fn rt_aff_pure(a: u64) -> u64 { node(PURE, [Own::share(a)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_sync(e: u64) -> u64 { node(SYNC, vec![Own::share(e)]).into_raw() }
+pub unsafe extern "C" fn rt_aff_throw(e: u64) -> u64 { node(THROW, [Own::share(e)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_async(f: u64) -> u64 { node(ASYNC, vec![Own::share(f)]).into_raw() }
+pub unsafe extern "C" fn rt_aff_catch(a: u64, k: u64) -> u64 { node(CATCH, [Own::share(a), Own::share(k)]).into_raw() }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_aff_bind(a: u64, k: u64) -> u64 { node(BIND, [Own::share(a), Own::share(k)]).into_raw() }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_aff_map(f: u64, a: u64) -> u64 { node(BIND, [Own::share(a), clo(map_k, &[f])]).into_raw() }
+
+extern "C" fn map_k(c: u64, x: u64) -> u64 {
+    unsafe { node(PURE, [apply(Own::share(cap(c, 0)), Own(x))]).into_raw() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_aff_fork(immediate: u64, a: u64) -> u64 { node(FORK, [Own(immediate), Own::share(a)]).into_raw() }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_aff_sync(e: u64) -> u64 { node(SYNC, [Own::share(e)]).into_raw() }
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_aff_async(f: u64) -> u64 { node(ASYNC, [Own::share(f)]).into_raw() }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_aff_bracket(acq: u64, opts: u64, k: u64) -> u64 {
-    let fs = vec![Own::share(acq), Own::share(field(opts, KILLED)), Own::share(field(opts, FAILED)), Own::share(field(opts, COMPLETED_L)), Own::share(k)];
+    let fs = [Own::share(acq), Own::share(field(opts, KILLED)), Own::share(field(opts, FAILED)), Own::share(field(opts, COMPLETED_L)), Own::share(k)];
     node(BRACKET, fs).into_raw()
 }
 
 /// `Milliseconds` is a boxed Number: its one raw field holds the f64 bits.
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_delay(right: u64, ms: u64) -> u64 { node(ASYNC, vec![clo(delay_f, &[right, ms])]).into_raw() }
+pub unsafe extern "C" fn rt_aff_delay(right: u64, ms: u64) -> u64 { node(ASYNC, [clo(delay_f, &[right, ms])]).into_raw() }
 
 extern "C" fn delay_f(c: u64, k: u64) -> u64 {
     unsafe {
@@ -688,7 +700,7 @@ extern "C" fn delay_eff(c: u64, _: u64) -> u64 {
 extern "C" fn cancel_delay(c: u64, err: u64) -> u64 {
     unsafe {
         drop(Own(err));
-        node(SYNC, vec![clo(clear_delay, &[cap(c, 0)])]).into_raw()
+        node(SYNC, [clo(clear_delay, &[cap(c, 0)])]).into_raw()
     }
 }
 
@@ -709,7 +721,7 @@ pub unsafe extern "C" fn rt_crash_with(msg: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_error(msg: u64) -> u64 { node(ERR, vec![Own::share(msg)]).into_raw() }
+pub unsafe extern "C" fn rt_error(msg: u64) -> u64 { node(ERR, [Own::share(msg)]).into_raw() }
 
 #[no_mangle]
 pub unsafe extern "C" fn rt_message(e: u64) -> u64 { Own::share(*(e as *const u64).add(1)).into_raw() }

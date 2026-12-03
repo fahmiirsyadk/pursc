@@ -18,14 +18,16 @@ expect() { # path
     /par) printf "Hello, World!Hello, World!" ;;
     /sleep) printf "slept" ;;
     /work*) printf '{"size":2000}' ;;
+    /boom) printf "Internal Server Error" ;;
   esac
 }
 check() { # path
-  local body resp
+  local body resp status=200
   body=$(expect "$1")
+  [ "$1" = /boom ] && status=500
   resp=$(curl -si --retry 5 --retry-all-errors "http://127.0.0.1:8080$1" | tr -d "\r")
-  grep -q "^HTTP/1.1 200 OK" <<< "$resp" || { echo "$1: bad status"; exit 1; }
-  grep -qi "^content-type: text/plain" <<< "$resp" || { echo "$1: no text/plain header"; exit 1; }
+  grep -q "^HTTP/1.1 $status " <<< "$resp" || { echo "$1: bad status"; exit 1; }
+  [ "$status" = 200 ] && { grep -qi "^content-type: text/plain" <<< "$resp" || { echo "$1: no text/plain header"; exit 1; }; }
   grep -qi "^content-length: ${#body}$" <<< "$resp" || { echo "$1: wrong content-length"; exit 1; }
   [ "$(printf "%s" "$resp" | tail -c "${#body}")" = "$body" ] || { echo "$1: body differs"; exit 1; }
 }
@@ -49,5 +51,5 @@ serve_and_check() { # binary workers routes...
 }
 for w in 1 4; do
   serve_and_check examples/server/bin/server.checked $w examples/server/bin/stats-sync-$w.txt / /work "/work?x=1"
-  serve_and_check examples/server/bin/async.checked $w examples/server/bin/stats-async-$w.txt / /work /sleep /proxy /par
+  serve_and_check examples/server/bin/async.checked $w examples/server/bin/stats-async-$w.txt / /work /sleep /proxy /par /boom
 done

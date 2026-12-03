@@ -3,8 +3,10 @@ module AsyncServer where
 import Prelude
 
 import Data.Time.Duration (Milliseconds(..))
+import Control.Monad.Error.Class (throwError)
 import Effect (Effect)
 import Effect.Aff (Aff, delay, forkAff, joinFiber)
+import Effect.Exception (error)
 import Pursc.HTTP (Request, Response, fetchText, serveAff)
 import Server (body)
 
@@ -14,6 +16,7 @@ home = "http://127.0.0.1:8080/"
 route :: String -> Aff String
 route "/sleep" = delay (Milliseconds 10.0) *> pure "slept"
 route "/proxy" = fetchText home
+route "/boom" = throwError (error "boom")
 route "/par" = do
   a <- forkAff (fetchText home)
   b <- forkAff (fetchText home)

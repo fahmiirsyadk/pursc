@@ -36,8 +36,8 @@ tree_ticks() { # summed user and system clock ticks
   for p in $(tree "$1"); do v=$(awk '{ i = index($0, ") "); split(substr($0, i + 2), f, " "); print f[12] + f[13] }' /proc/$p/stat 2>/dev/null); s=$((s + ${v:-0})); done
   echo $s
 }
-sample() { # pid file: "rss pss" in MB every 0.5 s while the process lives
-  while kill -0 "$1" 2>/dev/null; do echo "$(tree_rss "$1") $(tree_pss "$1")" >> "$2"; sleep 0.5; done
+sample() { # pid file: "rss pss procs" every 0.5 s while the process lives
+  while kill -0 "$1" 2>/dev/null; do echo "$(tree_rss "$1") $(tree_pss "$1") $(tree "$1" | wc -l)" >> "$2"; sleep 0.5; done
 }
 run() { # variant path conns cmd...
   local v=$1 path=$2 c=$3; shift 3
@@ -50,10 +50,10 @@ run() { # variant path conns cmd...
   sample $P $samples & local S=$!
   local out=$(taskset -c 6-7 wrk -t2 -c$c -d${D}s --latency http://127.0.0.1:8080$path 2>&1)
   local t1=$(tree_ticks $P)
-  local procs=$(tree $P | wc -l)
   kill $S 2>/dev/null; wait $S 2>/dev/null
   local peak_rss=$(awk 'BEGIN{m=0} $1>m{m=$1} END{print m}' $samples)
   local peak_pss=$(awk 'BEGIN{m=0} $2>m{m=$2} END{print m}' $samples)
+  local procs=$(awk 'BEGIN{m=0} $3>m{m=$3} END{print m}' $samples)
   rm -f $samples
   kill $(tree $P) 2>/dev/null; wait $P 2>/dev/null
   local rps=$(echo "$out" | awk '/Requests\/sec/{print $2}')

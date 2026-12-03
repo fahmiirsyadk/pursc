@@ -114,6 +114,13 @@ foreign table in `lower.rs` maps each one to a runtime function (`EXT`).
   spawn tasks that call the callback when they finish. Cancelling a timer sends on a oneshot the task also waits on.
   Aborting the task would leave it pending, and the program would never exit. After `main`, `drive` runs the loop
   until no spawned task is pending, as Node keeps a process alive for its timers.
+- **Serving an `Aff`.** `serveAff` runs its handler with `runAffFx` (`rt_run_aff`) instead of `launchAff_` with
+  `attempt`. The fiber is a bare `FIBER` cell with no `Fiber` record, and its join callback receives the `Either`, so
+  an error becomes a 500 with no `try` cells. A handler that finishes without awaiting runs inside the hyper service
+  call: its respond callback leaves the response in the responder table, and the connection takes it with no oneshot.
+  A `/` request allocates 23 cells, against 48 before this and 8 for the synchronous `serve`. The join must be
+  registered before the fiber runs. A fiber that fails during its first run with no join yet queues an uncaught-error
+  check, and a worker that stops before the event loop runs that task leaks its cells.
 - **Errors.** `error` is an `ERR` cell holding the message. An error that reaches the top of a fiber, with no join to
   take it, prints `[pursc] uncaught exception` and exits with status 1, as Node does. The exit happens after the
   current turn, so a later join can still take the error.
@@ -134,8 +141,13 @@ foreign import serve :: Int -> (Request -> Effect Response) -> Effect Unit
 `serve` is a foreign op. Each worker runs hyper's HTTP/1 server on its own single-threaded event loop, on the program's own thread. Reference counts and the allocator aren't thread-safe, so PureScript values only ever exist on that thread of one process. A value may be held across an `await`, because Aff tasks run on that same thread.
 
 `serveAsync` is the same server for an effect that may await. The runtime passes the handler a respond callback and
-waits on a oneshot until the callback sends the response; `serveAff` in `Pursc.HTTP` wraps an `Aff` handler with it, and an
-uncaught error becomes a 500. `fetchText` is a GET of an `http://` URL on the same loop.
+waits on a oneshot only when the callback comes after the handler has returned; a response given during the call is returned
+directly. `serveAff` in `Pursc.HTTP` runs an `Aff` handler with `runAffFx`, and an uncaught error becomes a 500.
+
+`fetchText` is a GET of an `http://` URL on the same loop, over keep-alive connections pooled per worker: at most 8
+idle connections per address, TCP_NODELAY, and one retry on a new connection when a reused one fails before it
+answers. The pool is created on first use, after the fork. When the worker answers its last request
+(`PURSC_MAX_REQUESTS`), the pool closes, so an idle connection to a peer cannot keep a worker that is waiting to exit alive.
 
 For each request, the runtime:
 1. reads the request in full;
