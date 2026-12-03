@@ -32,7 +32,7 @@ What `lower.rs` does, in order:
 2. **Removes type class overhead when the instance is known.** That covers most code.
    - A method of a known instance becomes that instance's function, lifted to the top level.
    - A function that takes dictionaries is specialized on them, for example `Data.Ord.max<ordInt>`.
-   - Small leaf functions are inlined.
+   - Small leaf functions are inlined at saturated calls, up to 120 nodes (`INLINE_NODES`). So `balance` is inlined into `ins`, and the matched cell that `ins` consumes is reused for the cell `balance` builds.
    - So `x < y` on `Int` compiles to one compare instruction, with no dictionary lookup.
 3. **Maps foreign imports through one table.** Each foreign becomes either a primop (`intAdd` becomes `Add`) or a runtime function. A reachable foreign that isn't in the table is a compile error naming it.
 4. **Compiles functions.**
@@ -40,7 +40,7 @@ What `lower.rs` does, in order:
    - `let`/`where` functions are lifted to top-level functions, with their free variables as extra parameters.
    - Partial application builds a closure over a generated stage function.
    - Unknown functions are applied one argument at a time through `rt_apply`.
-5. **Compiles pattern matching** to tests plus join points, so failing alternatives share code.
+5. **Compiles pattern matching** to a decision tree over the scrutinees, Maranget style. Each test on a path runs once: a constructor already ruled out on the path is not tested again, and the last constructor of a type is not tested at all. Every clause body is a join point that loads its own bindings from the scrutinees, so bodies are never duplicated. A guard that fails jumps to a tree over the remaining clauses. A join point that is jumped to once is inlined at that jump. If the tree would exceed 16 nodes per clause, `case` falls back to testing the clauses one by one.
 6. **Runs `Effect`s inline where it can.** An `Effect` is a closure applied to `unit`. Where one is run directly, as in `main`'s `do` block, binds compile to straight-line code with no closures.
 7. **Builds top-level constants once.** Constant data becomes static data in the binary. Every other top-level constant is evaluated once before `main`.
 
@@ -82,7 +82,7 @@ There is no garbage collector. `rc.rs` places every `dup` and `drop` at compile 
 - A value is dropped right after its last use.
 - Fields read in a pattern match are borrowed, so trying alternatives costs nothing.
 - When a unique cell dies, its fields move to the new owner without refcount traffic (drop specialization).
-- The memory of that dying cell is reused for the next constructor of the same size, so `ins` in a tree rebuilds nodes in place.
+- The memory of that dying cell is reused for the next constructor of the same size, so `ins` in a tree rebuilds nodes in place. A clause body entered through a join point gets its matched cells from the `Cell` marker, which states the shape without a test, so reuse still applies there.
 - A record update on a unique record writes in place, and `<>` on a unique string appends in place with doubling capacity.
 - Static data and top-level constants get a reference count of 2^30. They never reach zero, so the inline fast path needs no special check for them.
 - Scalar variables get no `dup` or `drop`, and a drop specialization skips the scalar fields of a matched cell, so `T color left key right` in a red-black tree only refcounts `left` and `right`.

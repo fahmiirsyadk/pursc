@@ -285,6 +285,7 @@ impl Cg<'_, '_> {
                 self.b.switch_to_block(bj);
                 self.t(jb, k);
             }
+            T::Cell(_, _, _, body) => self.t(body, k),
             T::Jump(j) => { self.b.ins().jump(self.joins[j], &[]); }
             T::Fail => { self.b.ins().trap(TrapCode::unwrap_user(1)); }
         }

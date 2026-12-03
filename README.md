@@ -7,7 +7,7 @@
 
 ## Results (fah-void, 8 cores)
 
-These are compute benchmarks, median of 3. Node runs the `purs` JS output. purust is the earlier route that generates Rust source. The 3.1 changes (typed scalars, untagged Ints, borrowed parameters) cut Fib's instructions by 23%, and the rows below are from before them; see [CHANGELOG.md](CHANGELOG.md) for the instruction counts.
+These are compute benchmarks, median of 3. Node runs the `purs` JS output. purust is the earlier route that generates Rust source. The 3.1 changes (typed scalars, untagged Ints, borrowed parameters) cut Fib's instructions by 23%, and the rows below are from before them; see [CHANGELOG.md](CHANGELOG.md) for the instruction counts. The 3.2 changes (decision-tree matching, inlining of `balance`-sized functions) cut RBTree's instructions by 21% and Records' by 8%. In the 3.2 session under load, RBTree's wall median went from 1.36 s to 1.05 s and Records' from 1.34 s to 0.92 s; the table below predates 3.2.
 
 | Program | pursc | Node | purust |
 |---|---|---|---|

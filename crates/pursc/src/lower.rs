@@ -6,6 +6,7 @@
 //! once before `main`, and `Effect` run inline where it is applied.
 use crate::corefn::*;
 use anyhow::{anyhow, bail, ensure, Result};
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub type V = u32;
@@ -109,6 +110,9 @@ pub enum T {
     Tail(Rhs),
     If(V, Box<T>, Box<T>),
     IsCtor(V, u16, u16, Box<T>, Box<T>),
+    /// Marks a variable as a constructor cell of the given shape without testing it: its shape is known
+    /// from an enclosing test. Codegen emits nothing for it.
+    Cell(V, u16, u16, Box<T>),
     Join(Jn, Box<T>, Box<T>),
     Jump(Jn),
     Fail,
@@ -208,6 +212,12 @@ fn shim(k: &str) -> Option<Ex> {
 #[derive(Clone)]
 enum G { Fn(usize, usize), Ctor(u16, u16), Fx(Fx), Alias(Ex), Const(Ex), Caf(Ex), Busy }
 
+/// Clauses a `case` may take per clause as decision-tree nodes before it falls back to testing clause by clause.
+const TREE_NODES: usize = 16;
+
+/// Nodes a small function may have, counted by `leaf`, to be inlined at its saturated calls.
+const INLINE_NODES: i32 = 120;
+
 /// The shape of a declaration, read without compiling it.
 enum Kind { Fn(usize), Ctor(u16), Fx(Option<Fx>), Val }
 
@@ -256,6 +266,102 @@ fn binder_names(b: &Binder, out: &mut Vec<String>) {
         Binder::Arr(bs) => for x in bs { binder_names(x, out) },
     }
 }
+
+/// A clause that still has to match: its index and one pattern per live column.
+#[derive(Clone)]
+struct MRow { idx: usize, pats: Vec<Binder> }
+
+/// Values of one column that a row accepts when the column is tested: any, only these sub-patterns, or none.
+enum Spec { Any, Only(Vec<Binder>), No }
+
+/// Constructor tags (or Bool values) that a column's variable is known not to have, on the path to a node.
+type Excl = Vec<(V, i64)>;
+
+/// What a join body does before its guards: load a field, or record that a value is a cell of a shape.
+enum Item { Load(V, Rhs), Cell(V, u16, u16) }
+
+/// State of one `case` while its decision tree is built.
+struct Mx<'a> { alts: &'a [Alt], roots: Vec<V>, env: Env, run: bool, budget: usize, nodes: usize, over: bool, clause: HashMap<usize, Jn>, clauses: HashSet<Jn>, suffix: HashMap<usize, Jn>, parts: Vec<(usize, Jn, T)> }
+
+/// A pattern without the binders that only name a value: those are bound where the clause body is.
+fn strip(p: &Binder) -> Binder {
+    match p { Binder::Var(_) => Binder::Null, Binder::Named(_, q) => strip(q), q => q.clone() }
+}
+
+fn splice<X: Clone>(xs: &[X], c: usize, mid: Vec<X>) -> Vec<X> {
+    xs[..c].iter().cloned().chain(mid).chain(xs[c + 1..].iter().cloned()).collect()
+}
+
+/// Splits the rows by how they fare at column `c`: `yes` rows get the sub-patterns of that column in its place
+/// (`k` of them), `no` rows keep their pattern. A wildcard goes to both.
+fn split(rows: &[MRow], c: usize, k: usize, spec: impl Fn(&Binder) -> Spec) -> (Vec<MRow>, Vec<MRow>) {
+    let (mut yes, mut no) = (vec![], vec![]);
+    for r in rows {
+        match spec(&r.pats[c]) {
+            Spec::Any => { yes.push(MRow { idx: r.idx, pats: splice(&r.pats, c, vec![Binder::Null; k]) }); no.push(r.clone()) }
+            Spec::Only(subs) => yes.push(MRow { idx: r.idx, pats: splice(&r.pats, c, subs) }),
+            Spec::No => no.push(r.clone()),
+        }
+    }
+    (yes, no)
+}
+
+/// Loads of the sub-values that some row of `rows` tests; the others are wildcards in every row.
+fn loads(rows: &[MRow], c: usize, x: V, vs: &[V], rhs: impl Fn(usize, V) -> Rhs) -> Vec<Item> {
+    (0..vs.len()).filter(|&i| rows.iter().any(|r| !matches!(r.pats[c + i], Binder::Null))).map(|i| Item::Load(vs[i], rhs(i, x))).collect()
+}
+
+fn wrap_items(items: Vec<Item>, t: T) -> T {
+    items.into_iter().rev().fold(t, |k, it| match it {
+        Item::Load(v, r) => T::Let(v, r, bx(k)),
+        Item::Cell(x, tag, nf) => T::Cell(x, tag, nf, bx(k)),
+    })
+}
+
+/// Applies `f` to each sub-tree of `t`, including blocks that are values.
+fn each_child(t: &mut T, f: &mut dyn FnMut(&mut T)) {
+    match t {
+        T::Let(_, r, b) => { if let Rhs::Block(bt) = r { f(&mut **bt) } f(&mut **b) }
+        T::Tail(Rhs::Block(bt)) => f(&mut **bt),
+        T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => f(&mut **b),
+        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { f(&mut **a); f(&mut **b) }
+        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+    }
+}
+
+fn count_jumps(t: &mut T, out: &mut HashMap<Jn, usize>) {
+    if let T::Jump(j) = *t { *out.entry(j).or_default() += 1 }
+    each_child(t, &mut |c| count_jumps(c, out));
+}
+
+fn replace_jump(t: &mut T, j: Jn, body: &mut Option<T>) {
+    if let T::Jump(x) = *t {
+        if x == j { *t = body.take().expect("a join point is jumped to once") }
+        return;
+    }
+    each_child(t, &mut |c| replace_jump(c, j, body));
+}
+
+/// A clause body that is jumped to once becomes its body at that jump, so the jump and the block go away.
+fn inline_once(t: &mut T, counts: &HashMap<Jn, usize>, clauses: &HashSet<Jn>) {
+    each_child(t, &mut |c| inline_once(c, counts, clauses));
+    if let T::Join(j, _, _) = *t {
+        if clauses.contains(&j) && counts.get(&j) == Some(&1) {
+            let T::Join(_, jb, mut m) = std::mem::replace(t, T::Fail) else { unreachable!() };
+            let mut body = Some(*jb);
+            replace_jump(&mut m, j, &mut body);
+            *t = *m;
+        }
+    }
+}
+
+fn wanted(b: &Binder, names: &BTreeSet<String>) -> bool {
+    let mut v = vec![];
+    binder_names(b, &mut v);
+    v.iter().any(|n| names.contains(n))
+}
+
+fn seen(excl: &Excl, x: V) -> usize { excl.iter().filter(|e| e.0 == x).count() }
 
 /// Every name bound anywhere inside `e`.
 fn all_binders(e: &Ex, out: &mut Vec<String>) {
@@ -398,6 +504,7 @@ struct Lw {
     decls: HashMap<String, Ex>,
     pos: HashMap<String, (usize, usize)>,
     tags: HashMap<String, (u16, u16)>,
+    family: HashMap<String, u16>,
     foreigns: HashSet<String>,
     sels: HashMap<String, String>,
     specs: HashSet<String>,
@@ -422,7 +529,7 @@ struct Lw {
 /// Lowers the program whose entry is `main` of the last module (modules come dependencies first).
 pub fn lower(mods: &[Module]) -> Result<Program> {
     let mut lw = Lw {
-        decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
+        decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
         specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: RUNTIME_LABELS.iter().enumerate().map(|(i, s)| (s.to_string(), i as i64 + 1)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![],
@@ -436,16 +543,19 @@ pub fn lower(mods: &[Module]) -> Result<Program> {
             lift_fields(&key, &mut e, &mut decls);
             decls.push((key, e));
         }
+        let mut ctors = vec![];
         for (di, (key, e)) in decls.into_iter().enumerate() {
             if let Ex::Ctor(ty, _, nf) = &e {
                 let t = tags.entry(ty.clone()).or_insert(0);
                 lw.tags.insert(key.clone(), (*t, *nf as u16));
+                ctors.push((key.clone(), ty.clone()));
                 *t += 1;
             }
             if let Some(l) = selector(&e) { lw.sels.insert(key.clone(), l); }
             lw.pos.insert(key.clone(), (mi, di));
             lw.decls.insert(key, e);
         }
+        for (key, ty) in ctors { lw.family.insert(key, tags[&ty]); }
         for f in &m.foreign {
             let key = format!("{}.{f}", m.name);
             if let Some(e) = shim(&key) { lw.decls.insert(key.clone(), e); }
@@ -628,7 +738,8 @@ impl Lw {
         self.small.insert(k.to_string(), None);
         let mut e = self.decls[k].clone();
         while let Ex::Abs(_, b) = e { e = *b; }
-        let r = self.leaf(&e, &mut 40)?;
+        let mut budget = INLINE_NODES;
+        let r = self.leaf(&e, &mut budget)?;
         self.small.insert(k.to_string(), Some(r));
         Ok(r)
     }
@@ -1114,9 +1225,228 @@ impl Lw {
         Ok(self.bind(b, Rhs::Apply(v, u)))
     }
 
+    /// A `case` as a decision tree over the scrutinees: each test on a path is made once, and every clause body is
+    /// a shared join point. If the tree grows past `TREE_NODES` per clause, the clauses are tested one by one.
     fn chain(&mut self, alts: &[Alt], vs: &[V], env: &Env, run: bool) -> Result<T> {
+        let mut cx = Mx { alts, roots: vs.to_vec(), env: env.clone(), run, budget: TREE_NODES * (alts.len() + 1), nodes: 0, over: false, clause: HashMap::new(), clauses: HashSet::new(), suffix: HashMap::new(), parts: vec![] };
+        let entry = self.suffix_jn(0, &mut cx)?;
+        if cx.over { return self.chain_seq(alts, vs, env, run) }
+        cx.parts.sort_by_key(|p| p.0);
+        let mut t = cx.parts.into_iter().fold(T::Jump(entry), |m, (_, j, jb)| T::Join(j, bx(jb), bx(m)));
+        let mut counts = HashMap::new();
+        count_jumps(&mut t, &mut counts);
+        inline_once(&mut t, &counts, &cx.clauses);
+        Ok(t)
+    }
+
+    /// The tree for clauses `i..` (entered after a guard of clause `i - 1` fails), as a join point.
+    fn suffix_jn(&mut self, i: usize, cx: &mut Mx) -> Result<Jn> {
+        if let Some(&j) = cx.suffix.get(&i) { return Ok(j) }
+        self.nj += 1;
+        let j = self.nj;
+        cx.suffix.insert(i, j);
+        let rows = (i..cx.alts.len()).map(|k| MRow { idx: k, pats: cx.alts[k].binders.clone() }).collect();
+        let t = self.tree(rows, cx.roots.clone(), &Excl::new(), cx)?;
+        cx.parts.push((2 * i, j, t));
+        Ok(j)
+    }
+
+    /// Clause `k`'s body as a join point: it loads its bindings from the scrutinees, then runs its guards.
+    /// Guards that all fail continue with the clauses after `k`.
+    fn clause_jn(&mut self, k: usize, cx: &mut Mx) -> Result<Jn> {
+        if let Some(&j) = cx.clause.get(&k) { return Ok(j) }
+        self.nj += 1;
+        let j = self.nj;
+        cx.clause.insert(k, j);
+        cx.clauses.insert(j);
+        let alt = cx.alts[k].clone();
+        let mut names = BTreeSet::new();
+        match &alt.body {
+            Body::Plain(e) => free(e, &mut vec![], &mut names),
+            Body::Guarded(gs) => for (g, e) in gs { free(g, &mut vec![], &mut names); free(e, &mut vec![], &mut names) },
+        }
+        let (mut env, mut items) = (cx.env.clone(), vec![]);
+        for (p, &r) in alt.binders.iter().zip(&cx.roots) { self.bind_pat(p, r, &names, &mut env, &mut items)? }
+        let t = match &alt.body {
+            Body::Plain(e) => self.tail(e, &env, cx.run)?,
+            Body::Guarded(gs) => { let f = self.suffix_jn(k + 1, cx)?; self.guards(gs, &env, f, cx.run)? }
+        };
+        cx.parts.push((2 * k + 1, j, wrap_items(items, t)));
+        Ok(j)
+    }
+
+    /// Binds the names of `p`, matched against `x`, that the body uses. The shape of `p` was tested on the path
+    /// to the clause, so the fields are loaded without tests.
+    fn bind_pat(&mut self, p: &Binder, x: V, names: &BTreeSet<String>, env: &mut Env, items: &mut Vec<Item>) -> Result<()> {
+        match p {
+            Binder::Null | Binder::Lit(_) => {}
+            Binder::Var(n) => { if names.contains(n) { env.insert(n.clone(), Local::Val(x)); } }
+            Binder::Named(n, q) => {
+                if names.contains(n) { env.insert(n.clone(), Local::Val(x)); }
+                self.bind_pat(q, x, names, env, items)?;
+            }
+            Binder::Ctor(c, args) => {
+                let (tag, nf, _) = self.ctor(c)?;
+                if nf > 0 { items.push(Item::Cell(x, tag, nf)) }
+                for (i, a) in args.iter().enumerate() {
+                    if !wanted(a, names) { continue }
+                    let f = self.fresh();
+                    items.push(Item::Load(f, Rhs::Field(x, i as u16, Some((tag, nf)))));
+                    self.bind_pat(a, f, names, env, items)?;
+                }
+            }
+            Binder::Rec(fs) => for (l, a) in fs {
+                if !wanted(a, names) { continue }
+                let (f, k) = (self.fresh(), self.label(l));
+                items.push(Item::Load(f, Rhs::Select(x, k)));
+                self.bind_pat(a, f, names, env, items)?;
+            },
+            Binder::Arr(bs) => for (i, a) in bs.iter().enumerate() {
+                if !wanted(a, names) { continue }
+                let f = self.fresh();
+                items.push(Item::Load(f, Rhs::Field(x, i as u16 + 1, None)));
+                self.bind_pat(a, f, names, env, items)?;
+            },
+        }
+        Ok(())
+    }
+
+    fn ctor(&mut self, c: &str) -> Result<(u16, u16, u16)> {
+        let G::Ctor(tag, nf) = self.global(c)? else { bail!("{c} is not a constructor") };
+        Ok((tag, nf, self.family[c]))
+    }
+
+    /// One node of the decision tree for `rows` over `cols`. The first row's first refutable column is tested, or
+    /// the column that the most rows test. A row with no refutable column left is a leaf: its clause runs.
+    fn tree(&mut self, rows: Vec<MRow>, cols: Vec<V>, excl: &Excl, cx: &mut Mx) -> Result<T> {
+        cx.nodes += 1;
+        if cx.nodes > cx.budget { cx.over = true; return Ok(T::Fail) }
+        if rows.is_empty() { return Ok(T::Fail) }
+        let rows: Vec<MRow> = rows.into_iter().map(|r| MRow { idx: r.idx, pats: r.pats.iter().map(strip).collect() }).collect();
+        let keep: Vec<usize> = (0..cols.len()).filter(|&c| rows.iter().any(|r| !matches!(r.pats[c], Binder::Null))).collect();
+        let cols: Vec<V> = keep.iter().map(|&c| cols[c]).collect();
+        let rows: Vec<MRow> = rows.into_iter().map(|r| MRow { idx: r.idx, pats: keep.iter().map(|&c| r.pats[c].clone()).collect() }).collect();
+        let refutable = |p: &Binder| !matches!(p, Binder::Null);
+        let Some(c) = (0..cols.len()).filter(|&c| refutable(&rows[0].pats[c])).max_by_key(|&c| (rows.iter().filter(|r| refutable(&r.pats[c])).count(), Reverse(c))) else {
+            return Ok(T::Jump(self.clause_jn(rows[0].idx, cx)?));
+        };
+        match rows[0].pats[c].clone() {
+            Binder::Ctor(name, _) => self.ctor_node(&rows, &cols, c, excl, cx, &name),
+            Binder::Lit(Lit::Bool(b)) => self.bool_node(&rows, &cols, c, excl, cx, b),
+            Binder::Lit(Lit::Int(n)) => self.int_node(&rows, &cols, c, excl, cx, n),
+            Binder::Lit(Lit::Str(s)) => self.str_node(&rows, &cols, c, excl, cx, &s),
+            Binder::Arr(bs) => self.arr_node(&rows, &cols, c, excl, cx, bs.len()),
+            Binder::Rec(_) => self.rec_node(&rows, &cols, c, excl, cx),
+            Binder::Lit(Lit::Num(_)) => bail!("Number patterns are not supported yet"),
+            Binder::Lit(Lit::Other(t)) => bail!("{t} patterns are not supported yet"),
+            _ => unreachable!("refutable patterns only"),
+        }
+    }
+
+    /// A constructor column. A constructor the path already ruled out is not tested again, and neither is the
+    /// last one left: a two-constructor type that is not the first constructor is the second.
+    fn ctor_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, name: &str) -> Result<T> {
+        let (tag, nf, fam) = self.ctor(name)?;
+        let x = cols[c];
+        let vs: Vec<V> = (0..nf).map(|_| self.fresh()).collect();
+        let tags = &self.tags;
+        let (yes, no) = split(rows, c, nf as usize, |p| match p {
+            Binder::Null => Spec::Any,
+            Binder::Ctor(n, args) if tags[n].0 == tag => Spec::Only(args.iter().map(strip).collect()),
+            _ => Spec::No,
+        });
+        let items = loads(&yes, c, x, &vs, |i, p| Rhs::Field(p, i as u16, Some((tag, nf))));
+        let cols2 = splice(cols, c, vs);
+        if (fam as usize).saturating_sub(seen(excl, x)) <= 1 {
+            let mut items = items;
+            if nf > 0 { items.insert(0, Item::Cell(x, tag, nf)) }
+            let t = self.tree(yes, cols2, excl, cx)?;
+            return Ok(wrap_items(items, t));
+        }
+        let then_t = wrap_items(items, self.tree(yes, cols2, excl, cx)?);
+        let mut excl2 = excl.clone();
+        excl2.push((x, tag as i64));
+        let else_t = self.tree(no, cols.to_vec(), &excl2, cx)?;
+        Ok(T::IsCtor(x, tag, nf, bx(then_t), bx(else_t)))
+    }
+
+    fn bool_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, b: bool) -> Result<T> {
+        let x = cols[c];
+        let (yes, no) = split(rows, c, 0, |p| match p {
+            Binder::Null => Spec::Any,
+            Binder::Lit(Lit::Bool(v)) if *v == b => Spec::Only(vec![]),
+            _ => Spec::No,
+        });
+        let then_t = self.tree(yes, splice(cols, c, vec![]), excl, cx)?;
+        if seen(excl, x) >= 1 { return Ok(then_t) }
+        let mut excl2 = excl.clone();
+        excl2.push((x, b as i64));
+        let else_t = self.tree(no, cols.to_vec(), &excl2, cx)?;
+        Ok(if b { T::If(x, bx(then_t), bx(else_t)) } else { T::If(x, bx(else_t), bx(then_t)) })
+    }
+
+    fn int_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, n: i64) -> Result<T> {
+        let x = cols[c];
+        let (yes, no) = split(rows, c, 0, |p| match p {
+            Binder::Null => Spec::Any,
+            Binder::Lit(Lit::Int(m)) if *m == n => Spec::Only(vec![]),
+            _ => Spec::No,
+        });
+        let then_t = self.tree(yes, splice(cols, c, vec![]), excl, cx)?;
+        let else_t = self.tree(no, cols.to_vec(), excl, cx)?;
+        let (i, t) = (self.fresh(), self.fresh());
+        Ok(wrap(vec![(i, Rhs::Int(n as i32 as i64)), (t, Rhs::Prim(Op::Eq, vec![x, i]))], T::If(t, bx(then_t), bx(else_t))))
+    }
+
+    fn str_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, s: &str) -> Result<T> {
+        let x = cols[c];
+        let (yes, no) = split(rows, c, 0, |p| match p {
+            Binder::Null => Spec::Any,
+            Binder::Lit(Lit::Str(m)) if m == s => Spec::Only(vec![]),
+            _ => Spec::No,
+        });
+        let then_t = self.tree(yes, splice(cols, c, vec![]), excl, cx)?;
+        let else_t = self.tree(no, cols.to_vec(), excl, cx)?;
+        let (lit, i, t) = (self.str_static(s), self.fresh(), self.fresh());
+        Ok(wrap(vec![(i, Rhs::Static(lit)), (t, Rhs::Prim(Op::SEq, vec![x, i]))], T::If(t, bx(then_t), bx(else_t))))
+    }
+
+    fn arr_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, len: usize) -> Result<T> {
+        let x = cols[c];
+        let (yes, no) = split(rows, c, len, |p| match p {
+            Binder::Null => Spec::Any,
+            Binder::Arr(ps) if ps.len() == len => Spec::Only(ps.iter().map(strip).collect()),
+            _ => Spec::No,
+        });
+        let vs: Vec<V> = (0..len).map(|_| self.fresh()).collect();
+        let items = loads(&yes, c, x, &vs, |i, p| Rhs::Field(p, i as u16 + 1, None));
+        let then_t = wrap_items(items, self.tree(yes, splice(cols, c, vs), excl, cx)?);
+        let else_t = self.tree(no, cols.to_vec(), excl, cx)?;
+        let (n, want, ok) = (self.fresh(), self.fresh(), self.fresh());
+        Ok(wrap(vec![(n, Rhs::Prim(Op::ALen, vec![x])), (want, Rhs::Imm(imm(len as i64))), (ok, Rhs::Prim(Op::Eq, vec![n, want]))], T::If(ok, bx(then_t), bx(else_t))))
+    }
+
+    /// A record column has one shape, so it is only split into its labels.
+    fn rec_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx) -> Result<T> {
+        let x = cols[c];
+        let mut labels = BTreeSet::new();
+        for r in rows { if let Binder::Rec(fs) = &r.pats[c] { labels.extend(fs.iter().map(|f| f.0.clone())) } }
+        let labels: Vec<String> = labels.into_iter().collect();
+        let ids: Vec<i64> = labels.iter().map(|l| self.label(l)).collect();
+        let (yes, _) = split(rows, c, labels.len(), |p| match p {
+            Binder::Null => Spec::Any,
+            Binder::Rec(fs) => Spec::Only(labels.iter().map(|l| fs.iter().find(|f| f.0 == *l).map_or(Binder::Null, |f| strip(&f.1))).collect()),
+            _ => Spec::No,
+        });
+        let vs: Vec<V> = labels.iter().map(|_| self.fresh()).collect();
+        let items = loads(&yes, c, x, &vs, |i, p| Rhs::Select(p, ids[i]));
+        let t = self.tree(yes, splice(cols, c, vs), excl, cx)?;
+        Ok(wrap_items(items, t))
+    }
+
+    fn chain_seq(&mut self, alts: &[Alt], vs: &[V], env: &Env, run: bool) -> Result<T> {
         let Some((a, rest)) = alts.split_first() else { return Ok(T::Fail) };
-        let next = self.chain(rest, vs, env, run)?;
+        let next = self.chain_seq(rest, vs, env, run)?;
         self.nj += 1;
         let j = self.nj;
         let pats = a.binders.iter().cloned().zip(vs.iter().copied()).collect();

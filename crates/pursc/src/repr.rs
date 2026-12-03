@@ -112,7 +112,7 @@ impl Graph {
             T::Ret(x) => self.edge(Key::Var(*x), dest),
             T::Tail(r) => self.rhs(r, dest, p),
             T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { self.walk(a, dest, p); self.walk(b, dest, p) }
-            T::Dup(_, b) | T::Drop(_, b) => self.walk(b, dest, p),
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => self.walk(b, dest, p),
             T::Jump(_) | T::Fail => {}
         }
     }

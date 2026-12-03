@@ -240,6 +240,87 @@ grow :: Int -> Array Int
 grow 0 = []
 grow n = [n] <> grow (n - 1)
 
+data Op = Add Int Int | Mul Int Int | Neg Int | Nop
+
+step :: Op -> Int -> Int
+step (Add a 0) n = n + a
+step (Add a b) n | a == b = n * 2 + a
+step (Add a b) n = n + a + b
+step (Mul 0 _) _ = 0
+step (Mul _ _) n | n > 10 = n
+step (Mul a b) n | a > b = n * a
+step (Mul a _) n = n * a + 1
+step (Neg k) n | k < 0 = negate n
+step _ n = n - 1
+
+data Expr = Lit Int | Bin String Expr Expr | Var String
+
+eval :: Expr -> Int
+eval (Bin "+" (Lit 0) e) = eval e
+eval (Bin "+" e (Lit 0)) = eval e
+eval (Bin "*" (Lit 1) e) = eval e
+eval (Bin "+" a b) = eval a + eval b
+eval (Bin "*" a _) | eval a == 0 = 0
+eval (Bin op a b) = if op == "-" then eval a - eval b else eval a * eval b
+eval (Lit n) = n
+eval (Var "x") = 10
+eval (Var _) = 0
+
+size :: Expr -> Int
+size (Bin _ a b) = 1 + size a + size b
+size _ = 1
+
+dup :: Expr -> String
+dup t@(Bin op (Lit 0) _) = op <> show (size t)
+dup t@(Bin _ l r) = show (size l) <> "/" <> show (size r) <> "/" <> show (size t)
+dup t = "leaf " <> show (size t)
+
+data Cell = Cell { k :: Int, v :: Array Int } | Gap | Two Cell Cell
+
+describeCell :: Cell -> String
+describeCell (Cell { k: 0, v: [] }) = "zero"
+describeCell (Cell { k, v: [x] }) | k > x = "dom " <> show x
+describeCell c@(Cell { v: [_, _] }) = "pair " <> show (cellSize c)
+describeCell (Two (Cell { k: 1 }) Gap) = "one-gap"
+describeCell (Two a@(Cell r) _) = "two " <> show r.k <> " " <> describeCell a
+describeCell (Two a b) = "two? " <> describeCell a <> "|" <> describeCell b
+describeCell (Cell r) = "cell " <> show r.k
+describeCell Gap = "gap"
+
+cellSize :: Cell -> Int
+cellSize (Cell _) = 1
+cellSize _ = 0
+
+kind :: String -> Int -> String
+kind "a" 0 = "a0"
+kind "a" n | n > 5 = "a-big"
+kind s 1 | s == "b" = "b1"
+kind "b" _ = "b*"
+kind _ n | n < 0 = "neg"
+kind s _ = "other " <> s
+
+bools :: Boolean -> Boolean -> Int
+bools true true = 1
+bools _ true = 3
+bools false _ = 2
+bools true false = 4
+
+pairs :: Int -> Int -> Int
+pairs x y = case x, y of
+  0, 0 -> 0
+  0, n | n > 3 -> n
+  n, 0 | n > 3 -> -n
+  n, m | n == m -> 2 * n
+  _, _ -> 1
+
+arrMatch :: Array Int -> Int
+arrMatch [0, x] | x > 2 = x
+arrMatch [x, 0] = 100 + x
+arrMatch [1] = 7
+arrMatch [a, b, c] | a == c = a + b
+arrMatch [] = -5
+arrMatch _ = 99
+
 main :: Effect Unit
 main = do
   log "pursc tests"
@@ -387,4 +468,18 @@ main = do
   logShow (s1 <> s1 <> s1)
   log (repeatStr 3 s1 "" <> s1 <> s1)
   logShow (repeatStr 40 "xy" "" == repeatStr 40 "xy" "")
+  logShow [step (Add 2 0) 5, step (Add 3 3) 4, step (Add 1 2) 4, step (Mul 0 9) 7, step (Mul 2 3) 20, step (Mul 5 2) 4, step (Mul 1 2) 4, step (Neg (-1)) 6, step (Neg 1) 6, step Nop 6]
+  logShow $ eval (Bin "+" (Lit 0) (Bin "*" (Lit 3) (Var "x")))
+  logShow $ eval (Bin "+" (Bin "*" (Lit 0) (Var "x")) (Lit 0))
+  logShow $ eval (Bin "*" (Lit 1) (Bin "-" (Lit 9) (Var "y")))
+  logShow $ eval (Bin "*" (Bin "-" (Lit 2) (Lit 2)) (Var "x"))
+  logShow $ eval (Bin "+" (Lit 4) (Var "x")) + eval (Bin "-" (Var "x") (Var "z"))
+  log $ dup (Bin "+" (Lit 0) (Lit 1)) <> " " <> dup (Bin "*" (Var "a") (Bin "+" (Lit 1) (Lit 2))) <> " " <> dup (Lit 3)
+  log $ describeCell (Cell { k: 0, v: [] }) <> ", " <> describeCell (Cell { k: 5, v: [2] }) <> ", " <> describeCell (Cell { k: 1, v: [2] })
+  log $ describeCell (Cell { k: 3, v: [4, 5] }) <> ", " <> describeCell (Two (Cell { k: 1, v: [] }) Gap)
+  log $ describeCell (Two (Cell { k: 7, v: [] }) (Cell { k: 2, v: [1, 2, 3] })) <> ", " <> describeCell (Two Gap Gap) <> ", " <> describeCell Gap
+  log $ kind "a" 0 <> " " <> kind "a" 9 <> " " <> kind "a" 3 <> " " <> kind "b" 1 <> " " <> kind "b" 2 <> " " <> kind "c" (-1) <> " " <> kind "c" 1
+  logShow [bools true true, bools false true, bools true false, bools false false]
+  logShow [pairs 0 0, pairs 0 5, pairs 0 1, pairs 7 0, pairs 2 0, pairs 4 4, pairs 1 2]
+  logShow [arrMatch [0, 9], arrMatch [0, 1], arrMatch [3, 0], arrMatch [1], arrMatch [4, 5, 4], arrMatch [4, 5, 6], arrMatch [], arrMatch [0, 0, 0]]
   log "done"

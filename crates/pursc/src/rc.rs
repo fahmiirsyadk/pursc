@@ -74,7 +74,7 @@ impl Rc {
             T::Tail(Rhs::Call(g, a)) => self.sig[*g] = vec![true; a.len()],
             T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
             T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { self.tails(a); self.tails(b) }
-            T::Dup(_, b) | T::Drop(_, b) => self.tails(b),
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => self.tails(b),
         }
     }
 
@@ -86,6 +86,10 @@ impl Rc {
             T::IsCtor(x, _, nf, a, b) => {
                 if *nf > 0 { out.insert(*x); }
                 self.consumed(a, out);
+                self.consumed(b, out);
+            }
+            T::Cell(x, _, nf, b) => {
+                if *nf > 0 { out.insert(*x); }
                 self.consumed(b, out);
             }
             T::If(_, a, b) | T::Join(_, a, b) => { self.consumed(a, out); self.consumed(b, out) }
@@ -116,6 +120,7 @@ impl Rc {
         match t {
             T::Let(v, r, b) => { let mut s = self.fv(b); s.remove(v); s.extend(self.fv_rhs(r)); s }
             T::Dup(v, b) | T::Drop(v, b) => { let mut s = self.fv(b); s.insert(*v); s }
+            T::Cell(_, _, _, b) => self.fv(b),
             T::Ret(v) => S::from([*v]),
             T::Tail(r) => self.fv_rhs(r),
             T::If(v, a, b) | T::IsCtor(v, _, _, a, b) => { let mut s = self.fv(a); s.extend(self.fv(b)); s.insert(*v); s }
@@ -275,6 +280,18 @@ impl Rc {
                 if nf > 0 { inner.cells.insert(x, (tag, nf)); }
                 T::IsCtor(x, tag, nf, bx(self.branch(*a, &owned, inner)), bx(self.branch(*b, &owned, ctx)))
             }
+            T::Cell(x, tag, nf, body) => {
+                let mut body = *body;
+                if nf > 0 { ctx.cells.insert(x, (tag, nf)); }
+                let live = self.fv(&body);
+                let mut next: S = owned.intersection(&live).copied().collect();
+                let mut wraps = vec![];
+                for d in owned.difference(&live).copied().collect::<Vec<_>>() {
+                    next.extend(self.drop_reusing(d, &live, &mut ctx, &mut body, &mut wraps));
+                }
+                let out = self.rc(body, next, ctx);
+                T::Cell(x, tag, nf, bx(wraps.into_iter().rev().fold(out, |k, w| w(k))))
+            }
             T::Join(j, jb, m) => {
                 let lj = self.fv(&jb);
                 self.joins.insert(j, lj.clone());
@@ -314,6 +331,7 @@ fn assign(t: &mut T, tok: V, nf: u16) -> bool {
         T::Let(_, r, b) => match assign_rhs(r, tok, nf) { Some(true) => true, _ => assign(b, tok, nf) },
         T::Tail(r) => assign_rhs(r, tok, nf) == Some(true),
         T::If(_, a, b) | T::IsCtor(_, _, _, a, b) => { let x = assign(a, tok, nf); assign(b, tok, nf) || x }
+        T::Cell(_, _, _, b) => assign(b, tok, nf),
         T::Join(_, _, m) => assign(m, tok, nf),
         _ => false,
     }

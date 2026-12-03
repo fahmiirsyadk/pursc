@@ -7,6 +7,18 @@ All work was done on fah-void (8 cores) on 2026-12-03, usually under load averag
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 3.2: decision-tree matching and reuse across calls (`TBD`)
+
+- **Decision trees** (`lower.rs`, `chain`) replace the clause-by-clause tests. A test on a path runs once, a constructor the path already excluded is not tested again, and the last constructor of a type is not tested at all, which needs the constructor count of each type. Field loads are shared along a path.
+- **Clause bodies are join points, never duplicated.** Each body loads its own bindings from the scrutinees with `Cell` markers, so the shape is known to rc without a test and a dying matched cell is still reused in the body. A failing guard jumps to a tree over the remaining clauses. A join jumped to once is inlined at its jump. The tree is abandoned for the old scheme past 16 nodes per clause.
+- **Reuse across calls** comes from inlining. Small functions may now have 120 nodes (`INLINE_NODES`, was 40), so `balance` inlines into `ins`, and the cell that `ins` consumes is reused for the cell `balance` builds. I did not add case-of-known-constructor: after inlining, `balance` matches a call result (`ins x a`), not a constructor, so there is nothing to fold.
+- Callgrind instructions, base to final, same machine state: Fib 179.99M to 179.99M (0%), ListOps 1.043G to 1.016G (-2.6%), RBTree 4.255G to 3.365G (-20.9%), Records 5.843G to 5.363G (-8.2%), MapBench 7.413G to 7.283G (-1.7%). Steps: the decision tree took RBTree to 4.117G and ListOps to 1.013G; inlining took RBTree to 3.365G and Records to 5.363G. Inlining every single-use join made RBTree 3.978G, so only clause bodies are inlined at their jump.
+- Wall medians of three, under load: Fib 57 to 58 ms, ListOps 493 to 357 ms, RBTree 1.36 to 1.05 s, MapBench 2.56 to 2.12 s, Records 1.34 to 0.92 s.
+- Compile time, one run each under load, is within noise: Tests 1.37 s to 1.12 s, RBTree 0.31 s to 0.27 s. Binary size: Tests 533 KB to 578 KB (+8.6%, from the inlined `balance` and the new match cases), RBTree 435 KB to 439 KB (+0.9%), the other four within 1%.
+- `Tests.purs` gained match-semantics cases: overlapping constructor clauses, guards that fall through to later clauses, nested constructor patterns with literals, named binders, record and array patterns mixed with constructors, string and Boolean literals, and multi-scrutinee `case`. They match Node.
+- `test.sh`, `bench-suite.sh` and `server-test.sh` pass, with 0 live cells in `--checked` builds. `cargo build --release` has 0 warnings.
+- Limits: the tree is built per `case`, so a match with many guards can fall back to the old scheme. Inlining covers only small functions that call no other top-level function, so `balance`-like code in recursive functions gains reuse but calls to other functions still do not. Field loads inside clause bodies are repeated for each clause that binds the same field.
+
 ## 3.1: typed values and cheaper RC (`8b74980`)
 
 - **Representation analysis** (`repr.rs`) over the lowered IR finds the variables, parameters, returns and constructor fields that are always immediates (scalars), and the ones that are always Ints. Flow runs through calls, returns, constructor arguments and matched fields, with fields keyed by (tag, arity, index).
