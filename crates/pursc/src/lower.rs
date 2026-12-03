@@ -45,7 +45,7 @@ pub enum Rhs {
     Field(V, u16),
     /// Field of a record by label (an immediate). Owned result.
     Select(V, i64),
-    /// Shallow copy of a record. Owned result.
+    /// A record to update (consumed): itself when unique, else a shallow copy. Owned result.
     Copy(V),
     /// Replaces a field of an owned record in place; yields the record.
     Set(V, i64, V),
@@ -139,6 +139,20 @@ fn foreign(k: &str) -> Option<Fx> {
         "Effect.Console.log" => Op::Log,
         _ => return None,
     }))
+}
+
+/// Foreign imports that are plain functions in a curried world: uncurried functions are curried ones, and
+/// coercions are the identity. They become declarations, so they are inlined like any small function.
+fn shim(k: &str) -> Option<Ex> {
+    let lam = |x: &str, b: Ex| Ex::Abs(x.into(), Box::new(b));
+    let id = || lam("x", Ex::Var("x".into()));
+    let (m, f) = k.rsplit_once('.')?;
+    match (m, f) {
+        ("Data.Function.Uncurried", "runFn0") => Some(lam("f", Ex::App(Box::new(Ex::Var("f".into())), Box::new(Ex::Raw(UNIT))))),
+        ("Data.Function.Uncurried", f) if f.starts_with("mkFn") || f.starts_with("runFn") => Some(id()),
+        (_, "unsafeCoerce") => Some(id()),
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
@@ -371,7 +385,11 @@ pub fn lower(mods: &[Module]) -> Result<Program> {
             lw.pos.insert(key.clone(), (mi, di));
             lw.decls.insert(key, e);
         }
-        lw.foreigns.extend(m.foreign.iter().map(|f| format!("{}.{f}", m.name)));
+        for f in &m.foreign {
+            let key = format!("{}.{f}", m.name);
+            if let Some(e) = shim(&key) { lw.decls.insert(key.clone(), e); }
+            lw.foreigns.insert(key);
+        }
     }
     let main = format!("{}.main", mods.last().ok_or_else(|| anyhow!("no modules"))?.name);
     if !lw.decls.contains_key(&main) { bail!("{main} is not defined") }
@@ -740,12 +758,9 @@ impl Lw {
             },
             Ex::Update(r, fs) => {
                 let v = self.val(r, env, b)?;
+                let xs = fs.iter().map(|(l, x)| Ok((self.label(l), self.val(x, env, b)?))).collect::<Result<Vec<_>>>()?;
                 let mut c = self.bind(b, Rhs::Copy(v));
-                for (l, x) in fs {
-                    let xv = self.val(x, env, b)?;
-                    let k = self.label(l);
-                    c = self.bind(b, Rhs::Set(c, k, xv));
-                }
+                for (k, xv) in xs { c = self.bind(b, Rhs::Set(c, k, xv)); }
                 Ok(c)
             }
             Ex::Ctor(_, c, _) => bail!("constructor {c} used outside its declaration"),

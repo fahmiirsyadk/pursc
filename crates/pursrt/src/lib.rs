@@ -124,9 +124,12 @@ pub unsafe extern "C" fn rt_select(r: u64, label: u64) -> u64 {
     v
 }
 
+/// A record about to be updated: the record itself when unique, otherwise a copy (`r` is consumed).
 #[no_mangle]
 pub unsafe extern "C" fn rt_copy(r: u64) -> u64 {
     let p = r as *mut u64;
+    if *(p as *mut u32) == 1 { return r }
+    *(p as *mut u32) -= 1;
     let n = fields(p);
     let q = rt_alloc(tag(p), n as u64);
     std::ptr::copy_nonoverlapping(p.add(1), q.add(1), n);

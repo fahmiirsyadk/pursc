@@ -1,0 +1,12 @@
+package:
+  name: pursc-bench
+  dependencies:
+    - prelude
+    - effect
+    - console
+    - lists
+    - maybe
+    - ordered-collections
+workspace:
+  packageSet:
+    registry: 77.10.1
