@@ -5,7 +5,7 @@ use crate::effect::{cap, effect};
 use crate::string::{new_str, text, utf8};
 
 const JUST: u64 = 1;
-const NOTHING: u64 = 1;
+pub(crate) const NOTHING: u64 = 1;
 
 unsafe fn num(v: u64) -> f64 { f64::from_bits(*(v as *const u64).add(1)) }
 
@@ -21,7 +21,7 @@ const fn word(n: i64) -> u64 { ((n << 1) | 1) as u64 }
 
 fn boolean(b: bool) -> u64 { if b { TRUE } else { FALSE } }
 
-unsafe fn just(x: u64) -> u64 {
+pub(crate) unsafe fn just(x: u64) -> u64 {
     let p = rt_alloc(JUST, 1);
     *p.add(1) = x;
     p as u64
@@ -145,11 +145,11 @@ fn parse_radix(s: &str, radix: i64) -> Option<i64> {
 }
 
 macro_rules! unary {
-    ($($name:ident: $f:expr),* $(,)?) => { $( #[no_mangle] pub unsafe extern "C" fn $name(x: u64) -> u64 { boxed(($f)(num(x))) } )* };
+    ($($name:ident: $f:expr),* $(,)?) => { $( #[no_mangle] pub unsafe extern "C-unwind" fn $name(x: u64) -> u64 { boxed(($f)(num(x))) } )* };
 }
 
 macro_rules! binary {
-    ($($name:ident: $f:expr),* $(,)?) => { $( #[no_mangle] pub unsafe extern "C" fn $name(a: u64, b: u64) -> u64 { boxed(($f)(num(a), num(b))) } )* };
+    ($($name:ident: $f:expr),* $(,)?) => { $( #[no_mangle] pub unsafe extern "C-unwind" fn $name(a: u64, b: u64) -> u64 { boxed(($f)(num(a), num(b))) } )* };
 }
 
 unary! {
@@ -164,44 +164,54 @@ binary! {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_num_eq(a: u64, b: u64) -> u64 { boolean(num(a) == num(b)) }
+pub unsafe extern "C-unwind" fn rt_num_eq(a: u64, b: u64) -> u64 { boolean(num(a) == num(b)) }
 
 /// `ordNumberImpl`: the orderings are the first three arguments, and the result is one of them.
 #[no_mangle]
-pub unsafe extern "C" fn rt_num_ord(lt: u64, eq: u64, gt: u64, a: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_num_ord(lt: u64, eq: u64, gt: u64, a: u64, b: u64) -> u64 {
     let (x, y) = (num(a), num(b));
     if x < y { lt } else if x == y { eq } else { gt }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_num_is_nan(x: u64) -> u64 { boolean(num(x).is_nan()) }
+pub unsafe extern "C-unwind" fn rt_num_is_nan(x: u64) -> u64 { boolean(num(x).is_nan()) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_num_is_finite(x: u64) -> u64 { boolean(num(x).is_finite()) }
+pub unsafe extern "C-unwind" fn rt_num_is_finite(x: u64) -> u64 { boolean(num(x).is_finite()) }
 
 /// `fromStringImpl(str, isFinite, just, nothing)`: a finite parse is `Just`, and the callbacks are not needed.
 #[no_mangle]
-pub unsafe extern "C" fn rt_num_from_string(s: u64, _: u64, _: u64, _: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_num_from_string(s: u64, _: u64, _: u64, _: u64) -> u64 {
     let x = js_parse_float(std::str::from_utf8(&utf8(s)).unwrap_or(""));
     if x.is_finite() { just(boxed(x)) } else { NOTHING }
 }
 
+/// 64 random bits from a hasher seeded by the operating system, so each call differs.
+pub(crate) fn random_u64() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
+}
+
+/// `Math.random` in [0, 1): the top 53 random bits.
 #[no_mangle]
-pub unsafe extern "C" fn rt_show_num(x: u64) -> u64 { new_str(&[show_number(num(x)).as_bytes()]) }
+pub unsafe extern "C-unwind" fn rt_random(_: u64) -> u64 { boxed((random_u64() >> 11) as f64 / (1u64 << 53) as f64) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_int_to_num(n: u64) -> u64 { boxed(int(n) as f64) }
+pub unsafe extern "C-unwind" fn rt_show_num(x: u64) -> u64 { new_str(&[show_number(num(x)).as_bytes()]) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_int_to_num(n: u64) -> u64 { boxed(int(n) as f64) }
 
 /// `fromNumberImpl(just, nothing, n)`: `Just` when `n` is an integer in 32-bit range (`(n | 0) === n`).
 #[no_mangle]
-pub unsafe extern "C" fn rt_int_from_num(_: u64, _: u64, n: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_int_from_num(_: u64, _: u64, n: u64) -> u64 {
     let x = num(n);
     if x.fract() == 0.0 && (i32::MIN as f64..=i32::MAX as f64).contains(&x) { just(word(x as i64)) } else { NOTHING }
 }
 
 /// `fromStringAsImpl(just, nothing, radix, s)`.
 #[no_mangle]
-pub unsafe extern "C" fn rt_int_from_string(_: u64, _: u64, radix: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_int_from_string(_: u64, _: u64, radix: u64, s: u64) -> u64 {
     match parse_radix(std::str::from_utf8(&utf8(s)).unwrap_or(""), int(radix)) {
         Some(n) => just(word(n)),
         None => NOTHING,
@@ -209,42 +219,42 @@ pub unsafe extern "C" fn rt_int_from_string(_: u64, _: u64, radix: u64, s: u64) 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_int_to_string_as(radix: u64, n: u64) -> u64 { new_str(&[radix_string(int(n), int(radix) as u32).as_bytes()]) }
+pub unsafe extern "C-unwind" fn rt_int_to_string_as(radix: u64, n: u64) -> u64 { new_str(&[radix_string(int(n), int(radix) as u32).as_bytes()]) }
 
 /// Integer division and remainder, and `pow`, are the JavaScript float operation followed by `| 0`.
 #[no_mangle]
-pub unsafe extern "C" fn rt_int_quot(a: u64, b: u64) -> u64 { word(to_int32(int(a) as f64 / int(b) as f64)) }
+pub unsafe extern "C-unwind" fn rt_int_quot(a: u64, b: u64) -> u64 { word(to_int32(int(a) as f64 / int(b) as f64)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_int_rem(a: u64, b: u64) -> u64 { word(to_int32(int(a) as f64 % int(b) as f64)) }
+pub unsafe extern "C-unwind" fn rt_int_rem(a: u64, b: u64) -> u64 { word(to_int32(int(a) as f64 % int(b) as f64)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_int_pow(a: u64, b: u64) -> u64 { word(to_int32(js_pow(int(a) as f64, int(b) as f64))) }
+pub unsafe extern "C-unwind" fn rt_int_pow(a: u64, b: u64) -> u64 { word(to_int32(js_pow(int(a) as f64, int(b) as f64))) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_bits_and(a: u64, b: u64) -> u64 { word(int(a) & int(b)) }
+pub unsafe extern "C-unwind" fn rt_bits_and(a: u64, b: u64) -> u64 { word(int(a) & int(b)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_bits_or(a: u64, b: u64) -> u64 { word(int(a) | int(b)) }
+pub unsafe extern "C-unwind" fn rt_bits_or(a: u64, b: u64) -> u64 { word(int(a) | int(b)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_bits_xor(a: u64, b: u64) -> u64 { word(int(a) ^ int(b)) }
+pub unsafe extern "C-unwind" fn rt_bits_xor(a: u64, b: u64) -> u64 { word(int(a) ^ int(b)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_bits_shl(a: u64, b: u64) -> u64 { word((int(a) as i32).wrapping_shl(int(b) as u32) as i64) }
+pub unsafe extern "C-unwind" fn rt_bits_shl(a: u64, b: u64) -> u64 { word((int(a) as i32).wrapping_shl(int(b) as u32) as i64) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_bits_shr(a: u64, b: u64) -> u64 { word((int(a) as i32).wrapping_shr(int(b) as u32) as i64) }
+pub unsafe extern "C-unwind" fn rt_bits_shr(a: u64, b: u64) -> u64 { word((int(a) as i32).wrapping_shr(int(b) as u32) as i64) }
 
 /// `>>>` yields an unsigned 32-bit value, which is kept unwrapped as a Number would be.
 #[no_mangle]
-pub unsafe extern "C" fn rt_bits_zshr(a: u64, b: u64) -> u64 { word((int(a) as i32 as u32).wrapping_shr(int(b) as u32) as i64) }
+pub unsafe extern "C-unwind" fn rt_bits_zshr(a: u64, b: u64) -> u64 { word((int(a) as i32 as u32).wrapping_shr(int(b) as u32) as i64) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_bits_complement(a: u64) -> u64 { word(!int(a)) }
+pub unsafe extern "C-unwind" fn rt_bits_complement(a: u64) -> u64 { word(!int(a)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_show_int(n: i64) -> u64 { new_str(&[(n >> 1).to_string().as_bytes()]) }
+pub unsafe extern "C-unwind" fn rt_show_int(n: i64) -> u64 { new_str(&[(n >> 1).to_string().as_bytes()]) }
 
 const SHOW_CASES: [(f64, &str); 18] = [
     (0.0, "0.0"), (1.0, "1.0"), (-1.0, "-1.0"), (500.0, "500.0"),
@@ -254,7 +264,7 @@ const SHOW_CASES: [(f64, &str); 18] = [
 ];
 
 /// Runs `testNumberShow`'s cases through the Show closure it is given; a mismatch is an uncaught error, as in Node.
-extern "C" fn show_cases(f: u64, _: u64) -> u64 {
+extern "C-unwind" fn show_cases(f: u64, _: u64) -> u64 {
     unsafe {
         let show = cap(f, 0);
         for (x, want) in SHOW_CASES {
@@ -271,7 +281,7 @@ extern "C" fn show_cases(f: u64, _: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_test_number_show(show: u64) -> u64 { effect(show_cases, &[show]) }
+pub unsafe extern "C-unwind" fn rt_test_number_show(show: u64) -> u64 { effect(show_cases, &[show]) }
 
 /// The exact decimal digits of a finite |x| and the exponent of the first one (`0` is `[0]`, `0`).
 fn exact(x: f64) -> (Vec<u8>, i32) {
@@ -360,14 +370,14 @@ fn to_exponential(x: f64, f: usize) -> String {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_num_to_precision(p: u64, x: u64) -> u64 { new_str(&[to_precision(num(x), int(p) as usize).as_bytes()]) }
+pub unsafe extern "C-unwind" fn rt_num_to_precision(p: u64, x: u64) -> u64 { new_str(&[to_precision(num(x), int(p) as usize).as_bytes()]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_num_to_fixed(f: u64, x: u64) -> u64 { new_str(&[to_fixed(num(x), int(f) as usize).as_bytes()]) }
+pub unsafe extern "C-unwind" fn rt_num_to_fixed(f: u64, x: u64) -> u64 { new_str(&[to_fixed(num(x), int(f) as usize).as_bytes()]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_num_to_exponential(f: u64, x: u64) -> u64 { new_str(&[to_exponential(num(x), int(f) as usize).as_bytes()]) }
+pub unsafe extern "C-unwind" fn rt_num_to_exponential(f: u64, x: u64) -> u64 { new_str(&[to_exponential(num(x), int(f) as usize).as_bytes()]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_num_to_string(x: u64) -> u64 { new_str(&[js_number(num(x)).as_bytes()]) }
+pub unsafe extern "C-unwind" fn rt_num_to_string(x: u64) -> u64 { new_str(&[js_number(num(x)).as_bytes()]) }
 

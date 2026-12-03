@@ -12,9 +12,9 @@ use std::os::unix::ffi::OsStringExt;
 macro_rules! effect_fn {
     ($name:ident, $code:ident($($arg:ident),+) $body:block) => {
         #[no_mangle]
-        pub unsafe extern "C" fn $name($($arg: u64),+) -> u64 { $crate::effect::effect($code, &[$($arg),+]) }
+        pub unsafe extern "C-unwind" fn $name($($arg: u64),+) -> u64 { $crate::effect::effect($code, &[$($arg),+]) }
 
-        extern "C" fn $code(f: u64, _: u64) -> u64 {
+        extern "C-unwind" fn $code(f: u64, _: u64) -> u64 {
             unsafe {
                 let mut _i = 0usize;
                 $(let $arg = $crate::effect::cap(f, _i); _i += 1;)+
@@ -40,15 +40,15 @@ unsafe fn strs(arr: u64) -> Vec<Vec<u8>> { elems(arr).iter().map(|&s| utf8(s).in
 fn refs(v: &[Vec<u8>]) -> Vec<&[u8]> { v.iter().map(Vec::as_slice).collect() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_normalize(p: u64) -> u64 { new_str(&[&path::normalize(&utf8(p))]) }
+pub unsafe extern "C-unwind" fn rt_path_normalize(p: u64) -> u64 { new_str(&[&path::normalize(&utf8(p))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_concat(segments: u64) -> u64 { new_str(&[&path::join(&refs(&strs(segments)))]) }
+pub unsafe extern "C-unwind" fn rt_path_concat(segments: u64) -> u64 { new_str(&[&path::join(&refs(&strs(segments)))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_resolve(from: u64, to: u64) -> u64 { effect(resolve_code, &[from, to]) }
+pub unsafe extern "C-unwind" fn rt_path_resolve(from: u64, to: u64) -> u64 { effect(resolve_code, &[from, to]) }
 
-extern "C" fn resolve_code(f: u64, _: u64) -> u64 {
+extern "C-unwind" fn resolve_code(f: u64, _: u64) -> u64 {
     unsafe {
         let mut segments = strs(cap(f, 0));
         segments.push(utf8(cap(f, 1)).into_owned());
@@ -57,33 +57,33 @@ extern "C" fn resolve_code(f: u64, _: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_relative(from: u64, to: u64) -> u64 { new_str(&[&path::relative(&utf8(from), &utf8(to), &cwd())]) }
+pub unsafe extern "C-unwind" fn rt_path_relative(from: u64, to: u64) -> u64 { new_str(&[&path::relative(&utf8(from), &utf8(to), &cwd())]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_dirname(p: u64) -> u64 { new_str(&[&path::normalize(&path::dirname(&utf8(p)))]) }
+pub unsafe extern "C-unwind" fn rt_path_dirname(p: u64) -> u64 { new_str(&[&path::normalize(&path::dirname(&utf8(p)))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_basename(p: u64) -> u64 { new_str(&[&path::basename(&utf8(p), None)]) }
+pub unsafe extern "C-unwind" fn rt_path_basename(p: u64) -> u64 { new_str(&[&path::basename(&utf8(p), None)]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_basename_ext(p: u64, ext: u64) -> u64 { new_str(&[&path::basename(&utf8(p), Some(&utf8(ext)))]) }
+pub unsafe extern "C-unwind" fn rt_path_basename_ext(p: u64, ext: u64) -> u64 { new_str(&[&path::basename(&utf8(p), Some(&utf8(ext)))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_extname(p: u64) -> u64 { new_str(&[&path::extname(&utf8(p))]) }
+pub unsafe extern "C-unwind" fn rt_path_extname(p: u64) -> u64 { new_str(&[&path::extname(&utf8(p))]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_is_absolute(p: u64) -> u64 { if path::is_absolute(&utf8(p)) { TRUE } else { FALSE } }
+pub unsafe extern "C-unwind" fn rt_path_is_absolute(p: u64) -> u64 { if path::is_absolute(&utf8(p)) { TRUE } else { FALSE } }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_sep() -> u64 { new_str(&[b"/"]) }
+pub unsafe extern "C-unwind" fn rt_path_sep() -> u64 { new_str(&[b"/"]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_delimiter() -> u64 { new_str(&[b":"]) }
+pub unsafe extern "C-unwind" fn rt_path_delimiter() -> u64 { new_str(&[b":"]) }
 
 /// A record of the five strings of `parse`, under the labels `foreign::node::LABELS` registers after the Aff, array and string
 /// labels: root, dir, base, ext and name.
 #[no_mangle]
-pub unsafe extern "C" fn rt_path_parse(p: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_path_parse(p: u64) -> u64 {
     let parts = path::parse(&utf8(p));
     let r = rt_alloc(REC, 10);
     for (i, part) in parts.iter().enumerate() {
@@ -94,9 +94,9 @@ pub unsafe extern "C" fn rt_path_parse(p: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_process_argv() -> u64 { effect(argv_code, &[]) }
+pub unsafe extern "C-unwind" fn rt_process_argv() -> u64 { effect(argv_code, &[]) }
 
-extern "C" fn argv_code(_: u64, _: u64) -> u64 {
+extern "C-unwind" fn argv_code(_: u64, _: u64) -> u64 {
     unsafe {
         let args: Vec<Vec<u8>> = std::env::args_os().map(|a| a.into_vec()).collect();
         let exe = std::env::current_exe().map(|e| e.into_os_string().into_vec()).unwrap_or_else(|_| args[0].clone());
@@ -109,14 +109,14 @@ extern "C" fn argv_code(_: u64, _: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_process_cwd() -> u64 { effect(cwd_code, &[]) }
+pub unsafe extern "C-unwind" fn rt_process_cwd() -> u64 { effect(cwd_code, &[]) }
 
-extern "C" fn cwd_code(_: u64, _: u64) -> u64 { unsafe { new_str(&[&cwd()]) } }
+extern "C-unwind" fn cwd_code(_: u64, _: u64) -> u64 { unsafe { new_str(&[&cwd()]) } }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_process_chdir(dir: u64) -> u64 { effect(chdir_code, &[dir]) }
+pub unsafe extern "C-unwind" fn rt_process_chdir(dir: u64) -> u64 { effect(chdir_code, &[dir]) }
 
-extern "C" fn chdir_code(f: u64, _: u64) -> u64 {
+extern "C-unwind" fn chdir_code(f: u64, _: u64) -> u64 {
     unsafe {
         if let Err(e) = std::env::set_current_dir(std::ffi::OsStr::from_encoded_bytes_unchecked(&utf8(cap(f, 0)))) { uncaught(&e.to_string()) }
         UNIT
@@ -124,15 +124,15 @@ extern "C" fn chdir_code(f: u64, _: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_process_exit(code: u64) -> u64 { effect(exit_code, &[code]) }
+pub unsafe extern "C-unwind" fn rt_process_exit(code: u64) -> u64 { effect(exit_code, &[code]) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_process_exit_ok() -> u64 { effect(exit_code, &[imm(0)]) }
+pub unsafe extern "C-unwind" fn rt_process_exit_ok() -> u64 { effect(exit_code, &[imm(0)]) }
 
-extern "C" fn exit_code(f: u64, _: u64) -> u64 { unsafe { std::process::exit((cap(f, 0) as i64 >> 1) as i32) } }
-
-#[no_mangle]
-pub unsafe extern "C" fn rt_process_pid() -> u64 { imm(std::process::id() as i64) }
+extern "C-unwind" fn exit_code(f: u64, _: u64) -> u64 { unsafe { std::process::exit((cap(f, 0) as i64 >> 1) as i32) } }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_process_platform() -> u64 { new_str(&[b"linux"]) }
+pub unsafe extern "C-unwind" fn rt_process_pid() -> u64 { imm(std::process::id() as i64) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_platform() -> u64 { new_str(&[b"linux"]) }

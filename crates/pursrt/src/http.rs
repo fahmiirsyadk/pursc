@@ -56,21 +56,21 @@ struct Server {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_serve(port: u64, handler: u64, method: u64, path: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_serve(port: u64, handler: u64, method: u64, path: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
     effect(serve_code, &[port, handler, method, path, body, status, headers, name, value])
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_serve_async(port: u64, handler: u64, method: u64, path: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_serve_async(port: u64, handler: u64, method: u64, path: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
     effect(serve_async_code, &[port, handler, method, path, body, status, headers, name, value])
 }
 
-extern "C" fn serve_code(f: u64, _: u64) -> u64 {
+extern "C-unwind" fn serve_code(f: u64, _: u64) -> u64 {
     unsafe { serve(f, false) }
     UNIT
 }
 
-extern "C" fn serve_async_code(f: u64, _: u64) -> u64 {
+extern "C-unwind" fn serve_async_code(f: u64, _: u64) -> u64 {
     unsafe { serve(f, true) }
     UNIT
 }
@@ -146,7 +146,7 @@ fn stop_on_signal() {
 }
 
 /// Forwards the signal to the workers, waits for them, and exits. Only async-signal-safe calls are made.
-extern "C" fn on_signal(sig: libc::c_int) {
+extern "C-unwind" fn on_signal(sig: libc::c_int) {
     STOPPING.store(true, Ordering::SeqCst);
     for k in &KIDS { let p = k.load(Ordering::SeqCst); if p > 0 { unsafe { libc::kill(p, sig) }; } }
     for k in &KIDS { let p = k.load(Ordering::SeqCst); if p > 0 { unsafe { libc::waitpid(p, std::ptr::null_mut(), 0) }; } }
@@ -252,14 +252,14 @@ unsafe fn call_async(server: &Server, method: &str, path: &str, body: &[u8]) -> 
     }
 }
 
-extern "C" fn respond_code(f: u64, res: u64) -> u64 {
+extern "C-unwind" fn respond_code(f: u64, res: u64) -> u64 {
     unsafe {
         let res = Own(res);
         effect(respond_eff, &[cap(f, 0), res.raw()])
     }
 }
 
-extern "C" fn respond_eff(f: u64, _: u64) -> u64 {
+extern "C-unwind" fn respond_eff(f: u64, _: u64) -> u64 {
     unsafe {
         let id = cap(f, 0) as i64 >> 1;
         match RESPONDERS.get(&id) {
@@ -294,9 +294,9 @@ fn respond(status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>, body: Vec<u8>, close: 
 
 /// `fetchText url`, with `ok` and `err` taking the body or the failure message as strings.
 #[no_mangle]
-pub unsafe extern "C" fn rt_fetch_text(url: u64, ok: u64, err: u64) -> u64 { effect(fetch_code, &[url, ok, err]) }
+pub unsafe extern "C-unwind" fn rt_fetch_text(url: u64, ok: u64, err: u64) -> u64 { effect(fetch_code, &[url, ok, err]) }
 
-extern "C" fn fetch_code(f: u64, _: u64) -> u64 {
+extern "C-unwind" fn fetch_code(f: u64, _: u64) -> u64 {
     unsafe {
         let url = text(cap(f, 0));
         let (ok, err) = (Own::share(cap(f, 1)), Own::share(cap(f, 2)));

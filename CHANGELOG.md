@@ -2,6 +2,15 @@
 
 All work was done on fah-void (8 cores) on 2026-12-03, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
 
+## 4.2b: exceptions (catchException), quickcheck (`TBD`)
+
+- **Throws unwind.** `throwException` resumes a Rust panic carrying a `Thrown` payload, and `catchException`, `try` and `Test.Assert.checkThrows` catch it with `catch_unwind`. Generated functions carry `.eh_frame` (Cranelift's `unwind_info` and `ObjectBuilder::unwind_info`), runtime entry points are `extern "C-unwind"`, and the release profile unwinds (`panic = "unwind"`), since `panic = "abort"` cannot be caught. A throw with no handler open still ends the program with the message on stderr and status 1, as Node does.
+- **Aff.** `Aff`'s bind, synchronous-effect and async-start steps run inside the same handler, so a `throwException` in an effect run by a fiber becomes that fiber's `Left` error, and `attempt` sees it. Errors raised with `throwError` use Aff's own channel and never unwind.
+- **Leaks.** The frames a throw skips run no cleanup, so the cells they owned stay live. `--checked` now prints `caught throws K` beside `live at exit`, and `scripts/corpus.sh` labels such a row `N live after K caught throws`, which is distinct from an ordinary leak. Recorded as a known gap in ARCHITECTURE.md: `Aff` errors do not leak, so a long-running program should raise errors in `Aff`.
+- **Cost on the non-throwing path.** Callgrind instruction counts are unchanged: Fib 180,018,248 against main's 180,029,794, ListOps 643,612,889 against 643,624,413, RBTree 3,171,860,623 against 3,171,872,183, and Hello 263,264 against 274,821. The unwind tables cost binary size: Hello 443,328 bytes against 435,112, RBTree 455,608 against 443,296. Linking is `-no-pie`, because `.eh_frame` relocations in a PIE made `ld` warn and emit `DT_TEXTREL`.
+- **quickcheck.** It compiles and runs now: `Effect.Exception.catchException` and `Test.Assert.checkThrows` were its blockers, and `Data.Show.Generic.intercalate` and `Effect.Random.random` were added. Its output cannot match Node byte for byte because it prints values from `randomSeed`, which Node draws from `Math.random`; the corpus row is compared with those lines masked. It reports 168 live cells after its caught throws, the leak above.
+- **Node area.** Work on node-fs, node-buffer and Node.Process stopped on the owner's instruction and is not part of this entry. Buffer slices were found to copy where Node returns a view; that fix is not included.
+
 ## Background
 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.

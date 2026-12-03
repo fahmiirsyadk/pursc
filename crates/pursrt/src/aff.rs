@@ -2,7 +2,7 @@
 //! constructor and holding the same fields as in Aff.js, and `run` is Aff.js's fiber state machine. A fiber is a FIBER
 //! cell that holds the machine's state in its fields, so the closures handed to PureScript and the scheduled
 //! resumptions share it by reference count. The PureScript record `Fiber` holds the closures that drive it.
-use crate::effect::{cap, effect};
+use crate::effect::{attempt, cap, catching, effect, take_thrown};
 use crate::string::text;
 use crate::{dec, field, imm, inc, rt_alloc, rt_apply, tag, REC, TRUE, UNIT};
 use std::cell::{Cell, RefCell};
@@ -168,7 +168,7 @@ unsafe fn apply(f: Own, x: Own) -> Own { Own(rt_apply(f.into_raw(), x.into_raw()
 /// Runs the effect `e`, which is consumed.
 unsafe fn run_eff(e: Own) -> Own { apply(e, Own(UNIT)) }
 
-unsafe fn clo(code: extern "C" fn(u64, u64) -> u64, caps: &[u64]) -> Own { Own(effect(code, caps)) }
+unsafe fn clo(code: extern "C-unwind" fn(u64, u64) -> u64, caps: &[u64]) -> Own { Own(effect(code, caps)) }
 
 #[derive(Clone)]
 pub(crate) struct Fib(Own);
@@ -220,14 +220,14 @@ unsafe fn suspend(f: &Fib, frame: Own) {
 }
 
 /// Callback given to an async effect: when called with a result, it schedules the fiber's resumption.
-extern "C" fn async_k(c: u64, res: u64) -> u64 {
+extern "C-unwind" fn async_k(c: u64, res: u64) -> u64 {
     unsafe {
         let res = Own(res);
         clo(async_k_eff, &[cap(c, 0), cap(c, 1), res.raw()]).into_raw()
     }
 }
 
-extern "C" fn async_k_eff(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn async_k_eff(c: u64, _: u64) -> u64 {
     unsafe {
         let f = Fib(Own::share(cap(c, 0)));
         let local = int_of(cap(c, 1));
@@ -244,8 +244,15 @@ unsafe fn run(f: &Fib, tick: i64) {
             SUSPENDED => f.set_num(STATUS, CONTINUE),
             STEP_BIND => {
                 f.set_num(STATUS, CONTINUE);
-                let next = apply(f.get(BHEAD), f.get(STEP));
-                f.set(STEP, next);
+                let (head, arg) = (f.get(BHEAD), f.get(STEP));
+                match catching(|| apply(head, arg)) {
+                    Ok(next) => f.set(STEP, next),
+                    Err(()) => {
+                        f.set_num(STATUS, RETURN);
+                        f.set(FAIL, left(Own(take_thrown())));
+                        f.set(STEP, Own::nil());
+                    }
+                }
                 let bt = f.get(BTAIL);
                 if bt.is_nil() {
                     f.set(BHEAD, Own::nil())
@@ -291,15 +298,25 @@ unsafe fn run(f: &Fib, tick: i64) {
                     }
                     SYNC => {
                         f.set_num(STATUS, STEP_RESULT);
-                        let v = run_eff(at(c, 0));
-                        f.set(STEP, right(v));
+                        let next = match attempt(at(c, 0).raw()) {
+                            Ok(v) => right(Own(v)),
+                            Err(()) => left(Own(take_thrown())),
+                        };
+                        f.set(STEP, next);
                     }
                     ASYNC => {
-                        f.set_num(STATUS, PENDING);
                         let k = clo(async_k, &[f.p(), imm(tick)]);
-                        let canceler = run_eff(apply(at(c, 0), k));
-                        f.set(STEP, canceler);
-                        return;
+                        match catching(|| run_eff(apply(at(c, 0), k))) {
+                            Ok(canceler) => {
+                                f.set_num(STATUS, PENDING);
+                                f.set(STEP, canceler);
+                                return;
+                            }
+                            Err(()) => {
+                                f.set_num(STATUS, STEP_RESULT);
+                                f.set(STEP, left(Own(take_thrown())));
+                            }
+                        }
                     }
                     THROW => {
                         f.set_num(STATUS, RETURN);
@@ -464,7 +481,7 @@ unsafe fn on_complete(f: &Fib, rethrow: bool, handler: Own) -> Own {
     clo(cancel_join, &[f.p(), imm(jid)])
 }
 
-extern "C" fn cancel_join(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn cancel_join(c: u64, _: u64) -> u64 {
     unsafe {
         let f = Fib(Own::share(cap(c, 0)));
         let jid = int_of(cap(c, 1));
@@ -482,7 +499,7 @@ extern "C" fn cancel_join(c: u64, _: u64) -> u64 {
     }
 }
 
-extern "C" fn noop(_: u64, _: u64) -> u64 { UNIT }
+extern "C-unwind" fn noop(_: u64, _: u64) -> u64 { UNIT }
 
 unsafe fn kill(f: &Fib, error: Own, cb: Own) -> Own {
     if f.num(STATUS) == COMPLETED {
@@ -521,7 +538,7 @@ unsafe fn kill(f: &Fib, error: Own, cb: Own) -> Own {
     canceler
 }
 
-extern "C" fn kill_done(c: u64, step: u64) -> u64 {
+extern "C-unwind" fn kill_done(c: u64, step: u64) -> u64 {
     unsafe {
         drop(Own(step));
         apply(Own::share(cap(c, 0)), right(Own(UNIT))).into_raw()
@@ -539,40 +556,40 @@ unsafe fn fiber_run(f: &Fib) {
     if SCHED.draining { run(f, f.num(RUN_TICK)) } else { enqueue(Job::Run(f.clone())) }
 }
 
-extern "C" fn run_m(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn run_m(c: u64, _: u64) -> u64 {
     unsafe { fiber_run(&Fib(Own::share(cap(c, 0)))); UNIT }
 }
 
-extern "C" fn kill1(c: u64, e: u64) -> u64 {
+extern "C-unwind" fn kill1(c: u64, e: u64) -> u64 {
     unsafe {
         let e = Own(e);
         clo(kill2, &[cap(c, 0), e.raw()]).into_raw()
     }
 }
 
-extern "C" fn kill2(c: u64, cb: u64) -> u64 {
+extern "C-unwind" fn kill2(c: u64, cb: u64) -> u64 {
     unsafe {
         let cb = Own(cb);
         clo(kill3, &[cap(c, 0), cap(c, 1), cb.raw()]).into_raw()
     }
 }
 
-extern "C" fn kill3(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn kill3(c: u64, _: u64) -> u64 {
     unsafe { kill(&Fib(Own::share(cap(c, 0))), Own::share(cap(c, 1)), Own::share(cap(c, 2))).into_raw() }
 }
 
-extern "C" fn join1(c: u64, cb: u64) -> u64 {
+extern "C-unwind" fn join1(c: u64, cb: u64) -> u64 {
     unsafe {
         let cb = Own(cb);
         clo(join2, &[cap(c, 0), cb.raw()]).into_raw()
     }
 }
 
-extern "C" fn join2(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn join2(c: u64, _: u64) -> u64 {
     unsafe { join(&Fib(Own::share(cap(c, 0))), Own::share(cap(c, 1))).into_raw() }
 }
 
-extern "C" fn susp(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn susp(c: u64, _: u64) -> u64 {
     unsafe { imm((Fib(Own::share(cap(c, 0))).num(STATUS) == SUSPENDED) as i64) }
 }
 
@@ -612,17 +629,17 @@ unsafe fn drain() {
     SCHED.draining = false;
 }
 
-extern "C" fn fiber_eff(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn fiber_eff(c: u64, _: u64) -> u64 {
     unsafe { Fib::new(Own::share(cap(c, 0))).record().into_raw() }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_make_fiber(_util: u64, aff: u64) -> u64 { clo(fiber_eff, &[aff]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_make_fiber(_util: u64, aff: u64) -> u64 { clo(fiber_eff, &[aff]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_run_aff(k: u64, aff: u64) -> u64 { clo(run_aff_eff, &[aff, k]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_run_aff(k: u64, aff: u64) -> u64 { clo(run_aff_eff, &[aff, k]).into_raw() }
 
-extern "C" fn run_aff_eff(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn run_aff_eff(c: u64, _: u64) -> u64 {
     unsafe {
         let f = Fib::new(Own::share(cap(c, 0)));
         drop(on_complete(&f, false, Own::share(cap(c, 1))));
@@ -632,51 +649,51 @@ extern "C" fn run_aff_eff(c: u64, _: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_pure(a: u64) -> u64 { node(PURE, [Own::share(a)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_pure(a: u64) -> u64 { node(PURE, [Own::share(a)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_throw(e: u64) -> u64 { node(THROW, [Own::share(e)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_throw(e: u64) -> u64 { node(THROW, [Own::share(e)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_catch(a: u64, k: u64) -> u64 { node(CATCH, [Own::share(a), Own::share(k)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_catch(a: u64, k: u64) -> u64 { node(CATCH, [Own::share(a), Own::share(k)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_bind(a: u64, k: u64) -> u64 { node(BIND, [Own::share(a), Own::share(k)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_bind(a: u64, k: u64) -> u64 { node(BIND, [Own::share(a), Own::share(k)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_map(f: u64, a: u64) -> u64 { node(BIND, [Own::share(a), clo(map_k, &[f])]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_map(f: u64, a: u64) -> u64 { node(BIND, [Own::share(a), clo(map_k, &[f])]).into_raw() }
 
-extern "C" fn map_k(c: u64, x: u64) -> u64 {
+extern "C-unwind" fn map_k(c: u64, x: u64) -> u64 {
     unsafe { node(PURE, [apply(Own::share(cap(c, 0)), Own(x))]).into_raw() }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_fork(immediate: u64, a: u64) -> u64 { node(FORK, [Own(immediate), Own::share(a)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_fork(immediate: u64, a: u64) -> u64 { node(FORK, [Own(immediate), Own::share(a)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_sync(e: u64) -> u64 { node(SYNC, [Own::share(e)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_sync(e: u64) -> u64 { node(SYNC, [Own::share(e)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_async(f: u64) -> u64 { node(ASYNC, [Own::share(f)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_async(f: u64) -> u64 { node(ASYNC, [Own::share(f)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_bracket(acq: u64, opts: u64, k: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_aff_bracket(acq: u64, opts: u64, k: u64) -> u64 {
     let fs = [Own::share(acq), Own::share(field(opts, KILLED)), Own::share(field(opts, FAILED)), Own::share(field(opts, COMPLETED_L)), Own::share(k)];
     node(BRACKET, fs).into_raw()
 }
 
 /// `Milliseconds` is a boxed Number: its one raw field holds the f64 bits.
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_delay(right: u64, ms: u64) -> u64 { node(ASYNC, [clo(delay_f, &[right, ms])]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_delay(right: u64, ms: u64) -> u64 { node(ASYNC, [clo(delay_f, &[right, ms])]).into_raw() }
 
-extern "C" fn delay_f(c: u64, k: u64) -> u64 {
+extern "C-unwind" fn delay_f(c: u64, k: u64) -> u64 {
     unsafe {
         let k = Own(k);
         clo(delay_eff, &[cap(c, 0), cap(c, 1), k.raw()]).into_raw()
     }
 }
 
-extern "C" fn delay_eff(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn delay_eff(c: u64, _: u64) -> u64 {
     unsafe {
         let (right, k) = (Own::share(cap(c, 0)), Own::share(cap(c, 2)));
         let ms = f64::from_bits(*(cap(c, 1) as *const u64).add(1));
@@ -699,14 +716,14 @@ extern "C" fn delay_eff(c: u64, _: u64) -> u64 {
     }
 }
 
-extern "C" fn cancel_delay(c: u64, err: u64) -> u64 {
+extern "C-unwind" fn cancel_delay(c: u64, err: u64) -> u64 {
     unsafe {
         drop(Own(err));
         node(SYNC, [clo(clear_delay, &[cap(c, 0)])]).into_raw()
     }
 }
 
-extern "C" fn clear_delay(c: u64, _: u64) -> u64 {
+extern "C-unwind" fn clear_delay(c: u64, _: u64) -> u64 {
     unsafe {
         if let Some(cancel) = event_loop().timers.borrow_mut().remove(&int_of(cap(c, 0))) { let _ = cancel.send(()); }
         UNIT
@@ -714,16 +731,16 @@ extern "C" fn clear_delay(c: u64, _: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_unsafe_partial(f: u64) -> u64 { inc(f); rt_apply(f, UNIT) }
+pub unsafe extern "C-unwind" fn rt_unsafe_partial(f: u64) -> u64 { inc(f); rt_apply(f, UNIT) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_crash_with(msg: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_crash_with(msg: u64) -> u64 {
     eprintln!("[pursc] {}", text(msg));
     std::process::exit(1)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_error(msg: u64) -> u64 { node(ERR, [Own::share(msg)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_error(msg: u64) -> u64 { node(ERR, [Own::share(msg)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_message(e: u64) -> u64 { Own::share(*(e as *const u64).add(1)).into_raw() }
+pub unsafe extern "C-unwind" fn rt_message(e: u64) -> u64 { Own::share(*(e as *const u64).add(1)).into_raw() }

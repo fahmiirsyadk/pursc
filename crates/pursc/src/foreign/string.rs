@@ -24,6 +24,7 @@ pub fn foreign(k: &str) -> Option<Fx> {
 
 pub const EXT: &[Ext] = &[
     ("Data.Show.showCharImpl", "rt_show_char", 1, false),
+    ("Data.Show.Generic.intercalate", "rt_intercalate", 2, false),
     ("Data.Enum.fromCharCode", "rt_char_from_code", 1, false),
     ("Data.String.CodeUnits.singleton", "rt_str_singleton", 1, false),
     ("Data.String.CodeUnits.fromCharArray", "rt_str_from_chars", 1, false),

@@ -115,7 +115,7 @@ unsafe fn drain() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_alloc(tag: u64, n: u64) -> *mut u64 {
+pub unsafe extern "C-unwind" fn rt_alloc(tag: u64, n: u64) -> *mut u64 {
     STATS[1] += 1;
     let p = get(n as usize);
     *p = 1 | tag << 32 | (n & 0xFFFF) << 48;
@@ -123,10 +123,10 @@ pub unsafe extern "C" fn rt_alloc(tag: u64, n: u64) -> *mut u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_free(p: *mut u64) -> u64 { PENDING.push(p); drain(); 0 }
+pub unsafe extern "C-unwind" fn rt_free(p: *mut u64) -> u64 { PENDING.push(p); drain(); 0 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_free_raw(p: *mut u64) -> u64 { if !p.is_null() { put(p) } 0 }
+pub unsafe extern "C-unwind" fn rt_free_raw(p: *mut u64) -> u64 { if !p.is_null() { put(p) } 0 }
 
 unsafe fn inc(v: u64) { if v & 1 == 0 { *(v as *mut u32) += 1 } }
 
@@ -139,7 +139,7 @@ unsafe fn dec(v: u64) {
 
 /// Makes the value of a top-level constant immortal. It owns the reference it is given.
 #[no_mangle]
-pub unsafe extern "C" fn rt_immortal(v: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_immortal(v: u64) -> u64 {
     let p = v as *mut u64;
     if v & 1 == 0 && !immortal(p) { *(p as *mut u32) = IMMORTAL; ROOTS.push(p); }
     0
@@ -148,8 +148,8 @@ pub unsafe extern "C" fn rt_immortal(v: u64) -> u64 {
 /// Calls closure `f` (a cell owned by the caller, whose code takes the environment borrowed and the
 /// argument owned) and releases `f` afterwards.
 #[no_mangle]
-pub unsafe extern "C" fn rt_apply(f: u64, x: u64) -> u64 {
-    let code: extern "C" fn(u64, u64) -> u64 = std::mem::transmute(*(f as *const u64).add(1));
+pub unsafe extern "C-unwind" fn rt_apply(f: u64, x: u64) -> u64 {
+    let code: extern "C-unwind" fn(u64, u64) -> u64 = std::mem::transmute(*(f as *const u64).add(1));
     let r = code(f, x);
     dec(f);
     r
@@ -165,7 +165,7 @@ pub unsafe fn field(r: u64, label: u64) -> u64 {
 /// Record cells are `[label, value]` pairs with immediate labels, so release_children skips the labels.
 /// A record about to be updated: the record itself when unique, otherwise a copy (`r` is consumed).
 #[no_mangle]
-pub unsafe extern "C" fn rt_copy(r: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_copy(r: u64) -> u64 {
     let p = r as *mut u64;
     if *(p as *mut u32) == 1 { return r }
     *(p as *mut u32) -= 1;
@@ -207,7 +207,7 @@ pub unsafe fn report_stats() {
     let s = [STATS[0] - base[0], STATS[1] - base[1], STATS[2] - base[2]];
     let imm = immortal_cells() as i64 - imm0 as i64;
     let live = s[1] as i64 - s[2] as i64 - imm;
-    eprintln!("[pursc] pid={} cells allocated={} freed={} live at exit={live} (immortal {imm}, system allocations {})", std::process::id(), s[1], s[2], s[0]);
+    eprintln!("[pursc] pid={} cells allocated={} freed={} live at exit={live} (immortal {imm}, system allocations {}, caught throws {})", std::process::id(), s[1], s[2], s[0], effect::CAUGHT);
 }
 
 extern "C" { fn pursc_main() -> u64; }

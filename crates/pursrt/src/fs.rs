@@ -181,7 +181,7 @@ crate::effect_fn!(rt_fs_chmod, chmod_code(p, mode) {
 });
 
 macro_rules! stat_kind {
-    ($($name:ident = $kind:expr;)*) => { $( #[no_mangle] pub unsafe extern "C" fn $name(s: u64) -> u64 { mode_is(s, $kind) } )* };
+    ($($name:ident = $kind:expr;)*) => { $( #[no_mangle] pub unsafe extern "C-unwind" fn $name(s: u64) -> u64 { mode_is(s, $kind) } )* };
 }
 
 stat_kind! {
@@ -195,7 +195,7 @@ stat_kind! {
 }
 
 macro_rules! stat_num {
-    ($($name:ident = $i:expr;)*) => { $( #[no_mangle] pub unsafe extern "C" fn $name(s: u64) -> u64 { num(stat_field(s, $i)) } )* };
+    ($($name:ident = $i:expr;)*) => { $( #[no_mangle] pub unsafe extern "C-unwind" fn $name(s: u64) -> u64 { num(stat_field(s, $i)) } )* };
 }
 
 stat_num! {
@@ -216,7 +216,7 @@ stat_num! {
 }
 
 macro_rules! fs_constant {
-    ($($name:ident = $value:expr;)*) => { $( #[no_mangle] pub unsafe extern "C" fn $name() -> u64 { imm($value) } )* };
+    ($($name:ident = $value:expr;)*) => { $( #[no_mangle] pub unsafe extern "C-unwind" fn $name() -> u64 { imm($value) } )* };
 }
 
 fs_constant! {

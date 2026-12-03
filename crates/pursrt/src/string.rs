@@ -120,7 +120,7 @@ fn rfind(h: &Units, n: &Units, from: usize) -> Option<usize> { (0..=from.min(h.l
 /// which needs a new cell); otherwise the result gets double the room when `a` is unique, so repeated appends to
 /// one string are amortized linear.
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_append(a: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_append(a: u64, b: u64) -> u64 {
     let (ua, ub) = (units(a), units(b));
     let n = ua.len() + ub.len();
     let wide = tag(a as *mut u64) == WSTR || tag(b as *mut u64) == WSTR;
@@ -141,7 +141,7 @@ pub unsafe extern "C" fn rt_str_append(a: u64, b: u64) -> u64 {
 
 /// Boolean immediate.
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_eq(a: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_eq(a: u64, b: u64) -> u64 {
     let eq = match (units(a), units(b)) {
         (Units::Narrow(x), Units::Narrow(y)) => x == y,
         (Units::Wide(x), Units::Wide(y)) => x == y,
@@ -152,7 +152,7 @@ pub unsafe extern "C" fn rt_str_eq(a: u64, b: u64) -> u64 {
 
 /// -1, 0 or 1 by unit order, which is JavaScript's string order.
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_cmp(a: u64, b: u64) -> i64 {
+pub unsafe extern "C-unwind" fn rt_str_cmp(a: u64, b: u64) -> i64 {
     match (units(a), units(b)) {
         (Units::Narrow(x), Units::Narrow(y)) => x.cmp(y) as i64,
         (x, y) => x.iter().cmp(y.iter()) as i64,
@@ -162,7 +162,7 @@ pub unsafe extern "C" fn rt_str_cmp(a: u64, b: u64) -> i64 {
 /// Escapes as Prelude's `showStringImpl`: named escapes, other control characters in decimal,
 /// followed by `\&` when a digit comes next.
 #[no_mangle]
-pub unsafe extern "C" fn rt_show_str(s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_show_str(s: u64) -> u64 {
     let u = units(s);
     let mut out = vec![b'"' as u16];
     for i in 0..u.len() {
@@ -189,7 +189,7 @@ pub unsafe extern "C" fn rt_show_str(s: u64) -> u64 {
 
 /// A Char in quotes, as Prelude's `showCharImpl`.
 #[no_mangle]
-pub unsafe extern "C" fn rt_show_char(c: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_show_char(c: u64) -> u64 {
     let c = num(c) as u16;
     let mut out: Vec<u16> = vec![b'\'' as u16];
     if c < 0x20 || c == 0x7F {
@@ -213,10 +213,10 @@ pub unsafe extern "C" fn rt_show_char(c: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_length(s: u64) -> u64 { imm(units(s).len() as i64) }
+pub unsafe extern "C-unwind" fn rt_str_length(s: u64) -> u64 { imm(units(s).len() as i64) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_count_prefix(p: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_count_prefix(p: u64, s: u64) -> u64 {
     let u = units(s);
     let mut i = 0;
     while i < u.len() {
@@ -228,64 +228,64 @@ pub unsafe extern "C" fn rt_str_count_prefix(p: u64, s: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_char_at(just: u64, nothing: u64, i: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_char_at(just: u64, nothing: u64, i: u64, s: u64) -> u64 {
     let (u, i) = (units(s), num(i));
     maybe(just, nothing, (0 <= i && (i as usize) < u.len()).then(|| imm(u.at(i as usize) as i64)))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_to_char(just: u64, nothing: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_to_char(just: u64, nothing: u64, s: u64) -> u64 {
     let u = units(s);
     maybe(just, nothing, (u.len() == 1).then(|| imm(u.at(0) as i64)))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_index_of(just: u64, nothing: u64, pat: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_index_of(just: u64, nothing: u64, pat: u64, s: u64) -> u64 {
     maybe(just, nothing, find(&units(s), &units(pat), 0).map(|i| imm(i as i64)))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_index_of_from(just: u64, nothing: u64, pat: u64, start: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_index_of_from(just: u64, nothing: u64, pat: u64, start: u64, s: u64) -> u64 {
     let (h, from) = (units(s), num(start));
     let found = (0 <= from && from as usize <= h.len()).then(|| find(&h, &units(pat), from as usize)).flatten();
     maybe(just, nothing, found.map(|i| imm(i as i64)))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_last_index_of(just: u64, nothing: u64, pat: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_last_index_of(just: u64, nothing: u64, pat: u64, s: u64) -> u64 {
     let h = units(s);
     maybe(just, nothing, rfind(&h, &units(pat), h.len()).map(|i| imm(i as i64)))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_last_index_of_from(just: u64, nothing: u64, pat: u64, start: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_last_index_of_from(just: u64, nothing: u64, pat: u64, start: u64, s: u64) -> u64 {
     let h = units(s);
     let from = num(start).clamp(0, h.len() as i64) as usize;
     maybe(just, nothing, rfind(&h, &units(pat), from).map(|i| imm(i as i64)))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_take(n: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_take(n: u64, s: u64) -> u64 {
     let len = units(s).len();
     sub(s, 0, num(n).clamp(0, len as i64) as usize)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_drop(n: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_drop(n: u64, s: u64) -> u64 {
     let len = units(s).len();
     sub(s, num(n).clamp(0, len as i64) as usize, len)
 }
 
 /// `slice`: a negative index counts from the end, and each index is clamped to the string.
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_slice(b: u64, e: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_slice(b: u64, e: u64, s: u64) -> u64 {
     let len = units(s).len() as i64;
     let rel = |i: i64| if i < 0 { (len + i).max(0) } else { i.min(len) } as usize;
     sub(s, rel(num(b)), rel(num(e)))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_split_at(i: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_split_at(i: u64, s: u64) -> u64 {
     let len = units(s).len();
     let k = num(i).clamp(0, len as i64) as usize;
     let r = rt_alloc(REC, 4);
@@ -297,31 +297,39 @@ pub unsafe extern "C" fn rt_str_split_at(i: u64, s: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_singleton(c: u64) -> u64 { from_units(&[num(c) as u16]) }
+pub unsafe extern "C-unwind" fn rt_str_singleton(c: u64) -> u64 { from_units(&[num(c) as u16]) }
+
+/// `xs.join(separator)` over an array of strings, as Show.Generic's `intercalate`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_intercalate(sep: u64, xs: u64) -> u64 {
+    let sep = utf8(sep).into_owned();
+    let parts: Vec<Vec<u8>> = crate::array::elems(xs).iter().map(|&x| utf8(x).into_owned()).collect();
+    new_str(&[&parts.join(&sep[..])])
+}
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_char_from_code(c: u64) -> u64 { imm(num(c) as u16 as i64) }
+pub unsafe extern "C-unwind" fn rt_char_from_code(c: u64) -> u64 { imm(num(c) as u16 as i64) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_from_chars(xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_from_chars(xs: u64) -> u64 {
     let u: Vec<u16> = crate::array::elems(xs).iter().map(|&c| num(c) as u16).collect();
     from_units(&u)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_to_chars(s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_to_chars(s: u64) -> u64 {
     let cs: Vec<u64> = units(s).iter().map(|c| imm(c as i64)).collect();
     array(&cs)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_unsafe_char_at(i: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_unsafe_char_at(i: u64, s: u64) -> u64 {
     let (u, i) = (units(s), num(i));
     if 0 <= i && (i as usize) < u.len() { imm(u.at(i as usize) as i64) } else { throw("Data.String.Unsafe.charAt: Invalid index.") }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_unsafe_char(s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_unsafe_char(s: u64) -> u64 {
     let u = units(s);
     if u.len() == 1 { imm(u.at(0) as i64) } else { throw("Data.String.Unsafe.char: Expected string of length 1.") }
 }
@@ -350,21 +358,21 @@ fn code_point_at(u: &Units, i: usize) -> (i64, usize) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_from_code_point(_: u64, cp: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_from_code_point(_: u64, cp: u64) -> u64 {
     let mut out = vec![];
     encode(num(cp), &mut out);
     from_units(&out)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_from_code_points(_: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_from_code_points(_: u64, xs: u64) -> u64 {
     let mut out = vec![];
     for &cp in crate::array::elems(xs) { encode(num(cp), &mut out) }
     from_units(&out)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_to_code_points(_: u64, _: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_to_code_points(_: u64, _: u64, s: u64) -> u64 {
     let u = units(s);
     let mut cps = vec![];
     let mut i = 0;
@@ -377,7 +385,7 @@ pub unsafe extern "C" fn rt_str_to_code_points(_: u64, _: u64, s: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_take_code_points(_: u64, n: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_take_code_points(_: u64, n: u64, s: u64) -> u64 {
     let u = units(s);
     let (mut i, mut k) = (0, 0);
     while i < u.len() && k < num(n) {
@@ -388,11 +396,11 @@ pub unsafe extern "C" fn rt_str_take_code_points(_: u64, n: u64, s: u64) -> u64 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_code_point_at0(_: u64, s: u64) -> u64 { imm(code_point_at(&units(s), 0).0) }
+pub unsafe extern "C-unwind" fn rt_str_code_point_at0(_: u64, s: u64) -> u64 { imm(code_point_at(&units(s), 0).0) }
 
 /// `codePointAt`: the index counts code points, but it is checked against the length in units.
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_code_point_at(_: u64, just: u64, nothing: u64, _: u64, index: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_code_point_at(_: u64, just: u64, nothing: u64, _: u64, index: u64, s: u64) -> u64 {
     let (u, idx) = (units(s), num(index));
     if idx < 0 || idx as usize >= u.len() { return maybe(just, nothing, None) }
     let (mut i, mut k) = (0, 0);
@@ -406,7 +414,7 @@ pub unsafe extern "C" fn rt_str_code_point_at(_: u64, just: u64, nothing: u64, _
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_count_code_points(_: u64, _: u64, p: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_count_code_points(_: u64, _: u64, p: u64, s: u64) -> u64 {
     let u = units(s);
     let (mut i, mut k) = (0, 0);
     while i < u.len() {
@@ -420,7 +428,7 @@ pub unsafe extern "C" fn rt_str_count_code_points(_: u64, _: u64, p: u64, s: u64
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_locale_compare(lt: u64, eq: u64, gt: u64, a: u64, b: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_locale_compare(lt: u64, eq: u64, gt: u64, a: u64, b: u64) -> u64 {
     let r = match units(a).iter().cmp(units(b).iter()) {
         std::cmp::Ordering::Less => lt,
         std::cmp::Ordering::Equal => eq,
@@ -480,13 +488,13 @@ unsafe fn replace(pat: u64, rep: u64, s: u64, all: bool) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_replace(pat: u64, rep: u64, s: u64) -> u64 { replace(pat, rep, s, false) }
+pub unsafe extern "C-unwind" fn rt_str_replace(pat: u64, rep: u64, s: u64) -> u64 { replace(pat, rep, s, false) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_replace_all(pat: u64, rep: u64, s: u64) -> u64 { replace(pat, rep, s, true) }
+pub unsafe extern "C-unwind" fn rt_str_replace_all(pat: u64, rep: u64, s: u64) -> u64 { replace(pat, rep, s, true) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_split(sep: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_split(sep: u64, s: u64) -> u64 {
     let (sp, u) = (units(sep).to_vec(), units(s).to_vec());
     let parts: Vec<Vec<u16>> = if sp.is_empty() {
         u.iter().map(|&c| vec![c]).collect()
@@ -534,10 +542,10 @@ unsafe fn map_case(s: u64, upper: bool) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_to_lower(s: u64) -> u64 { map_case(s, false) }
+pub unsafe extern "C-unwind" fn rt_str_to_lower(s: u64) -> u64 { map_case(s, false) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_to_upper(s: u64) -> u64 { map_case(s, true) }
+pub unsafe extern "C-unwind" fn rt_str_to_upper(s: u64) -> u64 { map_case(s, true) }
 
 /// White space and line terminators as `String.prototype.trim` removes them.
 fn js_space(c: u16) -> bool {
@@ -545,7 +553,7 @@ fn js_space(c: u16) -> bool {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_trim(s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_trim(s: u64) -> u64 {
     let u = units(s);
     let a = (0..u.len()).find(|&i| !js_space(u.at(i))).unwrap_or(u.len());
     let b = (a..u.len()).rev().find(|&i| !js_space(u.at(i))).map_or(a, |i| i + 1);
@@ -553,7 +561,7 @@ pub unsafe extern "C" fn rt_str_trim(s: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_str_join_with(sep: u64, xs: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_str_join_with(sep: u64, xs: u64) -> u64 {
     let sep = units(sep).to_vec();
     let mut out = vec![];
     for (i, &x) in crate::array::elems(xs).iter().enumerate() {
