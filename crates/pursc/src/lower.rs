@@ -319,7 +319,7 @@ fn wanted(b: &Binder, names: &BTreeSet<String>) -> bool {
     v.iter().any(|n| names.contains(n))
 }
 
-fn seen(excl: &Excl, x: V) -> usize { excl.iter().filter(|e| e.0 == x).count() }
+fn seen(excl: &Excl, x: V) -> usize { excl.iter().filter(|e| e.0 == x).map(|e| e.1).collect::<BTreeSet<_>>().len() }
 
 /// Every name bound anywhere inside `e`.
 fn all_binders(e: &Ex, out: &mut Vec<String>) {
@@ -413,18 +413,38 @@ fn subst(e: &Ex, m: &HashMap<String, Ex>) -> Ex {
     }
 }
 
-/// Substitutes a leading chain of closed, non-recursive `let`s into their body. In a specialized
-/// declaration these bind methods of known dictionaries (`compare3 = compare ordInt`), so the body
-/// becomes a lambda again.
-fn float(e: Ex) -> Ex {
-    let Ex::Let(bs, body) = e else { return e };
-    let (mut keep, mut m) = (vec![], HashMap::new());
-    for (n, x, rec) in bs {
-        let x = subst(&x, &m);
-        if rec || !closed(&x) { keep.push((n, x, rec)) } else { m.insert(n, x); }
+/// A closed expression built from globals, applications and field accesses: a known dictionary or one of its
+/// superclasses, which resolution reduces at compile time.
+fn dict_expr(e: &Ex) -> bool {
+    match e {
+        Ex::Global(_) | Ex::Raw(_) => true,
+        Ex::App(f, a) => dict_expr(f) && dict_expr(a),
+        Ex::Accessor(_, x) => dict_expr(x),
+        _ => false,
     }
-    let body = float(subst(&body, &m));
-    if keep.is_empty() { body } else { Ex::Let(keep, Box::new(body)) }
+}
+
+/// Every global named in `e`.
+fn globals(e: &Ex, out: &mut Vec<String>) {
+    match e {
+        Ex::Global(k) => out.push(k.clone()),
+        Ex::App(f, a) => { globals(f, out); globals(a, out) }
+        Ex::Abs(_, x) | Ex::Accessor(_, x) => globals(x, out),
+        Ex::Let(bs, body) => { for (_, x, _) in bs { globals(x, out) } globals(body, out) }
+        Ex::Case(ss, alts) => {
+            for s in ss { globals(s, out) }
+            for a in alts {
+                match &a.body {
+                    Body::Plain(x) => globals(x, out),
+                    Body::Guarded(gs) => for (g, x) in gs { globals(g, out); globals(x, out) },
+                }
+            }
+        }
+        Ex::Rec(fs) => for (_, x) in fs { globals(x, out) },
+        Ex::Arr(es) => for x in es { globals(x, out) },
+        Ex::Update(x, fs) => { globals(x, out); for (_, y) in fs { globals(y, out) } }
+        _ => {}
+    }
 }
 
 /// A key naming a closed expression built from globals and applications (a known dictionary).
@@ -472,6 +492,7 @@ struct Lw {
     nv: V,
     nj: Jn,
     ninl: usize,
+    nfloat: usize,
     funcs: Vec<Func>,
     work: Vec<(String, usize)>,
     stages: HashMap<(Callee, usize), usize>,
@@ -516,7 +537,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     }
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
-        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0,
+        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(), libs: BTreeSet::new(),
         user_ffi, used_user_libs: BTreeSet::new(),
@@ -630,6 +651,37 @@ impl Lw {
         Ok(())
     }
 
+    /// The position of a synthetic declaration for `e` owned by `owner`: after everything it mentions, so
+    /// a constant initialized at startup never reads a declaration that is not yet initialized.
+    fn synth_pos(&self, owner: &str, e: &Ex) -> Option<(usize, usize)> {
+        let mut gs = vec![owner.to_string()];
+        globals(e, &mut gs);
+        gs.iter().filter_map(|g| self.pos.get(g).copied()).max()
+    }
+
+    /// Substitutes a leading chain of closed, non-recursive `let`s into their body. In a specialized
+    /// declaration these bind methods of known dictionaries (`compare3 = compare ordInt`), so the body
+    /// becomes a lambda again. Other closed bindings become declarations of their own, so they are evaluated once.
+    fn float(&mut self, e: Ex, owner: &str) -> Ex {
+        let Ex::Let(bs, body) = e else { return e };
+        let (mut keep, mut m) = (vec![], HashMap::new());
+        for (n, x, rec) in bs {
+            let x = subst(&x, &m);
+            if rec || !closed(&x) { keep.push((n, x, rec)); continue }
+            if dict_expr(&x) || matches!(x, Ex::Abs(..) | Ex::Lit(_) | Ex::Ctor(..) | Ex::Raw(_)) {
+                m.insert(n, x);
+            } else {
+                self.nfloat += 1;
+                let key = format!("$float{}", self.nfloat);
+                if let Some(p) = self.synth_pos(owner, &x) { self.pos.insert(key.clone(), p); }
+                self.decls.insert(key.clone(), x);
+                m.insert(n, Ex::Global(key));
+            }
+        }
+        let body = self.float(subst(&body, &m), owner);
+        if keep.is_empty() { body } else { Ex::Let(keep, Box::new(body)) }
+    }
+
     fn kind(&self, k: &str) -> Kind {
         if let Some(&(_, nf)) = self.tags.get(k) { return Kind::Ctor(nf) }
         match self.decls.get(k) {
@@ -658,7 +710,8 @@ impl Lw {
                 let mut r = self.resolve(&self.decls[k].clone())?;
                 for _ in 0..3 {
                     if !matches!(r, Ex::Let(..) | Ex::App(..)) { break }
-                    r = self.resolve(&float(r))?;
+                    let f = self.float(r, k);
+                    r = self.resolve(&f)?;
                 }
                 if self.specs.contains(k) { r = self.resolve_deep(&r)? }
                 let ar = arity(&r);
@@ -810,7 +863,9 @@ impl Lw {
             m.insert(p, d.clone());
             e = *body;
         }
-        let mut e = float(subst(&e, &m));
+        let e = subst(&e, &m);
+        if let Some(p) = self.synth_pos(k, &e) { self.pos.insert(key.clone(), p); }
+        let mut e = self.float(e, &key);
         let mut lifted = vec![];
         lift_fields(&key, &mut e, &mut lifted);
         self.decls.extend(lifted);
@@ -1609,6 +1664,7 @@ impl Lw {
             Binder::Ctor(n, args) if tags[n].0 == tag => Spec::Only(args.iter().map(strip).collect()),
             _ => Spec::No,
         });
+        if excl.contains(&(x, tag as i64)) { return self.tree(no, cols.to_vec(), excl, cx) }
         let items = loads(&yes, c, x, &vs, |i, p| Rhs::Field(p, i as u16, Some((tag, nf))));
         let cols2 = splice(cols, c, vs);
         if (fam as usize).saturating_sub(seen(excl, x)) <= 1 {
@@ -1631,8 +1687,9 @@ impl Lw {
             Binder::Lit(Lit::Bool(v)) if *v == b => Spec::Only(vec![]),
             _ => Spec::No,
         });
+        if excl.contains(&(x, b as i64)) { return self.tree(no, cols.to_vec(), excl, cx) }
         let then_t = self.tree(yes, splice(cols, c, vec![]), excl, cx)?;
-        if seen(excl, x) >= 1 { return Ok(then_t) }
+        if excl.contains(&(x, !b as i64)) { return Ok(then_t) }
         let mut excl2 = excl.clone();
         excl2.push((x, b as i64));
         let else_t = self.tree(no, cols.to_vec(), &excl2, cx)?;

@@ -19,13 +19,13 @@ expect() { # path
     /par) printf "Hello, World!Hello, World!" ;;
     /sleep) printf "slept" ;;
     /work*) printf '{"size":2000}' ;;
-    /boom) printf "Internal Server Error" ;;
+    /boom|/syncboom) printf "Internal Server Error" ;;
   esac
 }
 check() { # path
   local body resp status=200
   body=$(expect "$1")
-  [ "$1" = /boom ] && status=500
+  case $1 in /boom|/syncboom) status=500 ;; esac
   resp=$(curl -si --retry 5 --retry-all-errors --retry-delay 0 "http://127.0.0.1:8080$1" | tr -d "\r") || return $?
   grep -q "^HTTP/1.1 $status " <<< "$resp" || { echo "$1: bad status"; exit 1; }
   [ "$status" = 200 ] && { grep -qi "^content-type: text/plain" <<< "$resp" || { echo "$1: no text/plain header"; exit 1; }; }
@@ -52,5 +52,5 @@ serve_and_check() { # binary workers routes...
 }
 for w in 1 4; do
   serve_and_check examples/server/bin/server.checked $w examples/server/bin/stats-sync-$w.txt / /work "/work?x=1"
-  serve_and_check examples/server/bin/async.checked $w examples/server/bin/stats-async-$w.txt / /work /sleep /proxy /par /boom
+  serve_and_check examples/server/bin/async.checked $w examples/server/bin/stats-async-$w.txt / /work /sleep /proxy /par /boom /syncboom
 done

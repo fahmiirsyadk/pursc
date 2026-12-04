@@ -275,8 +275,15 @@ unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, hea
     RESPONDERS.insert(id, Responder::Open);
     let respond = Own(effect(respond_code, &[imm(id)]));
     inc(server.handler);
-    let eff = rt_apply(rt_apply(server.handler, req), respond.into_raw());
-    dec(rt_apply(eff, UNIT));
+    let (mut f, mut eff, mut res) = (0u64, 0u64, 0u64);
+    let ok = rt_try_apply(server.handler, req, &mut f) == 1
+        && rt_try_apply(f, respond.into_raw(), &mut eff) == 1
+        && rt_try_apply(eff, UNIT, &mut res) == 1;
+    if !ok {
+        RESPONDERS.remove(&id);
+        return Ok((500, vec![], b"Internal Server Error".to_vec()));
+    }
+    dec(res);
     match RESPONDERS.remove(&id) {
         Some(Responder::Done(out)) => Ok(out),
         _ => {

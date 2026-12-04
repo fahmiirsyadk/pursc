@@ -595,8 +595,15 @@ unsafe fn enqueue(job: Job) {
     if !SCHED.draining { drain() }
 }
 
+struct Draining;
+
+impl Drop for Draining {
+    fn drop(&mut self) { unsafe { SCHED.draining = false } }
+}
+
 unsafe fn drain() {
     SCHED.draining = true;
+    let _draining = Draining;
     while let Some(job) = SCHED.queue.pop_front() {
         match job {
             Job::Run(f) => {
@@ -611,7 +618,6 @@ unsafe fn drain() {
             }
         }
     }
-    SCHED.draining = false;
 }
 
 extern "C-unwind" fn fiber_eff(c: u64, _: u64) -> u64 {

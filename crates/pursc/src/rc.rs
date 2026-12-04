@@ -277,6 +277,7 @@ impl Rc {
     fn drop_var(&mut self, x: V, live: &S, ctx: &mut Ctx, tok: Option<V>, wraps: &mut Vec<Wrap>) -> Vec<V> {
         let needed = ctx.needed(live);
         let kept: Vec<(V, u16)> = ctx.fields.remove(&x).unwrap_or_default().into_iter().filter(|(f, _)| needed.contains(f)).collect();
+        debug_assert!({ let mut ix: Vec<u16> = kept.iter().map(|k| k.1).collect(); ix.sort_unstable(); ix.windows(2).all(|w| w[0] != w[1]) });
         for (f, _) in &kept { ctx.parent.remove(f); }
         match ctx.cells.get(&x).copied() {
             Some((tag, nf)) => {

@@ -7,6 +7,7 @@ import Control.Monad.Error.Class (throwError)
 import Effect (Effect)
 import Effect.Aff (Aff, delay, forkAff, joinFiber)
 import Effect.Exception (error)
+import Effect.Exception.Unsafe (unsafeThrow)
 import Pursc.HTTP (Request, Response, fetchText, serveAff)
 import Server (body)
 
@@ -26,9 +27,11 @@ route "/par" = do
 route path = pure (body path)
 
 handle :: Request -> Aff Response
-handle req = do
-  text <- route req.path
-  pure { status: 200, headers: [ { name: "Content-Type", value: "text/plain" } ], body: text }
+handle req =
+  if req.path == "/syncboom" then unsafeThrow "sync boom"
+  else do
+    text <- route req.path
+    pure { status: 200, headers: [ { name: "Content-Type", value: "text/plain" } ], body: text }
 
 main :: Effect Unit
 main = serveAff 8080 handle

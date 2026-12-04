@@ -7,6 +7,15 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.11: soundness batch: closed lets evaluated once, async handler throws, scheduler guard, decision-tree exclusions
+
+- **Closed lets are evaluated once.** `float` substituted every closed `let` into its body, so `table = let t = sum (range 1 2000000) in \y -> t + y` rebuilt `t` on every call, and an `unsafePerformEffect` inside such a let ran once per call. Lambdas, literals, constructors and dictionary expressions (globals, applications and field accesses, which resolution reduces at compile time) are still substituted; any other closed binding becomes a declaration of its own (`$float{n}`), evaluated once. 20 calls of `table` went from 1.37 s to 0.09 s.
+- **Startup order of synthetic constants.** A hoisted binding or a specialization is placed after everything it mentions (`synth_pos`), not at position (0,0); a specialization of a library function on a dictionary from a later module could otherwise run before that dictionary existed.
+- **Async HTTP handlers.** `call_async` applied the handler and ran its effect with `rt_apply`, so a handler that threw before returning its Aff killed the worker; it now uses `rt_try_apply` like the sync path and answers 500 (`/syncboom` in the server test).
+- **Aff scheduler.** `drain` resets its `draining` flag in a drop guard, so a throw escaping a run cannot stop scheduling for good.
+- **Decision trees.** Testing a tag already excluded for the same variable goes to the else branch, and exclusions count distinct tags; `drop_var` asserts unique field indices in debug builds.
+- **Measured.** `-D warnings` build, `cargo test --workspace`, `scripts/test.sh` (with a once-evaluation test: Node and pursc print counter 1, 4.10 printed 2) and `scripts/server-test.sh` pass. All 44 corpus rows match 4.10's. Compile times are unchanged (strings 8.39 s, lists 7.18 s, best of 3, base and new back to back); bench medians of 5 interleaved with 4.10 are equal or faster.
+
 ## 4.10: every remaining corpus leak is a cycle, a live-cell dump, and a race-free server test
 
 - **`PURSC_STATS=2`.** A `--checked` binary run with it prints every cell still live at exit (address, tag, refcount, words, string text), excluding what top-level constants reach, the same set the header excludes.

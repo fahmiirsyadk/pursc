@@ -4,6 +4,8 @@ import Prelude
 
 import Effect (Effect, forE)
 import Effect.Console (log, logShow)
+import Effect.Ref as Ref
+import Effect.Unsafe (unsafePerformEffect)
 import Util (List(..), Maybe(..), (:), filter, find, foldl, foldr, for_, fromMaybe, joinWith, length, range, sum)
 
 data Shape = Circle Int | Rect Int Int | Dot
@@ -321,6 +323,12 @@ arrMatch [a, b, c] | a == c = a + b
 arrMatch [] = -5
 arrMatch _ = 99
 
+counter :: Ref.Ref Int
+counter = unsafePerformEffect (Ref.new 0)
+
+memo :: Int -> Int
+memo = let t = unsafePerformEffect (Ref.modify (_ + 1) counter) in \y -> t + y
+
 main :: Effect Unit
 main = do
   log "pursc tests"
@@ -482,4 +490,7 @@ main = do
   logShow [bools true true, bools false true, bools true false, bools false false]
   logShow [pairs 0 0, pairs 0 5, pairs 0 1, pairs 7 0, pairs 2 0, pairs 4 4, pairs 1 2]
   logShow [arrMatch [0, 9], arrMatch [0, 1], arrMatch [3, 0], arrMatch [1], arrMatch [4, 5, 4], arrMatch [4, 5, 6], arrMatch [], arrMatch [0, 0, 0]]
+  logShow $ memo 1
+  logShow $ memo 2
+  Ref.read counter >>= logShow
   log "done"
