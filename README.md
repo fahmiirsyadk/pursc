@@ -33,7 +33,7 @@ target/release/pursc init hello && cd hello
 | `pursc test [-- args]` | Build and run `Test.Main` |
 | `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--ffi`, `--checked`, `--time`, `--list-missing`) |
 
-Environment variables: `PURSC_HOME` (cache directory), `PURSC_PURS` (custom `purs` binary), `PURSC_STATS=1` (print allocation/leak stats on exit when built with `--checked`), `PURSC_WORKERS` / `PURSC_HOST` / `PURSC_MAX_BODY` / `PURSC_FETCH_TIMEOUT_MS` (HTTP tuning).
+Environment variables: `PURSC_HOME` (cache directory), `PURSC_PURS` (custom `purs` binary), `PURSC_STATS=1` (print allocation/leak stats on exit when built with `--checked`), `PURSC_STATS=2` (the same, plus one line per live cell: address, tag, reference count, words, and text of strings), `PURSC_WORKERS` / `PURSC_HOST` / `PURSC_MAX_BODY` / `PURSC_FETCH_TIMEOUT_MS` (HTTP tuning).
 
 ## Benchmarks vs Node.js
 

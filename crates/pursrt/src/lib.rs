@@ -40,6 +40,8 @@ static mut STATS: [u64; 3] = [0; 3]; // system allocations, cells allocated, cel
 static mut BASE: ([u64; 3], usize) = ([0; 3], 0);
 /// Heap cells made immortal as values of top-level constants.
 static mut ROOTS: Vec<*mut u64> = Vec::new();
+/// Every cell allocated and not yet freed, kept only under `PURSC_STATS=2` so that `report_stats` can list them.
+static mut LIVE: Option<HashSet<*mut u64>> = None;
 
 /// Reference count of static data and top-level constants. It never comes down to 1, so these cells are
 /// never freed and inc/dec on them need no check.
@@ -116,6 +118,7 @@ unsafe fn get(n: usize) -> *mut u64 {
 #[inline(always)]
 unsafe fn put(p: *mut u64) {
     STATS[2] += 1;
+    if let Some(live) = LIVE.as_mut() { live.remove(&p); }
     let n = fields(p);
     if n < CLASSES { *p.add(1) = FREE[n] as u64; FREE[n] = p } else { dealloc(p as *mut u8, layout(n)) }
 }
@@ -141,6 +144,7 @@ pub unsafe extern "C-unwind" fn rt_alloc(tag: u64, n: u64) -> *mut u64 {
     STATS[1] += 1;
     let p = get(n as usize);
     *p = 1 | tag << 32 | (n & 0xFFFF) << 48;
+    if let Some(live) = LIVE.as_mut() { live.insert(p); }
     p
 }
 
@@ -206,7 +210,7 @@ const FALSE: u64 = 1;
 const fn imm(n: i64) -> u64 { ((n << 1) | 1) as u64 }
 
 /// Heap cells kept alive by top-level constants: the roots and what they reach.
-unsafe fn immortal_cells() -> usize {
+unsafe fn immortal_cells() -> HashSet<*mut u64> {
     let mut seen: HashSet<*mut u64> = ROOTS.iter().copied().collect();
     let mut stack = ROOTS.clone();
     while let Some(p) = stack.pop() {
@@ -215,22 +219,62 @@ unsafe fn immortal_cells() -> usize {
             if f as u64 & 1 == 0 && !immortal(f) && seen.insert(f) { stack.push(f) }
         }
     }
-    seen.len()
+    seen
 }
 
 /// Starts counting from here: a forked worker reports only the cells it allocates and frees itself.
-pub unsafe fn stats_from_here() { BASE = (STATS, immortal_cells()) }
+pub unsafe fn stats_from_here() { BASE = (STATS, immortal_cells().len()) }
 
 /// With `PURSC_STATS` set, reports this process's cells (allocated, freed, live at exit) tagged with its pid.
+/// With `PURSC_STATS=2`, every live cell that is not immortal follows, one line each.
 pub unsafe fn report_stats() {
     use std::io::Write;
-    if std::env::var_os("PURSC_STATS").is_none() { return }
+    let Some(mode) = std::env::var_os("PURSC_STATS") else { return };
     let (base, imm0) = BASE;
     let s = [STATS[0] - base[0], STATS[1] - base[1], STATS[2] - base[2]];
-    let imm = immortal_cells() as i64 - imm0 as i64;
+    let shared = immortal_cells();
+    let imm = shared.len() as i64 - imm0 as i64;
     let live = s[1] as i64 - s[2] as i64 - imm;
-    let line = format!("[pursc] pid={} cells allocated={} freed={} live at exit={live} (immortal {imm}, system allocations {}, caught throws {})\n", std::process::id(), s[1], s[2], s[0], effect::CAUGHT);
-    let _ = std::io::stderr().write_all(line.as_bytes());
+    let mut out = format!("[pursc] pid={} cells allocated={} freed={} live at exit={live} (immortal {imm}, system allocations {}, caught throws {})\n", std::process::id(), s[1], s[2], s[0], effect::CAUGHT);
+    if mode == "2" { out += &live_cells(&shared) }
+    let _ = std::io::stderr().write_all(out.as_bytes());
+}
+
+/// One line per live cell that is not immortal, sorted by address: its summary, then its words.
+unsafe fn live_cells(shared: &HashSet<*mut u64>) -> String {
+    let Some(live) = LIVE.as_ref() else { return String::new() };
+    let mut cells: Vec<*mut u64> = live.iter().copied().filter(|p| !immortal(*p) && !shared.contains(p)).collect();
+    cells.sort();
+    let mut out = String::new();
+    for p in cells {
+        out += &format!("[pursc] live {}", summary(p));
+        if !matches!(tag(p), STR | WSTR | NUM) {
+            let words: Vec<String> = (1..=fields(p)).map(|i| word(*p.add(i))).collect();
+            out += &format!(" [{}]", words.join(", "));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A word of a live cell: an immediate, a live cell (its summary), or a raw word such as a code address.
+unsafe fn word(v: u64) -> String {
+    if v & 1 == 1 { return format!("imm {}", v as i64 >> 1) }
+    let p = v as *mut u64;
+    if LIVE.as_ref().is_some_and(|live| live.contains(&p)) { summary(p) } else { format!("raw {v:#x}") }
+}
+
+/// A cell's address, tag name, reference count and size, with the value of a string or a Number.
+unsafe fn summary(p: *mut u64) -> String {
+    let t = tag(p);
+    let name = TAGS.iter().find(|(_, v)| *v == t).map_or(format!("tag {t:#x}"), |(n, _)| n.to_string());
+    let rc = if immortal(p) { "immortal".to_string() } else { (*(p as *const u32)).to_string() };
+    let value = match t {
+        STR | WSTR => format!(" {:?}", string::text(p as u64)),
+        NUM => format!(" {}", f64::from_bits(*p.add(1))),
+        _ => String::new(),
+    };
+    format!("{:#x} {name} rc={rc} fields={}{value}", p as u64, fields(p))
 }
 
 #[cfg(not(test))]
@@ -240,6 +284,7 @@ extern "C-unwind" { fn pursc_main() -> u64; }
 #[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
+    if std::env::var_os("PURSC_STATS").is_some_and(|v| v == "2") { unsafe { LIVE = Some(HashSet::new()) } }
     let t = std::thread::Builder::new().stack_size(1 << 30).spawn(|| unsafe { pursc_main(); aff::drive() });
     t.expect("spawn main thread").join().expect("main thread");
     unsafe { report_stats() };

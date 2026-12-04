@@ -99,7 +99,7 @@ jobs:
             local body resp status=200
             body=$(expect "$1")
             [ "$1" = /boom ] && status=500
-            resp=$(curl -si --retry 5 --retry-all-errors "http://127.0.0.1:8080$1" | tr -d "\r")
+            resp=$(curl -si --retry 5 --retry-all-errors --retry-delay 0 "http://127.0.0.1:8080$1" | tr -d "\r") || return $?
             grep -q "^HTTP/1.1 $status " <<< "$resp" || { echo "$1: bad status"; exit 1; }
             [ "$status" = 200 ] && { grep -qi "^content-type: text/plain" <<< "$resp" || { echo "$1: no text/plain header"; exit 1; }; }
             grep -qi "^content-length: ${#body}$" <<< "$resp" || { echo "$1: wrong content-length"; exit 1; }
@@ -116,7 +116,7 @@ jobs:
             while [ "$(grep -c "live at exit" $stats)" -lt "$w" ]; do
               i=$((i + 1))
               [ "$i" -le 400 ] || { echo "$bin workers=$w: requests not answered"; exit 1; }
-              check "${routes[$((i % ${#routes[@]}))]}"
+              check "${routes[$((i % ${#routes[@]}))]}" || { [ $? -eq 7 ] || exit 1; break; }
             done
             wait $pid || { echo "$bin workers=$w: exit status $?"; exit 1; }
             trap - EXIT

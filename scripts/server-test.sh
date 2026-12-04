@@ -2,8 +2,9 @@
 # Builds examples/server (Pursc.HTTP on hyper): the synchronous Server and the AsyncServer, each as a --checked binary.
 # Each is served with PURSC_MAX_REQUESTS=4 for PURSC_WORKERS=1 and 4. Requests cycle over the routes and check status,
 # headers and bodies. Every answer counts toward its worker's 4, /proxy and /par included, so the workers exit by
-# themselves once each has answered its share. The server must then exit with one stats line per process, each with
-# 0 live cells.
+# themselves once each has answered its share. A request that finds the port closed came after the last worker had
+# answered its share, so the requests stop there, and the server's exit status and stats lines then decide. The
+# server must exit with one stats line per process, each with 0 live cells.
 # Needs: cargo, cc, curl, purs 0.15 and spago on PATH.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,7 +26,7 @@ check() { # path
   local body resp status=200
   body=$(expect "$1")
   [ "$1" = /boom ] && status=500
-  resp=$(curl -si --retry 5 --retry-all-errors "http://127.0.0.1:8080$1" | tr -d "\r")
+  resp=$(curl -si --retry 5 --retry-all-errors --retry-delay 0 "http://127.0.0.1:8080$1" | tr -d "\r") || return $?
   grep -q "^HTTP/1.1 $status " <<< "$resp" || { echo "$1: bad status"; exit 1; }
   [ "$status" = 200 ] && { grep -qi "^content-type: text/plain" <<< "$resp" || { echo "$1: no text/plain header"; exit 1; }; }
   grep -qi "^content-length: ${#body}$" <<< "$resp" || { echo "$1: wrong content-length"; exit 1; }
@@ -42,7 +43,7 @@ serve_and_check() { # binary workers routes...
   while [ "$(grep -c "live at exit" $stats)" -lt "$w" ]; do
     i=$((i + 1))
     [ "$i" -le 400 ] || { echo "$bin workers=$w: requests not answered"; exit 1; }
-    check "${routes[$((i % ${#routes[@]}))]}"
+    check "${routes[$((i % ${#routes[@]}))]}" || { [ $? -eq 7 ] || exit 1; break; }
   done
   wait $pid || { echo "$bin workers=$w: exit status $?"; exit 1; }
   trap - EXIT
