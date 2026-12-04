@@ -1,0 +1,15 @@
+ffi:
+  - lib: main.c
+    foreigns:
+      Test.Main.arrayFrom1UpTo:
+        symbol: foldable_array_from_1_up_to
+        arity: 1
+      Test.Main.arrayReplicate:
+        symbol: foldable_array_replicate
+        arity: 2
+      Test.Main.mkNEArray:
+        symbol: foldable_mk_ne_array
+        arity: 3
+      Test.Main.foldMap1NEArray:
+        symbol: foldable_fold_map1_ne_array
+        arity: 3

@@ -4,6 +4,7 @@ mod registry {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../registry.rs"));
 }
 mod codegen;
+mod eh;
 mod corefn;
 mod foreign;
 mod lower;

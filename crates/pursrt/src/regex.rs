@@ -4,6 +4,7 @@
 //! JS meaning, and every literal is an escape. Matching runs on a UTF-8 copy of the units, and positions and captured
 //! substrings are mapped back to UTF-16 units, so the substrings keep their lone surrogates.
 use super::*;
+use crate::array::Parts;
 use crate::registry::label;
 use crate::string::{array, from_units, maybe, throw, units};
 use std::collections::HashMap;
@@ -444,13 +445,16 @@ pub unsafe extern "C-unwind" fn rt_regex_match(just: u64, nothing: u64, rx: u64,
     let h = Haystack::new(units(s).to_vec());
     let found = matches(rx, &h);
     let whole = pattern(rx).flags & G != 0;
-    let xs: Vec<u64> = if whole {
-        found.iter().map(|caps| maybe(just, nothing, caps[0].map(|(a, b)| from_units(&h.units[a..b])))).collect()
-    } else {
-        found.first().map_or(vec![], |caps| caps.iter().map(|g| maybe(just, nothing, g.map(|(a, b)| from_units(&h.units[a..b])))).collect())
-    };
-    if xs.is_empty() { return maybe(just, nothing, None) }
-    maybe(just, nothing, Some(array(&xs)))
+    let mut xs = Parts(vec![]);
+    if whole {
+        for caps in &found { xs.0.push(maybe(just, nothing, caps[0].map(|(a, b)| from_units(&h.units[a..b])))) }
+    } else if let Some(caps) = found.first() {
+        for g in caps { xs.0.push(maybe(just, nothing, g.map(|(a, b)| from_units(&h.units[a..b])))) }
+    }
+    if xs.0.is_empty() { return maybe(just, nothing, None) }
+    let arr = array(&xs.0);
+    xs.0.clear();
+    maybe(just, nothing, Some(arr))
 }
 
 #[no_mangle]
@@ -466,10 +470,13 @@ pub unsafe extern "C-unwind" fn rt_regex_replace_by(just: u64, nothing: u64, rx:
     let h = Haystack::new(units(s).to_vec());
     let out = replace_with(rx, &h, |caps, out| {
         let (a, b) = caps[0].unwrap_or((0, 0));
-        let groups: Vec<u64> = caps[1..].iter().map(|g| maybe(just, nothing, g.map(|(x, y)| from_units(&h.units[x..y])))).collect();
+        let mut groups = Parts(vec![]);
+        for g in &caps[1..] { groups.0.push(maybe(just, nothing, g.map(|(x, y)| from_units(&h.units[x..y])))) }
         inc(f);
         let g = rt_apply(f, from_units(&h.units[a..b]));
-        let r = rt_apply(g, array(&groups));
+        let arr = array(&groups.0);
+        groups.0.clear();
+        let r = rt_apply(g, arr);
         out.extend(units(r).to_vec());
         dec(r);
     });

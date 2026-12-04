@@ -5,6 +5,7 @@
 //! numbers (`slot + 1`, `0` for empty, `DELETED` for removed) with twice as many entries as slots, so it is never
 //! more than half full. Capacity is a power of two. Enumeration follows JavaScript's key order (see `entries`).
 use super::*;
+use crate::aff::Own;
 use crate::effect::cap;
 use crate::string::units;
 
@@ -319,25 +320,23 @@ extern "C-unwind" fn fold_m_step(c: u64, z: u64) -> u64 {
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_obj_fold_m(bind_fn: u64, f: u64, mz: u64, obj: u64) -> u64 {
-    let mut acc = mz;
-    inc(acc);
+    let mut acc = Own::share(mz);
     for (k, v) in entries(obj) {
-        let step = crate::effect::effect(fold_m_step, &[f, k, v]);
+        let step = Own(crate::effect::effect(fold_m_step, &[f, k, v]));
         inc(bind_fn);
-        let g = rt_apply(bind_fn, acc);
-        acc = rt_apply(g, step);
+        let g = rt_apply(bind_fn, acc.into_raw());
+        acc = Own(rt_apply(g, step.into_raw()));
     }
-    acc
+    acc.into_raw()
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_obj_fold_sc(obj: u64, z: u64, f: u64, from_maybe: u64) -> u64 {
-    let mut acc = z;
-    inc(acc);
+    let mut acc = Own::share(z);
     for (k, v) in entries(obj) {
         inc(f);
-        inc(acc);
-        let g = rt_apply(f, acc);
+        inc(acc.raw());
+        let g = rt_apply(f, acc.raw());
         inc(k);
         let h = rt_apply(g, k);
         inc(v);
@@ -346,10 +345,9 @@ pub unsafe extern "C-unwind" fn rt_obj_fold_sc(obj: u64, z: u64, f: u64, from_ma
         let fm = rt_apply(from_maybe, SENTINEL);
         let next = rt_apply(fm, mb);
         if next == SENTINEL { break }
-        dec(acc);
-        acc = next;
+        acc = Own(next);
     }
-    acc
+    acc.into_raw()
 }
 
 #[no_mangle]

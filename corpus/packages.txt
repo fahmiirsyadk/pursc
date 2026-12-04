@@ -41,3 +41,4 @@ orders https://github.com/purescript/purescript-orders.git v6.0.0
 variant https://github.com/natefaubion/purescript-variant.git v8.0.0
 foreign-object https://github.com/purescript/purescript-foreign-object.git v4.1.0
 datetime https://github.com/purescript/purescript-datetime.git v6.1.0
+transformers https://github.com/purescript/purescript-transformers.git v6.1.0

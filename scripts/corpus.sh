@@ -39,7 +39,8 @@ node_run() { # dir: the test Main on Node, as test.sh runs it
 
 row() { # name url tag extra
   local name=$1 url=$2 tag=$3 extra=$4 dir=corpus/src/$1 bin=corpus/bin/$1
-  local corefn=$dir/output/Test.Main/corefn.json compiles match exit leaks ctime ptime ntime t0 t1 code missing=0 err
+  local corefn=$dir/output/Test.Main/corefn.json compiles match exit leaks ctime ptime ntime t0 t1 code missing=0 err ffi=""
+  [ -d corpus/ffi/$name ] && ffi="--ffi corpus/ffi/$name/ffi.yaml"
   rm -rf $bin && mkdir -p $bin
   if [ ! -d $dir ]; then
     git clone -q --depth 1 --branch "$tag" "$url" $dir 2> $bin/clone.log || { echo -e "$name\tclone failed\t-\t-\t-\t-\t-\t-\t-" >> $rows; return; }
@@ -55,8 +56,8 @@ row() { # name url tag extra
     echo -e "$name\tno test/Test/Main.purs at $tag\t-\t-\t-\t-\t-\t-\t-" >> $rows
     return
   fi
-  $pursc $corefn -o $bin/list --list-missing > $bin/missing.txt 2> $bin/list.log && missing=$(wc -l < $bin/missing.txt) || missing=aborted
-  t0=$(now); $pursc $corefn -o $bin/pursc > /dev/null 2> $bin/compile.log; code=$?; t1=$(now)
+  $pursc $corefn -o $bin/list --list-missing $ffi > $bin/missing.txt 2> $bin/list.log && missing=$(wc -l < $bin/missing.txt) || missing=aborted
+  t0=$(now); $pursc $corefn -o $bin/pursc $ffi > /dev/null 2> $bin/compile.log; code=$?; t1=$(now)
   ctime=$(secs $t0 $t1)
   if [ $code -ne 0 ]; then
     compiles="no: $(first_error $bin/compile.log)"
@@ -70,7 +71,7 @@ row() { # name url tag extra
   ntime=$(secs $t0 $t1)
   cmp -s $bin/pursc.out $bin/node.out && match=yes || match=no
   [ $code -eq $ncode ] && exit=yes || exit=no
-  $pursc $corefn -o $bin/checked --checked > /dev/null 2>&1 && (cd $dir && PURSC_STATS=1 timeout 120 ../../../$bin/checked) > /dev/null 2> $bin/stats.txt
+  $pursc $corefn -o $bin/checked --checked $ffi > /dev/null 2>&1 && (cd $dir && PURSC_STATS=1 timeout 120 ../../../$bin/checked) > /dev/null 2> $bin/stats.txt
   if grep -q "live at exit=0 " $bin/stats.txt; then leaks=none; else leaks=$(grep -o "live at exit=[-0-9]*" $bin/stats.txt | cut -d= -f2)" live"; k=$(grep -o "caught throws [0-9]*" $bin/stats.txt | cut -d' ' -f3); [ "${k:-0}" -gt 0 ] && leaks="$leaks after $k caught throws"; fi
   echo -e "$name\t$compiles\t$match\t$exit\t$leaks\t$ctime\t$ptime\t$ntime\t$missing" >> $rows
 }

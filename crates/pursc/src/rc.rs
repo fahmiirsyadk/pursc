@@ -39,12 +39,17 @@ impl Ctx {
     }
 }
 
-pub struct Rc { joins: HashMap<Jn, S>, lets: HashMap<V, S>, pub scalar: HashSet<V>, pub raw: HashSet<V>, pub ret_raw: Vec<bool>, pub tokens: HashSet<V>, nv: V, fields: HashSet<(u16, u16, u16)>, sig: Vec<Vec<bool>> }
+/// A reference a frame owns across a call that can unwind: a value to release, or a reuse token (0 or a dead cell).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Owned { Ref(V), Token(V) }
+
+pub struct Rc { joins: HashMap<Jn, S>, lets: HashMap<V, S>, pub scalar: HashSet<V>, pub raw: HashSet<V>, pub ret_raw: Vec<bool>, pub tokens: HashSet<V>, nv: V, fields: HashSet<(u16, u16, u16)>, sig: Vec<Vec<bool>>, /// Per function, the owned references at each call site that can unwind, by the variable the call binds.
+pub cleanups: Vec<HashMap<V, Vec<Owned>>>, cur: usize }
 
 impl Rc {
     pub fn new(nvars: V, repr: Repr, funcs: &[Func]) -> Self {
         let sig = funcs.iter().map(|f| f.params.iter().enumerate().map(|(k, _)| f.closure && k > 0).collect()).collect();
-        let mut rc = Rc { joins: HashMap::new(), lets: HashMap::new(), scalar: repr.vars, raw: repr.raw, ret_raw: repr.ret_raw, tokens: HashSet::new(), nv: nvars, fields: repr.fields, sig };
+        let mut rc = Rc { joins: HashMap::new(), lets: HashMap::new(), scalar: repr.vars, raw: repr.raw, ret_raw: repr.ret_raw, tokens: HashSet::new(), nv: nvars, fields: repr.fields, sig, cleanups: vec![HashMap::new(); funcs.len()], cur: 0 };
         rc.signatures(funcs);
         rc
     }
@@ -112,8 +117,97 @@ impl Rc {
 
     pub fn func(&mut self, i: usize, f: Func) -> Func {
         self.lets.clear();
-        let owned = f.params.iter().copied().zip(&self.sig[i]).filter(|(_, o)| **o).map(|(p, _)| p).collect();
-        Func { body: self.rc(f.body, owned, Ctx::default()), ..f }
+        let owned: S = f.params.iter().copied().zip(&self.sig[i]).filter(|(_, o)| **o).map(|(p, _)| p).collect();
+        let entry: Vec<Owned> = owned.iter().filter(|v| self.own(**v)).map(|v| Owned::Ref(*v)).collect();
+        let body = self.rc(f.body, owned, Ctx::default());
+        Func { body: self.cleanup(i, entry, body), ..f }
+    }
+
+    /// Whether a variable holds a heap reference (not an immediate, a raw Int, or a scalar).
+    fn own(&self, v: V) -> bool { !self.scalar.contains(&v) && !self.raw.contains(&v) }
+
+    /// The owned references at each call that can unwind, and each `Fail` with the references its frame owns: the
+    /// landing pads release those as the exception unwinds. Forward over the final IR, from the references the
+    /// function owns on entry. Tokens are tracked too, so a dead cell kept for reuse is freed.
+    fn cleanup(&mut self, i: usize, entry: Vec<Owned>, body: T) -> T {
+        self.lets.clear();
+        let (mut map, mut joins) = (HashMap::new(), HashMap::new());
+        self.cur = i;
+        let body = self.cl(body, entry, &mut map, &mut joins);
+        self.cleanups[i] = map;
+        body
+    }
+
+    fn cl(&mut self, t: T, mut o: Vec<Owned>, map: &mut HashMap<V, Vec<Owned>>, joins: &mut HashMap<Jn, Vec<Owned>>) -> T {
+        match t {
+            T::Let(x, r, body) => {
+                let (cons, _) = self.uses(&r);
+                let entry = consume(&mut o, &cons);
+                let r = match r {
+                    Rhs::Block(inner) => Rhs::Block(Box::new(self.cl(*inner, entry, map, joins))),
+                    r => {
+                        if may_unwind(&r) { map.insert(x, sorted(o.clone())); }
+                        r
+                    }
+                };
+                match &r {
+                    Rhs::DropSpec { kept, reuse, .. } => {
+                        o.extend(kept.iter().filter(|(v, _)| self.own(*v)).map(|(v, _)| Owned::Ref(*v)));
+                        if *reuse { o.push(Owned::Token(x)) }
+                    }
+                    r if owned_result(r) && self.own(x) => o.push(Owned::Ref(x)),
+                    _ => {}
+                }
+                T::Let(x, r, Box::new(self.cl(*body, o, map, joins)))
+            }
+            T::Dup(x, b) => {
+                if self.own(x) { o.push(Owned::Ref(x)) }
+                T::Dup(x, Box::new(self.cl(*b, o, map, joins)))
+            }
+            T::Drop(x, b) => {
+                take(&mut o, x);
+                T::Drop(x, Box::new(self.cl(*b, o, map, joins)))
+            }
+            T::Tail(r) => {
+                let (cons, _) = self.uses(&r);
+                let entry = consume(&mut o, &cons);
+                match r {
+                    Rhs::Block(inner) => T::Tail(Rhs::Block(Box::new(self.cl(*inner, entry, map, joins)))),
+                    r if may_unwind(&r) && !o.is_empty() && !matches!(r, Rhs::Call(g, _) if g == self.cur) => {
+                        let x = self.fresh();
+                        map.insert(x, sorted(o));
+                        T::Let(x, r, Box::new(T::Ret(x)))
+                    }
+                    r => {
+                        debug_assert!(o.is_empty() || matches!(r, Rhs::Call(g, _) if g == self.cur) || !may_unwind(&r), "owned references across a self tail call");
+                        T::Tail(r)
+                    }
+                }
+            }
+            T::If(c, a, b) => T::If(c, Box::new(self.cl(*a, o.clone(), map, joins)), Box::new(self.cl(*b, o, map, joins))),
+            T::IsCtor(x, tag, nf, a, b) => T::IsCtor(x, tag, nf, Box::new(self.cl(*a, o.clone(), map, joins)), Box::new(self.cl(*b, o, map, joins))),
+            T::Cell(x, tag, nf, b) => T::Cell(x, tag, nf, Box::new(self.cl(*b, o, map, joins))),
+            T::Join(j, jb, m) => {
+                let m = self.cl(*m, o.clone(), map, joins);
+                let entry = joins.get(&j).cloned().unwrap_or(o);
+                T::Join(j, Box::new(self.cl(*jb, entry, map, joins)), Box::new(m))
+            }
+            T::Jump(j) => {
+                joins.insert(j, sorted(o));
+                T::Jump(j)
+            }
+            T::Ret(v) => T::Ret(v),
+            T::Fail => {
+                let mut k = T::Fail;
+                for it in o.into_iter().rev() {
+                    k = match it {
+                        Owned::Ref(v) => T::Drop(v, Box::new(k)),
+                        Owned::Token(t) => { let x = self.fresh(); T::Let(x, Rhs::FreeToken(t), Box::new(k)) }
+                    };
+                }
+                k
+            }
+        }
     }
 
     fn fresh(&mut self) -> V { self.nv += 1; self.nv }
@@ -163,6 +257,7 @@ impl Rc {
             Rhs::AllocAt(t, _, a) => (std::iter::once(*t).chain(a.iter().copied()).collect(), vec![]),
             Rhs::Copy(x) => (vec![*x], vec![]),
             Rhs::Field(x, ..) | Rhs::Select(x, _) | Rhs::Print(x) => (vec![], vec![*x]),
+            Rhs::FreeToken(t) => (vec![*t], vec![]),
             Rhs::Set(r, _, v) => (vec![*r, *v], vec![]),
             Rhs::DropSpec { x, .. } => (vec![*x], vec![]),
             Rhs::Block(t) => (self.fv(t).into_iter().collect(), vec![]),
@@ -348,6 +443,40 @@ impl Rc {
 }
 
 /// Hands a reuse token to the first same-sized allocation on every path through `t`.
+fn sorted(mut o: Vec<Owned>) -> Vec<Owned> {
+    o.sort();
+    o
+}
+
+/// Whether a call-site operation can unwind: it runs PureScript code (a call, an application, a callback in an array
+/// or serve op) or a foreign that may throw. Every other op is inline or a plain runtime helper.
+fn may_unwind(r: &Rhs) -> bool {
+    match r {
+        Rhs::Call(..) | Rhs::Apply(..) => true,
+        Rhs::Prim(op, _) => matches!(op, Op::ArrMap | Op::ArrBind | Op::ShowArr | Op::ArrEq | Op::ArrOrd | Op::Serve | Op::Ext(_) | Op::UserExt(..)),
+        _ => false,
+    }
+}
+
+/// Whether the result of `r` is a new owned reference (before the scalar and raw filter).
+fn owned_result(r: &Rhs) -> bool {
+    match r {
+        Rhs::Imm(_) | Rhs::Int(_) | Rhs::Field(..) | Rhs::Static(_) | Rhs::Global(_) | Rhs::SetGlobal(..) | Rhs::Print(_) | Rhs::FreeToken(_) | Rhs::DropSpec { .. } => false,
+        Rhs::Prim(op, _) => op.allocates(),
+        _ => true,
+    }
+}
+
+/// Removes one reference of each consumed variable and returns what was removed.
+fn consume(o: &mut Vec<Owned>, cons: &[V]) -> Vec<Owned> {
+    cons.iter().filter_map(|c| take(o, *c)).collect()
+}
+
+fn take(o: &mut Vec<Owned>, v: V) -> Option<Owned> {
+    let at = o.iter().position(|it| *it == Owned::Ref(v)).or_else(|| o.iter().position(|it| *it == Owned::Token(v)))?;
+    Some(o.remove(at))
+}
+
 fn assign(t: &mut T, tok: V, nf: u16) -> bool {
     match t {
         T::Let(_, r, b) => match assign_rhs(r, tok, nf) { Some(true) => true, _ => assign(b, tok, nf) },
@@ -453,5 +582,105 @@ mod tests {
         }];
         let prog = lower(&mods, false).expect("mixed rec group should lower");
         assert!(!prog.funcs.is_empty());
+    }
+
+    fn pair(a: Ex, b: Ex) -> Ex { Ex::App(Box::new(Ex::App(Box::new(Ex::Global("Main.Pair".into())), Box::new(a))), Box::new(b)) }
+    fn call(f: &str, a: Ex) -> Ex { Ex::App(Box::new(Ex::Global(format!("Main.{f}"))), Box::new(a)) }
+    fn var(v: &str) -> Ex { Ex::Var(v.into()) }
+    fn bind(n: &str, e: Ex, body: Ex) -> Ex { Ex::Let(vec![(n.into(), e, false)], Box::new(body)) }
+    fn lam(n: &str, body: Ex) -> Ex { Ex::Abs(n.into(), Box::new(body)) }
+
+    /// Lowers `decls` as module Main and runs the reference counting pass and the cleanup pass over every function.
+    fn counted(decls: Vec<(&str, Ex)>) -> (Vec<Func>, Rc) {
+        let mods = vec![Module { name: "Main".into(), decls: decls.into_iter().map(|(n, e)| (n.into(), e)).collect(), foreign: vec![] }];
+        let prog = lower(&mods, false).expect("lower");
+        let repr = repr::analyze(&prog);
+        let mut rc = Rc::new(prog.nvars, repr, &prog.funcs);
+        let funcs = prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect();
+        (funcs, rc)
+    }
+
+    fn lets_of(t: &T, out: &mut Vec<(V, Rhs)>) {
+        match t {
+            T::Let(v, r, b) => {
+                out.push((*v, r.clone()));
+                if let Rhs::Block(bt) = r { lets_of(bt, out); }
+                lets_of(b, out);
+            }
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => lets_of(b, out),
+            T::Tail(Rhs::Block(bt)) => lets_of(bt, out),
+            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { lets_of(a, out); lets_of(b, out); }
+            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+        }
+    }
+
+    fn pair_var(lets: &[(V, Rhs)]) -> V { lets.iter().find(|(_, r)| matches!(r, Rhs::Alloc(..))).expect("pair").0 }
+
+    fn call_var(lets: &[(V, Rhs)]) -> V { lets.iter().find(|(_, r)| matches!(r, Rhs::Call(..))).expect("call").0 }
+
+    /// `h` borrows its argument and `g` consumes it. Both are recursive, so lowering keeps them as calls instead of
+    /// inlining them into their callers.
+    fn callees() -> Vec<(&'static str, Ex)> {
+        vec![
+            ("Pair", Ex::Ctor("Pair".into(), "Pair".into(), 2)),
+            ("h", lam("n", bind("r", call("h", var("n")), pair(var("r"), var("r"))))),
+            ("g", lam("a", bind("r", call("g", var("a")), pair(var("r"), var("a"))))),
+        ]
+    }
+
+    fn with_main(mut decls: Vec<(&'static str, Ex)>, main: Ex) -> Vec<(&'static str, Ex)> {
+        decls.push(("main", main));
+        decls
+    }
+
+    fn main_lets(funcs: &[Func]) -> (usize, Vec<(V, Rhs)>) {
+        let main = funcs.iter().position(|f| f.name.ends_with("_main")).expect("main");
+        let mut lets = vec![];
+        lets_of(&funcs[main].body, &mut lets);
+        (main, lets)
+    }
+
+    #[test]
+    fn call_records_owned_allocation_used_after() {
+        // main = \u -> let p = Pair 1 2 in let r = h 0 in Pair r p
+        let main = lam("u", bind("p", pair(Ex::Lit(Lit::Int(1)), Ex::Lit(Lit::Int(2))), bind("r", call("h", Ex::Lit(Lit::Int(0))), pair(var("r"), var("p")))));
+        let (funcs, rc) = counted(with_main(callees(), main));
+        let (m, lets) = main_lets(&funcs);
+        let (p, r) = (pair_var(&lets), call_var(&lets));
+        assert_eq!(rc.cleanups[m].get(&r), Some(&vec![Owned::Ref(p)]));
+    }
+
+    #[test]
+    fn borrowed_parameter_never_appears() {
+        // f = \x -> let r = h 0 in let s = h x in Pair r s, where h borrows its argument.
+        let f = lam("x", bind("r", call("h", Ex::Lit(Lit::Int(0))), bind("s", call("h", var("x")), pair(var("r"), var("s")))));
+        let mut decls = callees();
+        decls.push(("f", f));
+        let (funcs, rc) = counted(with_main(decls, lam("u", call("f", Ex::Lit(Lit::Int(0))))));
+        let f = funcs.iter().position(|f| f.name.ends_with("_f")).expect("f");
+        let mut lets = vec![];
+        lets_of(&funcs[f].body, &mut lets);
+        let r = call_var(&lets);
+        assert_eq!(rc.cleanups[f].get(&r).map(Vec::as_slice).unwrap_or_default(), &[] as &[Owned]);
+    }
+
+    #[test]
+    fn consumed_argument_does_not_appear() {
+        // main = \u -> let p = Pair 1 2 in let r = g p in r, where g consumes its argument.
+        let main = lam("u", bind("p", pair(Ex::Lit(Lit::Int(1)), Ex::Lit(Lit::Int(2))), bind("r", call("g", var("p")), var("r"))));
+        let (funcs, rc) = counted(with_main(callees(), main));
+        let (m, lets) = main_lets(&funcs);
+        let r = call_var(&lets);
+        assert_eq!(rc.cleanups[m].get(&r).map(Vec::as_slice).unwrap_or_default(), &[] as &[Owned]);
+    }
+
+    #[test]
+    fn consumed_then_used_is_held_once_across_call() {
+        // main = \u -> let p = Pair 1 2 in let r = g p in Pair r p: g consumes one reference, the frame keeps the other.
+        let main = lam("u", bind("p", pair(Ex::Lit(Lit::Int(1)), Ex::Lit(Lit::Int(2))), bind("r", call("g", var("p")), pair(var("r"), var("p")))));
+        let (funcs, rc) = counted(with_main(callees(), main));
+        let (m, lets) = main_lets(&funcs);
+        let (p, r) = (pair_var(&lets), call_var(&lets));
+        assert_eq!(rc.cleanups[m].get(&r), Some(&vec![Owned::Ref(p)]));
     }
 }

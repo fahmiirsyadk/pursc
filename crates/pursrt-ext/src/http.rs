@@ -273,9 +273,9 @@ unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, hea
     let id = NEXT_ID + 1;
     NEXT_ID = id;
     RESPONDERS.insert(id, Responder::Open);
-    let respond = effect(respond_code, &[imm(id)]);
+    let respond = Own(effect(respond_code, &[imm(id)]));
     inc(server.handler);
-    let eff = rt_apply(rt_apply(server.handler, req), respond);
+    let eff = rt_apply(rt_apply(server.handler, req), respond.into_raw());
     dec(rt_apply(eff, UNIT));
     match RESPONDERS.remove(&id) {
         Some(Responder::Done(out)) => Ok(out),

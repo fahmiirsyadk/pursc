@@ -3,6 +3,7 @@
 //! mutable array is a wrapper cell (`STW`) around a buffer with spare room (`STA`), so that growing it keeps the
 //! identity that the program holds. Callbacks take their function borrowed.
 use super::*;
+use crate::aff::Own;
 use crate::effect::{cap, effect};
 use crate::string::{from_units, units};
 
@@ -16,6 +17,20 @@ unsafe fn new_arr(n: usize) -> *mut u64 {
     let p = rt_alloc(ARR, 1 + n as u64);
     *p.add(1) = n as u64;
     p
+}
+
+/// An array of `n` units, so that releasing it before its elements are set is safe.
+unsafe fn new_arr_units(n: usize) -> *mut u64 {
+    let p = new_arr(n);
+    for i in 0..n { *p.add(2 + i) = UNIT }
+    p
+}
+
+/// Owned results of a callback loop that have not been stored yet: released if a later callback throws.
+pub(crate) struct Parts(pub(crate) Vec<u64>);
+
+impl Drop for Parts {
+    fn drop(&mut self) { for &q in &self.0 { unsafe { dec(q) } } }
 }
 
 /// `f x`, with `f` and `x` borrowed; the result is owned.
@@ -53,17 +68,18 @@ unsafe fn truthy(p: u64, x: u64) -> bool { let r = apply1(p, x); let t = r == TR
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_map(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
-    let p = new_arr(es.len());
-    for (i, &x) in es.iter().enumerate() { *p.add(2 + i) = apply1(f, x) }
-    p as u64
+    let out = Own(new_arr_units(es.len()) as u64);
+    for (i, &x) in es.iter().enumerate() { *(out.raw() as *mut u64).add(2 + i) = apply1(f, x) }
+    out.into_raw()
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_bind(xs: u64, f: u64) -> u64 {
-    let parts: Vec<u64> = elems(xs).iter().map(|&x| apply1(f, x)).collect();
-    let p = new_arr(parts.iter().map(|&q| elems(q).len()).sum());
+    let mut parts = Parts(vec![]);
+    for &x in elems(xs) { parts.0.push(apply1(f, x)) }
+    let p = new_arr(parts.0.iter().map(|&q| elems(q).len()).sum());
     let mut k = 0;
-    for q in parts {
+    for q in std::mem::take(&mut parts.0) {
         for &y in elems(q) { inc(y); *p.add(2 + k) = y; k += 1 }
         dec(q);
     }
@@ -180,13 +196,13 @@ extern "C-unwind" fn final_cell(_: u64, h: u64) -> u64 {
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_from_foldable(foldr: u64, xs: u64) -> u64 {
-    let c = effect(cons_head, &[]);
-    let g = apply1(foldr, c);
-    dec(c);
-    let h = apply1(g, UNIT);
-    dec(g);
-    let list = apply1(h, xs);
-    dec(h);
+    let c = Own(effect(cons_head, &[]));
+    let g = Own(apply1(foldr, c.raw()));
+    drop(c);
+    let h = Own(apply1(g.raw(), UNIT));
+    drop(g);
+    let list = apply1(h.raw(), xs);
+    drop(h);
     list_to_array(0, list)
 }
 
@@ -195,10 +211,8 @@ pub unsafe extern "C-unwind" fn rt_arr_uncons(empty: u64, next: u64, xs: u64) ->
     match elems(xs).split_first() {
         None => apply1(empty, UNIT),
         Some((&x, rest)) => {
-            let t = share(rest);
-            let r = apply2(next, x, t);
-            dec(t);
-            r
+            let t = Own(share(rest));
+            apply2(next, x, t.raw())
         }
     }
 }
@@ -298,39 +312,33 @@ pub unsafe extern "C-unwind" fn rt_arr_partition(f: u64, xs: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_scanl(f: u64, b: u64, xs: u64) -> u64 {
     let es = elems(xs);
-    let p = new_arr(es.len());
-    let mut acc = borrowed(b);
+    let out = Own(new_arr_units(es.len()) as u64);
+    let mut acc = Own(borrowed(b));
     for (i, &x) in es.iter().enumerate() {
-        let next = apply2(f, acc, x);
-        dec(acc);
-        *p.add(2 + i) = borrowed(next);
-        acc = next;
+        let next = apply2(f, acc.raw(), x);
+        *(out.raw() as *mut u64).add(2 + i) = borrowed(next);
+        acc = Own(next);
     }
-    dec(acc);
-    p as u64
+    out.into_raw()
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_scanr(f: u64, b: u64, xs: u64) -> u64 {
     let es = elems(xs);
-    let p = new_arr(es.len());
-    let mut acc = borrowed(b);
+    let out = Own(new_arr_units(es.len()) as u64);
+    let mut acc = Own(borrowed(b));
     for (i, &x) in es.iter().enumerate().rev() {
-        let next = apply2(f, x, acc);
-        dec(acc);
-        *p.add(2 + i) = borrowed(next);
-        acc = next;
+        let next = apply2(f, x, acc.raw());
+        *(out.raw() as *mut u64).add(2 + i) = borrowed(next);
+        acc = Own(next);
     }
-    dec(acc);
-    p as u64
+    out.into_raw()
 }
 
 /// The ordering `fromOrdering (compare x y)`, as an Int.
 unsafe fn order(cmp: u64, fo: u64, x: u64, y: u64) -> i64 {
-    let r = apply2(cmp, x, y);
-    let o = apply1(fo, r);
-    dec(r);
-    o as i64 >> 1
+    let r = Own(apply2(cmp, x, y));
+    apply1(fo, r.raw()) as i64 >> 1
 }
 
 /// Stable merge sort of the elements of `xs1` (with `xs2` as scratch), as Data.Array's JS sorts: each
@@ -376,9 +384,9 @@ pub unsafe extern "C-unwind" fn rt_arr_slice(s: u64, e: u64, xs: u64) -> u64 {
 pub unsafe extern "C-unwind" fn rt_arr_zip_with(f: u64, xs: u64, ys: u64) -> u64 {
     let (xs, ys) = (elems(xs), elems(ys));
     let n = xs.len().min(ys.len());
-    let p = new_arr(n);
-    for i in 0..n { *p.add(2 + i) = apply2(f, xs[i], ys[i]) }
-    p as u64
+    let out = Own(new_arr_units(n) as u64);
+    for i in 0..n { *(out.raw() as *mut u64).add(2 + i) = apply2(f, xs[i], ys[i]) }
+    out.into_raw()
 }
 
 #[no_mangle]

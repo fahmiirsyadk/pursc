@@ -18,6 +18,7 @@ mod object;
 mod record;
 mod regex;
 mod string;
+mod unwind;
 
 #[allow(dead_code)]
 mod registry {
@@ -171,9 +172,8 @@ pub unsafe extern "C-unwind" fn rt_immortal(v: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_apply(f: u64, x: u64) -> u64 {
     let code: extern "C-unwind" fn(u64, u64) -> u64 = std::mem::transmute(*(f as *const u64).add(1));
-    let r = code(f, x);
-    dec(f);
-    r
+    let _f = aff::Own(f);
+    code(f, x)
 }
 
 /// The value of `label` in record `r`, which is borrowed.

@@ -2,6 +2,7 @@
 //! is an immediate. The last argument is the program's label table (a record cell of `[name, label]` pairs), which
 //! maps the name to its label. A new record is a copy, as in Record.Unsafe's JS.
 use super::*;
+use crate::aff::Own;
 use crate::string::utf8;
 
 pub(crate) unsafe fn pairs<'a>(p: *mut u64) -> &'a [u64] { std::slice::from_raw_parts(p.add(1), fields(p)) }
@@ -149,8 +150,9 @@ pub unsafe extern "C-unwind" fn rt_builder_modify(name: u64, f: u64, r: u64, tab
         if let Some(c) = std::slice::from_raw_parts_mut(p.add(1), fields(p)).chunks_exact_mut(2).find(|c| c[0] == l) {
             let v = std::mem::replace(&mut c[1], UNIT);
             inc(f);
+            let rec = Own(r);
             c[1] = rt_apply(f, v);
-            return r;
+            return rec.into_raw();
         }
     }
     let mut kv = open(r);

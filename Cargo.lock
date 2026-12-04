@@ -646,6 +646,7 @@ dependencies = [
  "cranelift-native",
  "cranelift-object",
  "flate2",
+ "gimli",
  "semver",
  "serde",
  "serde_json",

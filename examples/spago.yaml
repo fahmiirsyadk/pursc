@@ -2,6 +2,10 @@ package:
   name: pursc-examples
   dependencies:
     - aff
+    - arrays
+    - foreign-object
+    - tuples
+    - assert
     - console
     - datetime
     - effect
@@ -14,6 +18,7 @@ package:
     - enums
     - foldable-traversable
     - parallel
+    - partial
 workspace:
   packageSet:
     registry: 77.10.1

@@ -82,6 +82,8 @@ pub enum Rhs {
     /// cell. Shared: inc `kept`, dec the cell. Yields the cell as a reuse token (or 0).
     /// `mask` marks the scalar fields, which are not released.
     DropSpec { x: V, nf: u16, kept: Vec<(V, u16)>, reuse: bool, mask: u64 },
+    /// Returns an unused reuse token's memory without releasing its fields, which were handed over. Yields unit.
+    FreeToken(V),
     Print(V),
 }
 

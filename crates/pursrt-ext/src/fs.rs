@@ -382,7 +382,8 @@ async fn dispatch(mut rx: tokio::sync::mpsc::UnboundedReceiver<Done>) {
                 Ok(o) => (NULLISH, out_cell(o)),
                 Err(m) => { if d.buf != 0 { dec(d.buf) } (err_cell(&m), NULLISH) }
             };
-            let applied = if d.arity == 1 { rt_apply(d.cb, e) } else { rt_apply(rt_apply(d.cb, e), v) };
+            let v = Own(v);
+            let applied = if d.arity == 1 { rt_apply(d.cb, e) } else { rt_apply(rt_apply(d.cb, e), v.into_raw()) };
             dec(rt_apply(applied, UNIT));
             if OUTSTANDING == 0 {
                 DISPATCHING = false;

@@ -3,6 +3,7 @@
 //! `foreign/effect.rs`), so its runtime function does the work directly.
 use super::*;
 use crate::array::elems;
+use crate::aff::Own;
 use crate::string::{new_str, utf8};
 use std::io::Write;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -121,13 +122,14 @@ pub unsafe extern "C-unwind" fn rt_ref_new(v: u64, _: u64) -> u64 {
 /// The ref is made first so that `f` can receive it; its result becomes the value.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_ref_new_with_self(f: u64, _: u64) -> u64 {
-    let p = rt_alloc(REF, 1);
+    let cell = Own(rt_alloc(REF, 1) as u64);
+    let p = cell.raw() as *mut u64;
     *p.add(1) = UNIT;
-    let v = ap(f, p as u64);
+    let v = ap(f, cell.raw());
     let old = *p.add(1);
     *p.add(1) = v;
     dec(old);
-    p as u64
+    cell.into_raw()
 }
 
 #[no_mangle]
@@ -295,12 +297,9 @@ pub unsafe extern "C-unwind" fn rt_catch_exception(h: u64, e: u64, _: u64) -> u6
     match attempt(e) {
         Ok(v) => v,
         Err(()) => {
-            let err = take_thrown();
-            let eff = ap(h, err);
-            dec(err);
-            let v = run(eff);
-            dec(eff);
-            v
+            let err = Own(take_thrown());
+            let eff = Own(ap(h, err.raw()));
+            run(eff.raw())
         }
     }
 }

@@ -1,0 +1,6 @@
+ffi:
+  - lib: example.c
+    foreigns:
+      Example.RWS.t:
+        symbol: transformers_t
+        arity: 1

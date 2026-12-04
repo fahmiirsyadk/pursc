@@ -3,11 +3,13 @@
 //! Value representation (stage 0, uniform): one 64-bit word. Odd = immediate
 //! (Int n is `n<<1|1`, Boolean, nullary constructors); even = pointer to a heap cell
 //! `[rc:u32 | tag:u16 | nfields:u16][field0]...`.
+use crate::eh;
 use crate::foreign;
 use crate::lower::*;
-use crate::rc::Rc;
+use crate::rc::{Owned, Rc};
 use anyhow::{anyhow, Result};
-use cranelift_codegen::ir::{condcodes::IntCC, types::{I32, I64}, AbiParam, Block, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, TrapCode, Value};
+use cranelift_codegen::MachExceptionHandler;
+use cranelift_codegen::ir::{condcodes::IntCC, types::{I32, I64}, AbiParam, Block, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, TrapCode, Value};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
@@ -62,9 +64,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     flags.set("is_pic", "true")?;
     flags.set("unwind_info", "true")?;
     let isa = cranelift_native::builder().map_err(|e| anyhow!(e))?.finish(settings::Flags::new(flags))?;
-    let mut ob = ObjectBuilder::new(isa, "pursc", default_libcall_names())?;
-    ob.unwind_info(true);
-    let mut m = ObjectModule::new(ob);
+    let mut m = ObjectModule::new(ObjectBuilder::new(isa, "pursc", default_libcall_names())?);
     let sig = |m: &ObjectModule, n: usize| -> Signature {
         let mut s = m.make_signature();
         s.params.extend((0..n).map(|_| AbiParam::new(I64)));
@@ -126,6 +126,10 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     let free_lists = m.declare_data("FREE", Linkage::Import, true, false)?;
     let hints_data = m.declare_data("HINTS", Linkage::Import, true, false)?;
     let mut fctx = FunctionBuilderContext::new();
+    let resume_sig = sig(&m, 1);
+    let resume = m.declare_function("_Unwind_Resume", Linkage::Import, &resume_sig)?;
+    let mut unwind = vec![];
+    let mut pads: Vec<Vec<(u32, u32)>> = vec![];
     for (i, f) in p.funcs.iter().enumerate() {
         let mut ctx = m.make_context();
         ctx.func.signature = sig(&m, f.params.len());
@@ -139,7 +143,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let mut cg = Cg {
             b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
             rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
-            joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None,
+            joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, resume, pads: HashMap::new(), pending: vec![],
         };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
@@ -149,11 +153,48 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         cg.b.ins().jump(lp, &[]);
         cg.b.switch_to_block(lp);
         cg.t(&f.body, None);
+        cg.flush_pads();
         cg.b.seal_all_blocks();
         cg.b.finalize(cg.m.isa().frontend_config());
         m.define_function(fns[i], &mut ctx).map_err(|e| anyhow!("{}: {e:?}", f.name))?;
+        let code = ctx.compiled_code().unwrap();
+        pads.push(code.buffer.call_sites().flat_map(|c| { let ret = c.ret_addr; c.exception_handlers.iter().map(move |h| (ret, handler_offset(h))) }).collect());
+        unwind.push(code.create_unwind_info(m.isa())?);
     }
-    Ok(m.finish().emit()?)
+    let mut lsdas = vec![None; p.funcs.len()];
+    for (i, sites) in pads.iter_mut().enumerate().filter(|(_, s)| !s.is_empty()) {
+        sites.sort();
+        let id = m.declare_data(&format!("pursc_lsda{i}"), Linkage::Local, false, false)?;
+        let mut d = DataDescription::new();
+        d.set_align(4);
+        let mut bytes = (sites.len() as u32).to_le_bytes().to_vec();
+        for (ret, pad) in sites.iter() {
+            bytes.extend(ret.to_le_bytes());
+            bytes.extend(pad.to_le_bytes());
+        }
+        d.define(bytes.into_boxed_slice());
+        m.define_data(id, &d)?;
+        lsdas[i] = Some(id);
+    }
+    let personality = match lsdas.iter().any(Option::is_some) {
+        true => Some(m.declare_function("pursc_personality", Linkage::Import, &sig(&m, 5))?),
+        false => None,
+    };
+    let cie = m.isa().create_systemv_cie().ok_or_else(|| anyhow!("target has no System V CIE"))?;
+    let align = m.isa().triple().pointer_width().map_err(|_| anyhow!("target has no pointer width"))?.bytes().into();
+    let mut product = m.finish();
+    let fdes = unwind.into_iter().enumerate().zip(&fns).filter_map(|((i, info), f)| {
+        Some(eh::Fde { func: product.function_symbol(*f), info: info?, lsda: lsdas[i].map(|d| product.data_symbol(d)) })
+    }).collect();
+    let personality = personality.map(|f| product.function_symbol(f));
+    eh::write(&mut product.object, cie, align, personality, fdes)?;
+    Ok(product.object.write()?)
+}
+
+/// The landing pad of a call site's exception edge: the code offset the handler starts at.
+fn handler_offset(h: &MachExceptionHandler) -> u32 {
+    let MachExceptionHandler::Default(at) = h else { unreachable!("pursc emits only default handlers") };
+    at.as_offset()
 }
 
 struct Cg<'a, 'p> {
@@ -172,6 +213,9 @@ struct Cg<'a, 'p> {
     cafs: Vec<Option<GlobalValue>>,
     joins: HashMap<Jn, Block>,
     rc: &'p Rc,
+    resume: FuncId,
+    pads: HashMap<Vec<Owned>, Block>,
+    pending: Vec<(Block, Vec<Owned>)>,
     me: usize,
     params: &'p [V],
     lp: Block,
@@ -196,6 +240,55 @@ impl Cg<'_, '_> {
     }
 
     fn rt(&mut self, i: usize, args: &[Value]) -> Value { let f = self.rt_ref(i); self.call(f, args) }
+
+    /// A call that can unwind, with the references the frame owns across it. Its exception edge goes to a landing pad
+    /// that releases `cl` and resumes the unwind.
+    fn call_pad(&mut self, f: FuncRef, args: &[Value], cl: &[Owned]) -> Value {
+        if cl.is_empty() { return self.call(f, args) }
+        let mut key = cl.to_vec();
+        key.sort();
+        let pad = match self.pads.get(&key) {
+            Some(b) => *b,
+            None => {
+                let b = self.b.create_block();
+                self.b.append_block_param(b, I64);
+                self.b.append_block_param(b, I64);
+                self.pads.insert(key.clone(), b);
+                self.pending.push((b, key));
+                b
+            }
+        };
+        let sig = self.b.func.dfg.ext_funcs[f].signature;
+        let ok = self.b.create_block();
+        self.b.append_block_param(ok, I64);
+        let normal = BlockCall::new(ok, [BlockArg::TryCallRet(0)], &mut self.b.func.dfg.value_lists);
+        let exn = BlockCall::new(pad, [BlockArg::TryCallExn(0), BlockArg::TryCallExn(1)], &mut self.b.func.dfg.value_lists);
+        let table = self.b.func.dfg.exception_tables.push(ExceptionTableData::new(sig, normal, [ExceptionTableItem::Default(exn)]));
+        self.b.ins().try_call(f, args, table);
+        self.b.switch_to_block(ok);
+        self.b.block_params(ok)[0]
+    }
+
+    fn rt_pad(&mut self, i: usize, args: &[Value], cl: &[Owned]) -> Value { let f = self.rt_ref(i); self.call_pad(f, args, cl) }
+
+    /// Emits the landing pads the function's call sites branch to. Each receives the exception on its two payload
+    /// registers, releases its owned references and resumes the unwind. Called after the body, when every block
+    /// the pads branch from is filled, so that switching blocks is legal.
+    fn flush_pads(&mut self) {
+        for (pad, cl) in std::mem::take(&mut self.pending) {
+            self.b.switch_to_block(pad);
+            let exn = self.b.block_params(pad)[0];
+            for o in &cl {
+                match o {
+                    Owned::Ref(v) => { let x = self.nat(*v); self.dec(x) }
+                    Owned::Token(t) => { let x = self.nat(*t); self.rt(FREE_RAW, &[x]); }
+                }
+            }
+            let resume = self.m.declare_func_in_func(self.resume, self.b.func);
+            self.b.ins().call(resume, &[exn]);
+            self.b.ins().trap(TrapCode::unwrap_user(1));
+        }
+    }
 
     /// A function or data reference is declared in this function the first time it is used, since declaring all of
     /// them in every function costs more than compiling the small ones.
@@ -253,7 +346,7 @@ impl Cg<'_, '_> {
                         self.cond = Some((*v, cond));
                         (self.to_bool(cond), false)
                     }
-                    r => { self.cond = None; self.rhs(r) }
+                    r => { self.cond = None; self.rhs(r, &self.cleanup(*v)) }
                 };
                 let x = self.conv(x, raw, self.rc.raw.contains(v));
                 let var = self.var(*v);
@@ -282,7 +375,7 @@ impl Cg<'_, '_> {
                 self.b.ins().jump(self.lp, &[]);
             }
             T::Tail(r) => {
-                let (x, raw) = self.rhs(r);
+                let (x, raw) = self.rhs(r, &[]);
                 let x = self.conv(x, raw, self.ret_raw(k));
                 self.ret(x, k);
             }
@@ -329,6 +422,9 @@ impl Cg<'_, '_> {
     }
 
     /// Whether a value returned to `k` is untagged: only a function's own return can be, a block gets a tagged value.
+    /// The references the frame owns across the call that starts at variable `v`.
+    fn cleanup(&self, v: V) -> Vec<Owned> { self.rc.cleanups[self.me].get(&v).cloned().unwrap_or_default() }
+
     fn ret_raw(&self, k: Option<Block>) -> bool { k.is_none() && self.rc.ret_raw[self.me] }
 
     fn branch(&mut self, cond: Value, a: &T, b: &T, k: Option<Block>) {
@@ -451,17 +547,17 @@ impl Cg<'_, '_> {
     }
 
     /// The value of `r` and whether it is untagged.
-    fn rhs(&mut self, r: &Rhs) -> (Value, bool) {
+    fn rhs(&mut self, r: &Rhs, cl: &[Owned]) -> (Value, bool) {
         match r {
             Rhs::Imm(n) => (self.b.ins().iconst(I64, *n), false),
             Rhs::Int(n) => (self.b.ins().iconst(I64, *n), true),
-            Rhs::Prim(op, a) => self.prim(*op, a),
+            Rhs::Prim(op, a) => self.prim(*op, a, cl),
             Rhs::Call(f, a) => {
                 let funcs = self.funcs;
                 let want: Vec<bool> = funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
                 let xs = self.vals(a, &want);
                 let c = self.callee(*f);
-                (self.call(c, &xs), self.rc.ret_raw[*f])
+                (self.call_pad(c, &xs, cl), self.rc.ret_raw[*f])
             }
             Rhs::Alloc(tag, a) => {
                 let p = self.alloc(*tag, a.len());
@@ -481,7 +577,7 @@ impl Cg<'_, '_> {
             }
             Rhs::Apply(f, x) => {
                 let (fv, xv) = (self.get(*f), self.get(*x));
-                (self.rt(APPLY, &[fv, xv]), false)
+                (self.rt_pad(APPLY, &[fv, xv], cl), false)
             }
             Rhs::Select(x, k) => {
                 let xv = self.get(*x);
@@ -561,6 +657,11 @@ impl Cg<'_, '_> {
                 self.b.switch_to_block(done);
                 (self.b.block_params(done)[0], false)
             }
+            Rhs::FreeToken(t) => {
+                let tv = self.nat(*t);
+                self.rt(FREE_RAW, &[tv]);
+                (self.b.ins().iconst(I64, UNIT), false)
+            }
             Rhs::Print(x) => {
                 let xv = self.get(*x);
                 self.rt(PRINT, &[xv]);
@@ -613,7 +714,7 @@ impl Cg<'_, '_> {
 
     /// Int ops follow PureScript semantics: 32-bit wrapping, Euclidean div/mod, x/0 = 0. Returns the value and
     /// whether it is an untagged Int.
-    fn prim(&mut self, op: Op, a: &[V]) -> (Value, bool) {
+    fn prim(&mut self, op: Op, a: &[V], cl: &[Owned]) -> (Value, bool) {
         match op {
             Op::Add | Op::Sub | Op::Mul => {
                 let (x, y) = (self.rw(a[0]), self.rw(a[1]));
@@ -663,12 +764,12 @@ impl Cg<'_, '_> {
             }
             _ => {
                 let x: Vec<Value> = a.iter().map(|v| self.get(*v)).collect();
-                (self.prim_tagged(op, &x), false)
+                (self.prim_tagged(op, &x, cl), false)
             }
         }
     }
 
-    fn prim_tagged(&mut self, op: Op, x: &[Value]) -> Value {
+    fn prim_tagged(&mut self, op: Op, x: &[Value], cl: &[Owned]) -> Value {
         match op {
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt => unreachable!("prim handles {op:?}"),
             Op::And => self.b.ins().band(x[0], x[1]),
@@ -690,15 +791,15 @@ impl Cg<'_, '_> {
             Op::WhileE => self.rt(WHILE_E, x),
             Op::ForE => self.rt(FOR_E, x),
             Op::Log => self.rt(LOG_E, x),
-            Op::ArrMap => self.rt(ARR_MAP, x),
-            Op::ArrBind => self.rt(ARR_BIND, x),
+            Op::ArrMap => self.rt_pad(ARR_MAP, x, cl),
+            Op::ArrBind => self.rt_pad(ARR_BIND, x, cl),
             Op::ArrConcat => self.rt(ARR_CONCAT, x),
-            Op::ShowArr => self.rt(SHOW_ARR, x),
-            Op::ArrEq => self.rt(ARR_EQ, x),
-            Op::ArrOrd => self.rt(ARR_ORD, x),
-            Op::Serve => self.rt(SERVE, x),
-            Op::Ext(i) => self.rt(RUNTIME.len() + i, x),
-            Op::UserExt(i, _) => self.rt(self.user_base + i, x),
+            Op::ShowArr => self.rt_pad(SHOW_ARR, x, cl),
+            Op::ArrEq => self.rt_pad(ARR_EQ, x, cl),
+            Op::ArrOrd => self.rt_pad(ARR_ORD, x, cl),
+            Op::Serve => self.rt_pad(SERVE, x, cl),
+            Op::Ext(i) => self.rt_pad(RUNTIME.len() + i, x, cl),
+            Op::UserExt(i, _) => self.rt_pad(self.user_base + i, x, cl),
             Op::ALen => {
                 let n = self.b.ins().load(I64, F, x[0], 8);
                 let n = self.b.ins().ishl_imm_s(n, 1);

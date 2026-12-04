@@ -1,0 +1,15 @@
+ffi:
+  - lib: undefined_or.c
+    foreigns:
+      Test.Data.UndefinedOr.undefined:
+        symbol: arrays_undefined
+        arity: 0
+      Test.Data.UndefinedOr.defined:
+        symbol: arrays_defined
+        arity: 1
+      Test.Data.UndefinedOr.eqUndefinedOrImpl:
+        symbol: arrays_eq_undefined_or
+        arity: 3
+      Test.Data.UndefinedOr.compareUndefinedOrImpl:
+        symbol: arrays_compare_undefined_or
+        arity: 6
