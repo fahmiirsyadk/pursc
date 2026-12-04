@@ -35,7 +35,7 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 type Out = (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>);
 
 /// Labels of the request and response fields, in the order the compiler passes them.
-static mut LABELS: [u64; 7] = [0; 7];
+static mut LABELS: [u64; 8] = [0; 8];
 /// Respond callbacks by id: open until answered, then holding the response until its connection takes it, or
 /// holding the connection's sender when it waits for the response.
 enum Responder { Open, Done(Out), Waiting(oneshot::Sender<Out>) }
@@ -53,13 +53,13 @@ struct Server {
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_serve(port: u64, handler: u64, method: u64, path: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
-    effect(serve_code, &[port, handler, method, path, body, status, headers, name, value])
+pub unsafe extern "C-unwind" fn rt_serve(port: u64, handler: u64, method: u64, path: u64, query: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
+    effect(serve_code, &[port, handler, method, path, query, body, status, headers, name, value])
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_serve_async(port: u64, handler: u64, method: u64, path: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
-    effect(serve_async_code, &[port, handler, method, path, body, status, headers, name, value])
+pub unsafe extern "C-unwind" fn rt_serve_async(port: u64, handler: u64, method: u64, path: u64, query: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
+    effect(serve_async_code, &[port, handler, method, path, query, body, status, headers, name, value])
 }
 
 extern "C-unwind" fn serve_code(f: u64, _: u64) -> u64 {
@@ -86,7 +86,7 @@ unsafe fn serve(f: u64, asynchronous: bool) {
     let host: std::net::IpAddr = std::env::var("PURSC_HOST").ok().and_then(|s| s.parse().ok()).unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let max = std::env::var("PURSC_MAX_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(u64::MAX);
     let max_body = std::env::var("PURSC_MAX_BODY").ok().and_then(|n| n.parse().ok()).unwrap_or(10 * 1024 * 1024);
-    let labels: [u64; 7] = std::array::from_fn(|i| cap(f, 2 + i));
+    let labels: [u64; 8] = std::array::from_fn(|i| cap(f, 2 + i));
     LABELS = labels;
     let server = Rc::new(Server { handler: cap(f, 1), served: Cell::new(0), open: Cell::new(0), max, max_body, stop: Notify::new(), asynchronous });
     let n = workers();
@@ -202,9 +202,9 @@ async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<
     };
     let served = server.served.get() + 1;
     server.served.set(served);
-    let (method, path) = (parts.method.as_str(), parts.uri.path());
+    let (method, path, query) = (parts.method.as_str(), parts.uri.path(), parts.uri.query().unwrap_or(""));
     let (status, headers, out) = if server.asynchronous {
-        match unsafe { call_async(&server, method, path, &body) } {
+        match unsafe { call_async(&server, method, path, query, &parts.headers, &body) } {
             Ok(out) => out,
             Err((id, rx)) => {
                 struct DropResponder(i64);
@@ -216,28 +216,42 @@ async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<
             }
         }
     } else {
-        unsafe { call(&server, method, path, &body) }
+        unsafe { call(&server, method, path, query, &parts.headers, &body) }
     };
     if served == server.max { drain_pool() }
     Ok(respond(status, headers, out, served == server.max))
 }
 
-unsafe fn request_record(method: &str, path: &str, body: &[u8]) -> u64 {
-    let [m, p, b, ..] = LABELS;
-    let req = rt_alloc(REC, 6);
+unsafe fn request_record(method: &str, path: &str, query: &str, headers: &hyper::HeaderMap, body: &[u8]) -> u64 {
+    let [m, p, q, b, _, hs, nm, vl] = LABELS;
+    let harr = rt_alloc(ARR, 1 + headers.len() as u64);
+    *harr.add(1) = headers.len() as u64;
+    for (i, (k, v)) in headers.iter().enumerate() {
+        let h = rt_alloc(REC, 4);
+        *h.add(1) = nm;
+        *h.add(2) = new_str(&[k.as_str().as_bytes()]);
+        *h.add(3) = vl;
+        *h.add(4) = new_str(&[v.as_bytes()]);
+        *harr.add(2 + i) = h as u64;
+    }
+    let req = rt_alloc(REC, 10);
     *req.add(1) = m;
     *req.add(2) = new_str(&[method.as_bytes()]);
     *req.add(3) = p;
     *req.add(4) = new_str(&[path.as_bytes()]);
-    *req.add(5) = b;
-    *req.add(6) = new_str(&[body]);
+    *req.add(5) = q;
+    *req.add(6) = new_str(&[query.as_bytes()]);
+    *req.add(7) = hs;
+    *req.add(8) = harr as u64;
+    *req.add(9) = b;
+    *req.add(10) = new_str(&[body]);
     req as u64
 }
 
 /// Builds the request record, runs the handler's effect, and copies the response fields out. Caught exceptions
 /// become a 500 instead of killing the worker.
-unsafe fn call(server: &Server, method: &str, path: &str, body: &[u8]) -> Out {
-    let req = request_record(method, path, body);
+unsafe fn call(server: &Server, method: &str, path: &str, query: &str, headers: &hyper::HeaderMap, body: &[u8]) -> Out {
+    let req = request_record(method, path, query, headers, body);
     inc(server.handler);
     let mut eff = 0u64;
     if rt_try_apply(server.handler, req, &mut eff) == 0 {
@@ -254,8 +268,8 @@ unsafe fn call(server: &Server, method: &str, path: &str, body: &[u8]) -> Out {
 
 /// Runs the handler with a respond callback. A handler that answers before it returns gives its response
 /// directly; otherwise the response comes later, and the connection waits for it.
-unsafe fn call_async(server: &Server, method: &str, path: &str, body: &[u8]) -> Result<Out, (i64, oneshot::Receiver<Out>)> {
-    let req = request_record(method, path, body);
+unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, headers: &hyper::HeaderMap, body: &[u8]) -> Result<Out, (i64, oneshot::Receiver<Out>)> {
+    let req = request_record(method, path, query, headers, body);
     let id = NEXT_ID + 1;
     NEXT_ID = id;
     RESPONDERS.insert(id, Responder::Open);
@@ -296,7 +310,7 @@ extern "C-unwind" fn respond_eff(f: u64, _: u64) -> u64 {
 
 /// Reads status, headers and body of a response record, which is borrowed.
 unsafe fn response(res: u64) -> Out {
-    let [_, _, b, st, hs, nm, vl] = LABELS;
+    let [_, _, _, b, st, hs, nm, vl] = LABELS;
     let status = (field(res, st) as i64 >> 1) as u16;
     let headers = elems(field(res, hs)).iter().map(|&h| (utf8(field(h, nm)).to_vec(), utf8(field(h, vl)).to_vec())).collect();
     (status, headers, utf8(field(res, b)).to_vec())
@@ -353,6 +367,7 @@ pub unsafe extern "C-unwind" fn rt_fetch(
     err: u64,
     _l_method: u64,
     _l_path: u64,
+    _l_query: u64,
     l_body: u64,
     l_status: u64,
     l_headers: u64,

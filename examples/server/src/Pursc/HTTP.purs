@@ -7,9 +7,9 @@ import Effect (Effect)
 import Effect.Aff (Aff, effectCanceler, makeAff, nonCanceler)
 import Effect.Exception (Error, error)
 
-type Request = { method :: String, path :: String, body :: String }
-
 type Header = { name :: String, value :: String }
+
+type Request = { method :: String, path :: String, query :: String, headers :: Array Header, body :: String }
 
 type Response = { status :: Int, headers :: Array Header, body :: String }
 

@@ -39,20 +39,23 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             let p = Project::open(&dir)?;
             let out_dir = p.compile(false)?;
             let mains = with_main(&dir, &dir.join("src"), &out_dir)?;
-            link(&out_dir, &out.unwrap_or_else(|| dir.join("bin")), &mains)
+            let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
+            link(&out_dir, &out.unwrap_or_else(|| dir.join("bin")), &mains, ffi)
         }
         "run" => {
             let p = Project::open(&dir)?;
             let out_dir = p.compile(false)?;
             let bin = out.unwrap_or_else(|| dir.join("bin"));
-            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.run_main))?;
+            let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
+            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.run_main), ffi)?;
             exec(&bin.join(&p.manifest.run_main), &rest)
         }
         "test" => {
             let p = Project::open(&dir)?;
             let out_dir = p.compile(true)?;
             let bin = out.unwrap_or_else(|| dir.join("bin"));
-            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.test_main))?;
+            let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
+            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.test_main), ffi)?;
             exec(&bin.join(&p.manifest.test_main), &rest)
         }
         _ => bail!(USAGE),
@@ -104,12 +107,15 @@ impl Project {
 }
 
 /// One binary per module, each built by this same executable from the module's CoreFn.
-fn link(out: &Path, bin: &Path, modules: &[String]) -> Result<()> {
+fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>) -> Result<()> {
     ensure!(!modules.is_empty(), "no module with a main in src/");
     fs::create_dir_all(bin)?;
     let exe = std::env::current_exe()?;
     pkg::par_map(modules.to_vec(), |m| {
-        let status = Command::new(&exe).arg(out.join(&m).join("corefn.json")).arg("-o").arg(bin.join(&m)).status()?;
+        let mut cmd = Command::new(&exe);
+        cmd.arg(out.join(&m).join("corefn.json")).arg("-o").arg(bin.join(&m));
+        if let Some(f) = ffi { cmd.arg("--ffi").arg(f); }
+        let status = cmd.status()?;
         ensure!(status.success(), "linking {m} failed");
         eprintln!("pursc: built {}", bin.join(&m).display());
         Ok(())

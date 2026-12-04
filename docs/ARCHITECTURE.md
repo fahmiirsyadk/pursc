@@ -50,6 +50,8 @@ Lowering records the libraries of the foreigns it actually reaches, and the link
 `libpursrt_ext.a` beside `libpursrt.a` only for those. A program that needs a library that is not there fails at
 link time with a message naming it.
 
+Projects can also supply their own `.c`, `.o`, or `.a` FFI libraries through `package.ffi` in `spago.yaml` (or `--ffi`). Reachable user foreigns lower to `Op::UserExt`, link against the C ABI declared in `include/pursc.h`, and unused libraries are skipped at link time.
+
 ## Lowering
 
 What `lower.rs` does, in order:

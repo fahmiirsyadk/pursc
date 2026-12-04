@@ -19,7 +19,7 @@ const RUNTIME: [(&str, usize); 26] = [
     ("rt_immortal", 1), ("rt_str_append", 2), ("rt_str_eq", 2), ("rt_str_cmp", 2), ("rt_show_int", 1), ("rt_show_str", 1),
     ("rt_pure_e", 1), ("rt_bind_e", 2), ("rt_until_e", 1), ("rt_while_e", 2), ("rt_for_e", 3), ("rt_log_e", 1),
     ("rt_arr_map", 2), ("rt_arr_bind", 2), ("rt_arr_concat", 2), ("rt_show_arr", 2), ("rt_arr_eq", 3), ("rt_arr_ord", 3),
-    ("rt_serve", 9), ("rt_pattern_fail", 0),
+    ("rt_serve", 2 + foreign::http::SERVE_LABELS.len()), ("rt_pattern_fail", 0),
 ];
 const ALLOC: usize = 0;
 const FREE: usize = 1;
@@ -71,7 +71,12 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         s.returns.push(AbiParam::new(I64));
         s
     };
-    let names = RUNTIME.iter().copied().chain(foreign::exts().map(|e| (e.1, e.2 + if e.3 { foreign::http::SERVE_LABELS.len() } else if foreign::record::LABELED.contains(&e.0) { 1 } else { 0 })));
+    let exts_count = foreign::exts().count();
+    let names = RUNTIME
+        .iter()
+        .copied()
+        .chain(foreign::exts().map(|e| (e.1, e.2 + if e.3 { foreign::http::SERVE_LABELS.len() } else if foreign::record::LABELED.contains(&e.0) { 1 } else { 0 })))
+        .chain(p.user_exts.iter().map(|u| (u.symbol.as_str(), u.arity)));
     let rt = names.map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, a))).collect::<Result<Vec<_>, _>>()?;
     let fns = p.funcs.iter().map(|f| {
         let link = if f.name == "pursc_main" { Linkage::Export } else { Linkage::Local };
@@ -135,7 +140,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let lp = b.create_block();
-        let mut cg = Cg { b, funcs: &p.funcs, vars: HashMap::new(), rt, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None };
+        let mut cg = Cg { b, funcs: &p.funcs, vars: HashMap::new(), rt, user_base: RUNTIME.len() + exts_count, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
             let var = cg.var(*v);
@@ -156,6 +161,7 @@ struct Cg<'a, 'p> {
     funcs: &'p [Func],
     vars: HashMap<V, Variable>,
     rt: Vec<FuncRef>,
+    user_base: usize,
     callees: Vec<FuncRef>,
     statics: Vec<GlobalValue>,
     cafs: Vec<GlobalValue>,
@@ -676,6 +682,7 @@ impl Cg<'_, '_> {
             Op::ArrOrd => self.rt(ARR_ORD, x),
             Op::Serve => self.rt(SERVE, x),
             Op::Ext(i) => self.rt(RUNTIME.len() + i, x),
+            Op::UserExt(i, _) => self.rt(self.user_base + i, x),
             Op::ALen => {
                 let n = self.b.ins().load(I64, F, x[0], 8);
                 let n = self.b.ins().ishl_imm_s(n, 1);

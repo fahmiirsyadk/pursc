@@ -7,7 +7,14 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 4.6: native JSON (`argonaut-core`), `Pursc.HTTP.fetch`, GitHub Actions CI
+## 4.7: User/Project FFI (`package.ffi` / `--ffi` / `include/pursc.h`), `Pursc.HTTP.Request` headers & query, README cleanup
+
+- **User/Project FFI.** Added `include/pursc.h`, `package.ffi` schema in `manifest.rs` (plus standalone `--ffi <manifest>` loading for `.c`, `.o`, and `.a` libraries with `linkFlags`), `Op::UserExt` lowering & selective library linking in `lower.rs`/`codegen.rs`/`main.rs`, and automatic forwarding in `pursc build`/`run`/`test`.
+- **`Pursc.HTTP.Request` headers and query.** Expanded `SERVE_LABELS` to 8 fields (`method`, `path`, `query`, `body`, `status`, `headers`, `name`, `value`) across compiler, `pursrt-ext`, `Pursc.HTTP.purs`, and `Pursc.HTTP.js` so handlers receive `req.query` and `req.headers`.
+- **README cleanup.** Rewrote `README.md` into a concise, scannable guide covering quick start, CLI commands, benchmarks, built-in libraries, custom native FFI, and limitations.
+- **Measured.** `RUSTFLAGS="-D warnings" cargo build --release` and `cargo test --workspace` pass (10/10 unit tests). All 428 `EXT` foreigns match compiled archives (`core=286`, `ext=176`, `0` overlap, `0` arity mismatches). `Tests`, `AffTests`, `ParTests`, `StringTests`, `IoTests`, `Server`/`AsyncServer` (1 & 4 workers), a User FFI smoke test (`.c` + `.a` staticlib via `pursc run`/`test`/`--checked`), and an HTTP `Request` headers/query probe all pass with `live at exit=0`.
+
+## 4.6: native JSON (`argonaut-core`), `Pursc.HTTP.fetch`, GitHub Actions CI (`a560e31`)
 
 - **Native JSON (`argonaut-core`).** Implemented `Data.Argonaut.Core` (`jsonNull`, `fromBoolean`, `fromNumber`, `fromString`, `fromArray`, `fromObject`, `_caseJson`, `_compare`, `stringify`, `stringifyWithIndent`) and `Data.Argonaut.Parser` (`_jsonParser`) natively in `crates/pursrt/src/json.rs` using `nullable::NULLISH`, booleans, boxed numbers, UTF-16 strings, `ARR`, and `Foreign.Object` (`OBJ`), matching Node's `JSON.parse`/`JSON.stringify` semantics (RFC 8259 parser with 512-depth cap, lone/pair surrogates, indented formatting capped at 10, duplicate-key cleanup on error) with zero new dependencies in `pursrt`.
 - **Full HTTP/HTTPS client (`Pursc.HTTP.fetch`).** Added `Pursc.HTTP.fetch` (`{ method, url, headers, body } -> Aff Response`) with request/response headers, non-2xx status passthrough (4xx/5xx returned as `Response` rather than thrown), `PURSC_FETCH_TIMEOUT_MS` timeouts, and `Aff` fiber cancellation via `effectCanceler` over both `http://` and `https://`.

@@ -6,9 +6,11 @@
 //! once before `main`, and `Effect` run inline where it is applied.
 use crate::corefn::*;
 use crate::foreign::{self, Fx};
+use crate::pkg::manifest::ResolvedFfiLib;
 use anyhow::{anyhow, bail, ensure, Result};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 
 pub type V = u32;
 pub type Jn = u32;
@@ -20,12 +22,14 @@ pub enum Op {
     ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen, Serve,
     /// An entry of `foreign::exts()`.
     Ext(usize),
+    /// A user/project FFI import `(index in Program.user_exts, arity)`.
+    UserExt(usize, usize),
 }
 
 impl Op {
     /// The result is a new heap value; every other op yields an immediate.
     pub fn allocates(self) -> bool {
-        matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::Serve | Op::Ext(_))
+        matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::Serve | Op::Ext(_) | Op::UserExt(..))
     }
     /// The library that provides this op, when it is not the core runtime.
     fn lib(self) -> Option<&'static str> {
@@ -41,6 +45,7 @@ impl Op {
             Op::ForE | Op::ArrEq | Op::ArrOrd => 3,
             Op::OrdInt | Op::OrdStr => 5,
             Op::Ext(i) => foreign::ext(i).2,
+            Op::UserExt(_, ar) => ar,
             _ => 2,
         }
     }
@@ -103,6 +108,17 @@ pub struct Func { pub name: String, pub params: Vec<V>, pub body: T, pub closure
 pub enum SVal { Imm(i64), Ref(usize), Code(usize) }
 #[derive(Debug)]
 pub enum Static { Cell(u16, Vec<SVal>), Str(Vec<u16>) }
+pub struct UserExt {
+    pub symbol: String,
+    pub arity: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct UserLib {
+    pub path: PathBuf,
+    pub link_flags: Vec<String>,
+}
+
 pub struct Program {
     pub funcs: Vec<Func>,
     pub statics: Vec<Static>,
@@ -111,6 +127,8 @@ pub struct Program {
     pub missing: BTreeSet<String>,
     /// Libraries beyond pursrt that a reachable foreign needs, and so that the link step must add.
     pub libs: BTreeSet<&'static str>,
+    pub user_exts: Vec<UserExt>,
+    pub user_libs: Vec<UserLib>,
 }
 
 pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
@@ -460,15 +478,36 @@ struct Lw {
     table: Option<usize>,
     missing: BTreeSet<String>,
     libs: BTreeSet<&'static str>,
+    user_ffi: HashMap<String, (usize, usize, usize)>,
+    used_user_libs: BTreeSet<usize>,
 }
 
 /// Lowers the program whose entry is `main` of the last module (modules come dependencies first).
+#[cfg(test)]
 pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
+    lower_with_ffi(mods, collect, &[])
+}
+
+pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) -> Result<Program> {
+    let mut user_exts = vec![];
+    let mut user_libs_all = vec![];
+    let mut user_ffi = HashMap::new();
+    for lib in ffi {
+        let li = user_libs_all.len();
+        user_libs_all.push(UserLib { path: lib.lib.clone(), link_flags: lib.link_flags.clone() });
+        for (k, spec) in &lib.foreigns {
+            if user_ffi.contains_key(k) { bail!("duplicate FFI declaration for {k}"); }
+            let idx = user_exts.len();
+            user_exts.push(UserExt { symbol: spec.symbol.clone(), arity: spec.arity });
+            user_ffi.insert(k.clone(), (idx, spec.arity, li));
+        }
+    }
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
         specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, table: None, missing: BTreeSet::new(), libs: BTreeSet::new(),
+        user_ffi, used_user_libs: BTreeSet::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
         let mut tags: HashMap<String, u16> = HashMap::new();
@@ -528,7 +567,8 @@ pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
         let ws = labels.iter().flat_map(|(s, l)| [SVal::Ref(lw.str_static(&s.encode_utf16().collect::<Vec<u16>>())), SVal::Imm(*l)]).collect();
         lw.statics[t] = Static::Cell(REC, ws);
     }
-    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, libs: lw.libs })
+    let user_libs = lw.used_user_libs.iter().map(|&li| user_libs_all[li].clone()).collect();
+    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, libs: lw.libs, user_exts, user_libs })
 }
 
 impl Lw {
@@ -568,7 +608,7 @@ impl Lw {
         match self.decls.get(k) {
             Some(e @ Ex::Abs(..)) => Kind::Fn(arity(e)),
             Some(_) => Kind::Val,
-            None => Kind::Fx(foreign::lookup(k)),
+            None => Kind::Fx(foreign::lookup(k).or_else(|| self.user_ffi.get(k).map(|&(i, ar, _)| Fx::Op(Op::UserExt(i, ar))))),
         }
     }
 
@@ -1047,6 +1087,11 @@ impl Lw {
     /// A foreign op on `vs`. `serve` gets the labels of its records after its arguments.
     fn prim(&mut self, op: Op, mut vs: Vec<V>, b: &mut B) -> Rhs {
         if let Some(l) = op.lib() { self.libs.insert(l); }
+        if let Op::UserExt(idx, _) = op {
+            if let Some(&(_, _, li)) = self.user_ffi.values().find(|&&(i, _, _)| i == idx) {
+                self.used_user_libs.insert(li);
+            }
+        }
         if op == Op::Serve || matches!(op, Op::Ext(i) if foreign::ext(i).3) {
             for l in foreign::http::SERVE_LABELS {
                 let k = self.label(l);
@@ -1727,5 +1772,33 @@ mod tests {
         }];
         let prog = lower(&mods, false).expect("cyclic alias should fall through to CAFs");
         assert!(prog.ncafs >= 1);
+    }
+
+    #[test]
+    fn user_ffi_lowers_and_tracks_reached_lib() {
+        use crate::pkg::manifest::FfiSpec;
+        let ffi = vec![
+            ResolvedFfiLib {
+                lib: PathBuf::from("used.c"),
+                link_flags: vec!["-lm".into()],
+                foreigns: [("Demo.cAdd".into(), FfiSpec { symbol: "c_add".into(), arity: 2 })].into_iter().collect(),
+            },
+            ResolvedFfiLib {
+                lib: PathBuf::from("unused.c"),
+                link_flags: vec![],
+                foreigns: [("Demo.unused".into(), FfiSpec { symbol: "c_unused".into(), arity: 1 })].into_iter().collect(),
+            },
+        ];
+        let call = Ex::App(
+            Box::new(Ex::App(Box::new(Ex::Global("Demo.cAdd".into())), Box::new(Ex::Lit(Lit::Int(2))))),
+            Box::new(Ex::Lit(Lit::Int(3))),
+        );
+        let mods = vec![
+            Module { name: "Demo".into(), decls: vec![], foreign: vec!["cAdd".into(), "unused".into()] },
+            Module { name: "Main".into(), decls: vec![("main".into(), call)], foreign: vec![] },
+        ];
+        let prog = lower_with_ffi(&mods, false, &ffi).expect("user FFI should lower");
+        assert_eq!(prog.user_libs.len(), 1);
+        assert_eq!(prog.user_libs[0].path, PathBuf::from("used.c"));
     }
 }

@@ -2,7 +2,10 @@ import cluster from "node:cluster";
 import http from "node:http";
 import { runAff_ } from "../../output/Effect.Aff/index.js";
 
-const pathOf = (url) => url.split("?")[0];
+const splitUrl = (url) => {
+  const i = url.indexOf("?");
+  return i < 0 ? [url, ""] : [url.slice(0, i), url.slice(i + 1)];
+};
 const workers = Number(process.env.PURSC_WORKERS || 1);
 
 const listen = (port, handle) => {
@@ -14,7 +17,12 @@ const listen = (port, handle) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
-      const request = { method: req.method, path: pathOf(req.url), body: Buffer.concat(chunks).toString() };
+      const [path, query] = splitUrl(req.url);
+      const headers = Object.entries(req.headers).map(([name, v]) => ({
+        name,
+        value: Array.isArray(v) ? v.join(", ") : String(v ?? ""),
+      }));
+      const request = { method: req.method, path, query, headers, body: Buffer.concat(chunks).toString() };
       handle(request, (r) => () => {
         res.statusCode = r.status;
         for (const h of r.headers) res.setHeader(h.name, h.value);

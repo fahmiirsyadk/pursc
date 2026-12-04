@@ -2,9 +2,9 @@
 use super::{Ext, Fx, LIB};
 use crate::lower::Op;
 
-/// Labels of the request and response records that `serve` reads and writes, passed to the runtime after
-/// its two arguments in this order.
-pub const SERVE_LABELS: [&str; 7] = ["method", "path", "body", "status", "headers", "name", "value"];
+/// Labels of the request and response records that `serve` and `fetch` read and write, passed to the runtime
+/// after their arguments in this order.
+pub const SERVE_LABELS: [&str; 8] = ["method", "path", "query", "body", "status", "headers", "name", "value"];
 
 pub const EXT: &[Ext] = &[
     ("Pursc.HTTP.serveAsync", "rt_serve_async", 2, true, LIB),
