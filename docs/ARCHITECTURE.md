@@ -8,8 +8,7 @@ flowchart LR
   D --> E[rc.rs: Perceus reference counting]
   E --> F[codegen.rs: Cranelift object]
   F -->|cc, --gc-sections, -s| G[native binary]
-  R[pursrt: Rust staticlib, built once] --> G
-  X[pursrt-ext: Rust staticlib, only if a Node or HTTP foreign is reached] --> G
+  R[libpursrt.a: pursrt with pursrt-ext inside, built once] --> G
 ```
 
 `purs` stays the frontend: it handles parsing, type checking and CoreFn output. Everything after that is about 13,000 lines of Rust in three crates:
@@ -21,7 +20,7 @@ flowchart LR
 | [pursc/src/repr.rs](../crates/pursc/src/repr.rs) | Representation analysis: which values are always immediates, and which are always Ints. |
 | [pursc/src/rc.rs](../crates/pursc/src/rc.rs) | Inserts every reference count increment and decrement at compile time, and infers which parameters are borrowed. |
 | [pursc/src/codegen.rs](../crates/pursc/src/codegen.rs) | Emits a Cranelift object. Allocation, refcounting and record access are inline machine code. |
-| [pursc/src/foreign/](../crates/pursc/src/foreign/) | The foreign imports, one file per area: `core` (Booleans, coercions, shims), `number`, `string`, `array`, `effect`, `aff` (Aff, exceptions, `Partial`), `object` (`Foreign.Object`), `json` (`argonaut-core`), `node`, `buffer`, `fs`, `http`. `mod.rs` chains them in `lookup`, and each runtime import is an `Ext` entry in its area: name, symbol, arity, whether it also takes the labels of the records it reads, and the library that provides it. |
+| [pursc/src/foreign/](../crates/pursc/src/foreign/) | The foreign imports, one file per area: `core` (Booleans, coercions, shims), `number`, `string`, `array`, `effect`, `aff` (Aff, exceptions, `Partial`), `object` (`Foreign.Object`), `json` (`argonaut-core`), `node`, `buffer`, `fs`, `http`. `mod.rs` chains them in `lookup`, and each runtime import is an `Ext` entry in its area: name, symbol, arity, whether it also takes the labels of the records it reads. |
 | [crates/registry.rs](../crates/registry.rs) | Every heap tag and every record label whose number the runtime reads, shared by all three crates through `include!`, with compile-time checks that no tag or label repeats. |
 | [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, entry point and a 1 GB-stack main thread. |
 | [pursrt/src/string.rs](../crates/pursrt/src/string.rs), [array.rs](../crates/pursrt/src/array.rs), [number.rs](../crates/pursrt/src/number.rs), [effect.rs](../crates/pursrt/src/effect.rs), [aff.rs](../crates/pursrt/src/aff.rs), [date.rs](../crates/pursrt/src/date.rs), [object.rs](../crates/pursrt/src/object.rs), [json.rs](../crates/pursrt/src/json.rs) | The language's own foreigns: Latin-1 (`STR`) / UTF-16 (`WSTR`) strings, arrays, Int and Number, `Effect` with console output, `Aff` with its fiber run loop, event loop and timers, `Data.Date`/`Data.DateTime` calendar arithmetic, `Foreign.Object` (`OBJ`/`STO`), and `argonaut-core` JSON. |
@@ -31,24 +30,20 @@ flowchart LR
 
 ## Libraries
 
-Two static libraries, and the compiler decides which to link.
+One static library, `libpursrt.a`, which every program links. It is built from two crates that share one copy of `std` and `tokio`.
 
 - **`pursrt`** is the language: cells and reference counting, closures, numbers, strings, arrays, records, ADTs,
   dictionaries, `Effect`, `Aff`, nullable, lazy, `Foreign.Object` and `argonaut-core` JSON. Every program links it.
-- **`pursrt-ext`** is everything Node-shaped plus the native IO surface: `path`, `process`, `buffer`, `fs`, `EventEmitter` and the file streams, `Pursc.IO` and `Pursc.HTTP`. A program links it
-  only when a reachable foreign comes from it, and then only the objects it pulls in survive `--gc-sections`.
+- **`pursrt-ext`** is everything Node-shaped plus the native IO surface: `path`, `process`, `buffer`, `fs`, `EventEmitter` and the file streams, `Pursc.IO` and `Pursc.HTTP`. It is an rlib that `pursrt` links with `extern crate`, so it adds no second archive. Only the code a program reaches survives `--gc-sections`.
 
-The boundary is the C ABI, not a Rust dependency. `pursrt-ext` declares the core functions it calls in its own
+The boundary between the two is still the C ABI, not a Rust dependency. `pursrt-ext` declares the core functions it calls in its own
 `sys.rs` (`rt_alloc`, `rt_apply`, `rt_inc`/`rt_dec`, `rt_tag`/`rt_fields`/`rt_field`, `rt_elems`, `rt_new_str`/
 `rt_utf8`, `rt_effect`/`rt_cap`, `rt_uncaught`, the event loop's `rt_spawn`/`rt_block_on`), and `pursrt/src/abi.rs`
-exports exactly those. No symbol the two define is shared, so the linker never has to choose between them, and a
-library written in C or Zig could provide foreigns the same way.
+exports exactly those. Because both crates link into one archive, each symbol is defined once and `std` and `tokio` exist once,
+so a socket or timer that `pursrt-ext` creates is polled by the event loop in `pursrt`. A library written in C or Zig could
+provide foreigns the same way.
 
-The foreign tables say which library provides each import. The last column of an `Ext` entry is `None` for the core
-runtime and `foreign::LIB` for `pursrt-ext`; `Op::Ext` still indexes the flat list, so codegen does not change.
-Lowering records the libraries of the foreigns it actually reaches, and the link step adds
-`libpursrt_ext.a` beside `libpursrt.a` only for those. A program that needs a library that is not there fails at
-link time with a message naming it.
+The foreign tables list each import's symbol and arity; `Op::Ext` indexes that flat list, and codegen does not depend on the library.
 
 Projects can also supply their own `.c`, `.o`, or `.a` FFI libraries through `package.ffi` in `spago.yaml` (or `--ffi`). Reachable user foreigns lower to `Op::UserExt`, link against the C ABI declared in `include/pursc.h`, and unused libraries are skipped at link time.
 
@@ -224,7 +219,7 @@ With `PURSC_WORKERS` = N (default: one per core, at most 64), `serve` binds N li
 - **Requests.** `PURSC_MAX_REQUESTS` counts per worker. The last answer of each worker closes its connection, and the parent exits once every worker has answered its share. Each process prints one `--checked` stats line tagged with its pid.
 - **One worker.** `PURSC_WORKERS=1` forks nothing and sets no SO_REUSEPORT, so the server is the single process it was before. Non-Linux builds always run one worker.
 
-The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load test compares one program on two backends. With `PURSC_WORKERS` set, `HTTP.js` runs the same number of workers through `node:cluster`. hyper and tokio sit in `pursrt-ext`, which a program that never calls `serve` or a Node foreign does not link at all.
+The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load test compares one program on two backends. With `PURSC_WORKERS` set, `HTTP.js` runs the same number of workers through `node:cluster`. hyper and tokio sit in `pursrt-ext`, and a program that never calls `serve` or a Node foreign carries none of their code.
 
 ## Why it's fast and small
 

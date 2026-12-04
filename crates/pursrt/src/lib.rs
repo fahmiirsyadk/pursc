@@ -2,6 +2,7 @@
 //! (strings, arrays, numbers, effects, Aff). Built once as a static library and linked into every program.
 //! Foreigns that are not part of the language live in `pursrt-ext`, which reaches this one through `abi`.
 #![allow(static_mut_refs, clippy::missing_safety_doc)]
+extern crate pursrt_ext;
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::HashSet;
 

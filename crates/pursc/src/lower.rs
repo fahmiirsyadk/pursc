@@ -31,14 +31,6 @@ impl Op {
     pub fn allocates(self) -> bool {
         matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::Serve | Op::Ext(_) | Op::UserExt(..))
     }
-    /// The library that provides this op, when it is not the core runtime.
-    fn lib(self) -> Option<&'static str> {
-        match self {
-            Op::Serve => foreign::LIB,
-            Op::Ext(i) => foreign::ext(i).4,
-            _ => None,
-        }
-    }
     fn arity(self) -> usize {
         match self {
             Op::Not | Op::ShowInt | Op::ShowStr | Op::PureE | Op::UntilE | Op::Log | Op::ALen => 1,
@@ -127,8 +119,6 @@ pub struct Program {
     pub ncafs: usize,
     pub nvars: V,
     pub missing: BTreeSet<String>,
-    /// Libraries beyond pursrt that a reachable foreign needs, and so that the link step must add.
-    pub libs: BTreeSet<&'static str>,
     pub user_exts: Vec<UserExt>,
     pub user_libs: Vec<UserLib>,
 }
@@ -510,7 +500,6 @@ struct Lw {
     /// Static table of the program's labels, `[name, label]` pairs, filled at the end (see `foreign::record`).
     table: Option<usize>,
     missing: BTreeSet<String>,
-    libs: BTreeSet<&'static str>,
     user_ffi: HashMap<String, (usize, usize, usize)>,
     used_user_libs: BTreeSet<usize>,
 }
@@ -539,7 +528,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
         specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
-        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(), libs: BTreeSet::new(),
+        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(),
         user_ffi, used_user_libs: BTreeSet::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
@@ -616,7 +605,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         lw.statics[t] = Static::Cell(REC, ws);
     }
     let user_libs = lw.used_user_libs.iter().map(|&li| user_libs_all[li].clone()).collect();
-    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, libs: lw.libs, user_exts, user_libs })
+    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, user_exts, user_libs })
 }
 
 impl Lw {
@@ -1212,7 +1201,6 @@ impl Lw {
 
     /// A foreign op on `vs`. `serve` gets the labels of its records after its arguments.
     fn prim(&mut self, op: Op, mut vs: Vec<V>, b: &mut B) -> Rhs {
-        if let Some(l) = op.lib() { self.libs.insert(l); }
         if let Op::UserExt(idx, _) = op {
             if let Some(&(_, _, li)) = self.user_ffi.values().find(|&&(i, _, _)| i == idx) {
                 self.used_user_libs.insert(li);

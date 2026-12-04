@@ -5,7 +5,7 @@ edition = "2021"
 
 [lib]
 name = "pursrt_ext"
-crate-type = ["staticlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 http-body-util = "0.1"

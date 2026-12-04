@@ -23,10 +23,9 @@ pub mod string;
 use crate::corefn::Ex;
 use crate::lower::Op;
 
-/// A runtime import: foreign name, runtime symbol, arity, whether the runtime also takes the labels of the
-/// request and response records after its arguments (see `http::SERVE_LABELS`), and the library that provides
-/// it. `None` is pursrt, which every program links; a named library is linked only when a program uses it.
-pub type Ext = (&'static str, &'static str, usize, bool, Option<&'static str>);
+/// A runtime import: foreign name, runtime symbol, arity, and whether the runtime also takes the labels of the
+/// request and response records after its arguments (see `http::SERVE_LABELS`).
+pub type Ext = (&'static str, &'static str, usize, bool);
 
 /// The labels an import takes after its arguments, one per label: the request and response labels of a flagged import
 /// (`http::SERVE_LABELS`), or the fields of the date record it reads (`date::RECORD_LABELS`).
@@ -34,10 +33,6 @@ pub fn labels(i: usize) -> &'static [&'static str] {
     let e = ext(i);
     if e.3 { &http::SERVE_LABELS } else if date::READS_RECORD.contains(&e.0) { date::RECORD_LABELS } else { &[] }
 }
-
-/// The library that provides the Node-shaped areas and the native IO surface: `path`, `process`, `buffer`, `fs`,
-/// `http` and `Pursc.IO`.
-pub const LIB: Option<&'static str> = Some("pursrt-ext");
 
 const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, json::EXT, lazy::EXT, number::EXT, object::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
 

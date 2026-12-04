@@ -18,9 +18,6 @@ use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
 const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--dump-ir] [--time] [--list-missing]";
 
-/// A library's archive beside the core runtime's: Cargo names `pursrt-ext` `libpursrt_ext.a`.
-fn archive(runtime: &Path, lib: &str) -> PathBuf { runtime.with_file_name(format!("lib{}.a", lib.replace('-', "_"))) }
-
 fn include_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![];
     if let Ok(exe) = std::env::current_exe() {
@@ -105,19 +102,13 @@ fn main() -> Result<()> {
         Some(p) => PathBuf::from(p),
         None => std::env::current_exe()?.with_file_name("libpursrt.a"),
     };
-    let mut libs = vec![];
-    for lib in &prog.libs {
-        let path = archive(&runtime, lib);
-        ensure!(path.exists(), "{out} uses foreigns from {lib}, but {} is missing: build it with `cargo build --release`", path.display());
-        libs.push(path);
-    }
     let link_flags: &[&str] = if cfg!(target_os = "macos") {
         &["-o", &out, "-Wl,-dead_strip"]
     } else {
-        &["-o", &out, "-s", "-no-pie", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
+        &["-o", &out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
     };
     let status = Command::new(&cc)
-        .arg(&obj_path).args(&user_inputs).args(&libs).arg(&runtime).args(link_flags).args(&extra_flags)
+        .arg(&obj_path).args(&user_inputs).arg(&runtime).args(link_flags).args(&extra_flags)
         .status().context("running the system linker (cc)")?;
     std::fs::remove_file(&obj_path)?;
     for uo in temp_objs { let _ = std::fs::remove_file(uo); }

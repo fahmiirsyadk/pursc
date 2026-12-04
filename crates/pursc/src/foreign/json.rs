@@ -5,11 +5,11 @@ use crate::corefn::Ex;
 use crate::lower::imm;
 
 pub const EXT: &[Ext] = &[
-    ("Data.Argonaut.Core.stringify", "rt_json_stringify", 1, false, None),
-    ("Data.Argonaut.Core.stringifyWithIndent", "rt_json_stringify_indent", 2, false, None),
-    ("Data.Argonaut.Core._caseJson", "rt_json_case", 7, false, None),
-    ("Data.Argonaut.Core._compare", "rt_json_compare", 5, false, None),
-    ("Data.Argonaut.Parser._jsonParser", "rt_json_parse", 3, false, None),
+    ("Data.Argonaut.Core.stringify", "rt_json_stringify", 1, false),
+    ("Data.Argonaut.Core.stringifyWithIndent", "rt_json_stringify_indent", 2, false),
+    ("Data.Argonaut.Core._caseJson", "rt_json_case", 7, false),
+    ("Data.Argonaut.Core._compare", "rt_json_compare", 5, false),
+    ("Data.Argonaut.Parser._jsonParser", "rt_json_parse", 3, false),
 ];
 
 pub fn foreign(k: &str) -> Option<Fx> {

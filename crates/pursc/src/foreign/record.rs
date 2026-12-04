@@ -20,14 +20,14 @@ pub const LABELED: &[&str] = &[
 pub const CONSUMES: &[(&str, usize)] = &[("Record.Builder.unsafeInsert", 2), ("Record.Builder.unsafeModify", 2), ("Record.Builder.unsafeDelete", 1), ("Record.Builder.unsafeRename", 2)];
 
 pub const EXT: &[Ext] = &[
-    ("Record.Unsafe.unsafeHas", "rt_record_has", 2, false, None),
-    ("Record.Unsafe.unsafeGet", "rt_record_get", 2, false, None),
-    ("Record.Unsafe.unsafeSet", "rt_record_set", 3, false, None),
-    ("Record.Unsafe.unsafeDelete", "rt_record_delete", 2, false, None),
-    ("Record.Unsafe.Union.unsafeUnionFn", "rt_record_union", 2, false, None),
-    ("Record.Builder.copyRecord", "rt_builder_copy", 1, false, None),
-    ("Record.Builder.unsafeInsert", "rt_builder_insert", 3, false, None),
-    ("Record.Builder.unsafeModify", "rt_builder_modify", 3, false, None),
-    ("Record.Builder.unsafeDelete", "rt_builder_delete", 2, false, None),
-    ("Record.Builder.unsafeRename", "rt_builder_rename", 3, false, None),
+    ("Record.Unsafe.unsafeHas", "rt_record_has", 2, false),
+    ("Record.Unsafe.unsafeGet", "rt_record_get", 2, false),
+    ("Record.Unsafe.unsafeSet", "rt_record_set", 3, false),
+    ("Record.Unsafe.unsafeDelete", "rt_record_delete", 2, false),
+    ("Record.Unsafe.Union.unsafeUnionFn", "rt_record_union", 2, false),
+    ("Record.Builder.copyRecord", "rt_builder_copy", 1, false),
+    ("Record.Builder.unsafeInsert", "rt_builder_insert", 3, false),
+    ("Record.Builder.unsafeModify", "rt_builder_modify", 3, false),
+    ("Record.Builder.unsafeDelete", "rt_builder_delete", 2, false),
+    ("Record.Builder.unsafeRename", "rt_builder_rename", 3, false),
 ];

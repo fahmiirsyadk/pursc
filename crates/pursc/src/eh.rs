@@ -23,8 +23,10 @@ pub struct Fde {
 pub fn write(object: &mut Object<'static>, cie: CommonInformationEntry, align: u64, personality: Option<SymbolId>, fdes: Vec<Fde>) -> Result<()> {
     let mut symbols = vec![];
     let mut table = FrameTable::default();
-    let plain = table.add_cie(cie.clone());
     let pe = DwEhPe(DW_EH_PE_pcrel.0 | DW_EH_PE_sdata4.0);
+    let mut cie = cie;
+    cie.fde_address_encoding = pe;
+    let plain = table.add_cie(cie.clone());
     let with_lsda = personality.map(|p| {
         let mut c = cie;
         c.personality = Some((pe, symbol_address(&mut symbols, p)));
