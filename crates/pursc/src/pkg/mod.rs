@@ -172,7 +172,9 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<()> {
     let root = fs::read_dir(&stage)?.next().with_context(|| format!("{} is empty", archive.display()))??.path();
     if !dest.exists() {
         fs::create_dir_all(dest.parent().context("path has no parent")?)?;
-        fs::rename(root, dest)?;
+        if let Err(e) = fs::rename(root, dest) {
+            if !dest.exists() { return Err(e).with_context(|| format!("installing {}", dest.display())) }
+        }
     }
     fs::remove_dir_all(&stage)?;
     Ok(())

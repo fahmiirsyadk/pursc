@@ -66,7 +66,9 @@ pub unsafe extern "C-unwind" fn rt_uncaught(p: *const u8, n: u64) -> ! { effect:
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_throw(p: *const u8, n: u64) -> ! {
     let msg = string::new_str(&[std::slice::from_raw_parts(p, n as usize)]);
-    effect::throw(aff::rt_error(msg))
+    let err = aff::rt_error(msg);
+    dec(msg);
+    effect::throw(err)
 }
 
 #[no_mangle]

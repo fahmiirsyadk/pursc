@@ -114,7 +114,7 @@ pub unsafe extern "C-unwind" fn rt_process_chdir(dir: u64) -> u64 { effect(chdir
 
 extern "C-unwind" fn chdir_code(f: u64, _: u64) -> u64 {
     unsafe {
-        if let Err(e) = std::env::set_current_dir(std::ffi::OsStr::from_encoded_bytes_unchecked(&utf8(cap(f, 0)))) { uncaught(&e.to_string()) }
+        if let Err(e) = std::env::set_current_dir(std::ffi::OsStr::from_encoded_bytes_unchecked(&utf8(cap(f, 0)))) { throw(&e.to_string()) }
         UNIT
     }
 }

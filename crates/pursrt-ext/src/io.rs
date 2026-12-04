@@ -7,12 +7,20 @@ use crate::buffer::int_of;
 use crate::fs::{out_cell, path_of, Out};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
+use std::rc::Rc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+
+struct Sock {
+    r: Rc<Mutex<OwnedReadHalf>>,
+    w: Rc<Mutex<OwnedWriteHalf>>,
+}
 
 /// Sockets and listeners live here, not in a cell: a `Socket` or a `Listener` is the id of its entry.
-static mut SOCKETS: BTreeMap<i64, TcpStream> = BTreeMap::new();
-static mut LISTENERS: BTreeMap<i64, TcpListener> = BTreeMap::new();
+static mut SOCKETS: BTreeMap<i64, Sock> = BTreeMap::new();
+static mut LISTENERS: BTreeMap<i64, Rc<TcpListener>> = BTreeMap::new();
 static mut NEXT_ID: i64 = 0;
 
 unsafe fn next_id() -> i64 {
@@ -161,7 +169,12 @@ io_fn!(rt_io_connect, connect_code(host, port) {
     let addr = format!("{}:{}", text_of(host), int_of(port));
     async move {
         match TcpStream::connect(&addr).await {
-            Ok(s) => { let id = next_id(); SOCKETS.insert(id, s); Ok(Out::Int(id)) }
+            Ok(s) => {
+                let (r, w) = s.into_split();
+                let id = next_id();
+                SOCKETS.insert(id, Sock { r: Rc::new(Mutex::new(r)), w: Rc::new(Mutex::new(w)) });
+                Ok(Out::Int(id))
+            }
             Err(e) => Err(e.to_string()),
         }
     }
@@ -169,20 +182,22 @@ io_fn!(rt_io_connect, connect_code(host, port) {
 
 io_fn!(rt_io_send, send_code(sock, text) {
     let bytes = utf8(text).to_vec();
+    let w = SOCKETS.get(&int_of(sock)).map(|s| s.w.clone());
     async move {
-        match SOCKETS.get_mut(&int_of(sock)) {
+        match w {
             None => Err("socket is closed".to_string()),
-            Some(s) => s.write_all(&bytes).await.map(|_| Out::Unit).map_err(|e| e.to_string()),
+            Some(w) => w.lock().await.write_all(&bytes).await.map(|_| Out::Unit).map_err(|e| e.to_string()),
         }
     }
 });
 
 io_fn!(rt_io_receive, receive_code(sock, size) {
     let mut buf = vec![0u8; int_of(size).max(0) as usize];
+    let r = SOCKETS.get(&int_of(sock)).map(|s| s.r.clone());
     async move {
-        match SOCKETS.get_mut(&int_of(sock)) {
+        match r {
             None => Err("socket is closed".to_string()),
-            Some(s) => match s.read(&mut buf).await {
+            Some(r) => match r.lock().await.read(&mut buf).await {
                 Ok(n) => { buf.truncate(n); Ok(Out::Text(buf)) }
                 Err(e) => Err(e.to_string()),
             },
@@ -202,15 +217,16 @@ io_fn!(rt_io_close, close_code(sock) {
 io_fn!(rt_io_listen, listen_code(port) {
     async move {
         match TcpListener::bind(format!("127.0.0.1:{}", int_of(port))).await {
-            Ok(l) => { let id = next_id(); LISTENERS.insert(id, l); Ok(Out::Int(id)) }
+            Ok(l) => { let id = next_id(); LISTENERS.insert(id, Rc::new(l)); Ok(Out::Int(id)) }
             Err(e) => Err(e.to_string()),
         }
     }
 });
 
 io_fn!(rt_io_listener_port, listener_port_code(listener) {
+    let l = LISTENERS.get(&int_of(listener)).cloned();
     async move {
-        match LISTENERS.get(&int_of(listener)) {
+        match l {
             None => Err("listener is closed".to_string()),
             Some(l) => l.local_addr().map(|a| Out::Int(a.port() as i64)).map_err(|e| e.to_string()),
         }
@@ -218,11 +234,17 @@ io_fn!(rt_io_listener_port, listener_port_code(listener) {
 });
 
 io_fn!(rt_io_accept, accept_code(listener) {
+    let l = LISTENERS.get(&int_of(listener)).cloned();
     async move {
-        match LISTENERS.get(&int_of(listener)) {
+        match l {
             None => Err("listener is closed".to_string()),
             Some(l) => match l.accept().await {
-                Ok((s, _)) => { let id = next_id(); SOCKETS.insert(id, s); Ok(Out::Int(id)) }
+                Ok((s, _)) => {
+                    let (r, w) = s.into_split();
+                    let id = next_id();
+                    SOCKETS.insert(id, Sock { r: Rc::new(Mutex::new(r)), w: Rc::new(Mutex::new(w)) });
+                    Ok(Out::Int(id))
+                }
                 Err(e) => Err(e.to_string()),
             },
         }

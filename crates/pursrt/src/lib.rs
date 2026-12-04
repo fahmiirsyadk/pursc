@@ -219,17 +219,21 @@ pub unsafe fn stats_from_here() { BASE = (STATS, immortal_cells()) }
 
 /// With `PURSC_STATS` set, reports this process's cells (allocated, freed, live at exit) tagged with its pid.
 pub unsafe fn report_stats() {
+    use std::io::Write;
     if std::env::var_os("PURSC_STATS").is_none() { return }
     let (base, imm0) = BASE;
     let s = [STATS[0] - base[0], STATS[1] - base[1], STATS[2] - base[2]];
     let imm = immortal_cells() as i64 - imm0 as i64;
     let live = s[1] as i64 - s[2] as i64 - imm;
-    eprintln!("[pursc] pid={} cells allocated={} freed={} live at exit={live} (immortal {imm}, system allocations {}, caught throws {})", std::process::id(), s[1], s[2], s[0], effect::CAUGHT);
+    let line = format!("[pursc] pid={} cells allocated={} freed={} live at exit={live} (immortal {imm}, system allocations {}, caught throws {})\n", std::process::id(), s[1], s[2], s[0], effect::CAUGHT);
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
-extern "C" { fn pursc_main() -> u64; }
+#[cfg(not(test))]
+extern "C-unwind" { fn pursc_main() -> u64; }
 
 /// Runs the program on a thread with a large stack (deep non-tail recursion is common in FP).
+#[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     let t = std::thread::Builder::new().stack_size(1 << 30).spawn(|| unsafe { pursc_main(); aff::drive() });

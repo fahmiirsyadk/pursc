@@ -335,8 +335,11 @@ extern "C-unwind" fn cancel_k(c: u64, err: u64) -> u64 {
     }
 }
 
-extern "C-unwind" fn cancel_f(c: u64, _: u64) -> u64 {
-    unsafe { clo(cancel_eff, &[cap(c, 0)]).into_raw() }
+extern "C-unwind" fn cancel_f(c: u64, k: u64) -> u64 {
+    unsafe {
+        drop(Own(k));
+        clo(cancel_eff, &[cap(c, 0)]).into_raw()
+    }
 }
 
 extern "C-unwind" fn cancel_eff(c: u64, _: u64) -> u64 {
@@ -400,7 +403,10 @@ extern "C-unwind" fn seq_eff(c: u64, _: u64) -> u64 {
 extern "C-unwind" fn kill_all_eff(c: u64, _: u64) -> u64 {
     unsafe {
         let (err, sup, cb) = (cap(c, 0), cap(c, 1), cap(c, 2));
-        if num(sup, 2) == 0 { return run_eff(Own::share(cb)).into_raw() }
+        if num(sup, 2) == 0 {
+            run_eff(Own::share(cb));
+            return clo(non_canceler, &[]).into_raw();
+        }
         let st = node(BOX, [Own::int(0), nul()]);
         let snapshot = at(sup, 0);
         let mut l = snapshot.raw();
@@ -436,7 +442,7 @@ extern "C-unwind" fn kill_all_done(c: u64, unit: u64) -> u64 {
         put(st, 1, al_del(at(st, 1), fid));
         set_num(st, 0, num(st, 0) - 1);
         if tagof(result.raw()) == LEFT {
-            let e = at(result.raw(), 0);
+            let e = result.clone();
             spawn(async move {
                 tokio::time::sleep(Duration::ZERO).await;
                 exit_uncaught(&e)
@@ -479,19 +485,19 @@ extern "C-unwind" fn sup_fiber_eff(c: u64, _: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_make_supervised(_: u64, aff: u64) -> u64 { clo(sup_fiber_eff, &[aff]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_make_supervised(_: u64, aff: u64) -> u64 { clo(sup_fiber_eff, &[aff]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_kill_all(err: u64, sup: u64, cb: u64) -> u64 { clo(kill_all_eff, &[err, sup, cb]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_kill_all(err: u64, sup: u64, cb: u64) -> u64 { clo(kill_all_eff, &[err, sup, cb]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_par_map(f: u64, a: u64) -> u64 { node(PARMAP, [Own::share(f), Own::share(a), Own(EMPTY)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_par_map(f: u64, a: u64) -> u64 { node(PARMAP, [Own::share(f), Own::share(a), Own(EMPTY)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_par_apply(a: u64, b: u64) -> u64 { node(PARAPPLY, [Own::share(a), Own::share(b), Own(EMPTY)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_par_apply(a: u64, b: u64) -> u64 { node(PARAPPLY, [Own::share(a), Own::share(b), Own(EMPTY)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_par_alt(a: u64, b: u64) -> u64 { node(PARALT, [Own::share(a), Own::share(b), Own(EMPTY)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_par_alt(a: u64, b: u64) -> u64 { node(PARALT, [Own::share(a), Own::share(b), Own(EMPTY)]).into_raw() }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_aff_seq(par: u64) -> u64 { node(SEQ, [Own::share(par)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_aff_seq(par: u64) -> u64 { node(SEQ, [Own::share(par)]).into_raw() }

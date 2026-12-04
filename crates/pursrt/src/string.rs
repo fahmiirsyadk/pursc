@@ -106,8 +106,12 @@ pub(crate) unsafe fn array(xs: &[u64]) -> u64 {
 fn num(v: u64) -> i64 { v as i64 >> 1 }
 
 pub(crate) fn throw(msg: &str) -> ! {
-    eprintln!("[pursc] uncaught exception: {msg}");
-    std::process::exit(1)
+    unsafe {
+        let s = new_str(&[msg.as_bytes()]);
+        let err = crate::aff::rt_error(s);
+        dec(s);
+        crate::effect::throw(err)
+    }
 }
 
 /// `just x` or `nothing`, where `just` and `nothing` are borrowed.

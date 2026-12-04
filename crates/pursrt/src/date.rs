@@ -87,3 +87,19 @@ pub unsafe extern "C-unwind" fn rt_calc_diff(y1: u64, m1: u64, d1: u64, y2: u64,
     *p.add(1) = (((a - b) * 86_400_000) as f64).to_bits();
     p as u64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn civil_roundtrip_and_normalization() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(1969, 12, 31), -1);
+        for (y, m, d) in [(1970, 1, 1), (1969, 12, 31), (2000, 2, 29), (1900, 3, 1), (2024, 2, 29), (0, 1, 1)] {
+            assert_eq!(civil_from_days(days_from_civil(y, m, d)), (y, m, d));
+        }
+        assert_eq!(civil_from_days(days_from_civil(2024, 13, 1)), (2025, 1, 1));
+        assert_eq!(civil_from_days(days_from_civil(2024, 2, 30)), (2024, 3, 1));
+    }
+}

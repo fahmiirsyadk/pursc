@@ -650,7 +650,7 @@ impl Lw {
     }
 
     fn resolve_global(&mut self, k: &str, args: Vec<Ex>) -> Result<Ex> {
-        if let (true, [Ex::Lit(Lit::Num(x))]) = (k.starts_with("Data.Ring.negate<"), args.as_slice()) { return Ok(Ex::Lit(Lit::Num(-x))) }
+        if let (true, [Ex::Lit(Lit::Num(x))]) = (k == "Data.Ring.negate<Data.Ring.ringNumber>", args.as_slice()) { return Ok(Ex::Lit(Lit::Num(-x))) }
         match self.kind(k) {
             Kind::Val if !self.busy(k) => {
                 if let G::Alias(a) = self.global(k)? { return self.resolve(&rebuild(a, args)) }
@@ -1206,18 +1206,21 @@ impl Lw {
                     }
                 }
             }
-            for ((n, e, rec), f) in group.iter().zip(funs) {
+            let fn_group: Vec<(String, Ex)> = group.iter().zip(&funs).filter_map(|((n, _, _), f)| f.as_ref().map(|x| (n.clone(), x.clone()))).collect();
+            if !fn_group.is_empty() {
+                let lfns = self.lift(&fn_group, group[0].2, &env, b)?;
+                for ((n, _), l) in fn_group.iter().zip(lfns) { env.insert(n.clone(), Local::Fn(l)); }
+            }
+            for ((n, e, _), f) in group.iter().zip(funs) {
+                if f.is_some() { continue }
                 if let Some(&v) = cells.get(n) {
                     let k = self.label(BOX);
                     let x = self.val(e, &env, b)?;
-                    b.push((v, Rhs::Set(v, k, x)));
+                    let _ = self.bind(b, Rhs::Set(v, k, x));
                     continue;
                 }
-                let l = match f {
-                    Some(f) => Local::Fn(self.lift(&[(n.clone(), f)], *rec, &env, b)?.remove(0)),
-                    None => Local::Val(self.val(e, &env, b)?),
-                };
-                env.insert(n.clone(), l);
+                let v = self.val(e, &env, b)?;
+                env.insert(n.clone(), Local::Val(v));
             }
         }
         Ok(env)

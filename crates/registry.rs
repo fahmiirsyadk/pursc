@@ -54,6 +54,8 @@ tags! {
     FINALIZED = 0xFFEC
     JOIN = 0xFFED
     /// `Data.String.Regex` cells, from fancy-regex, and the `par.rs` combinators' cells (see regex.rs and aff/par.rs).
+    /// `EMIT` is used by `pursrt-ext` for `Node.EventEmitter` and file streams.
+    EMIT = 0xFFB7
     REGEX = 0xFFB8
     PARMAP = 0xFFB9
     PARAPPLY = 0xFFBA

@@ -526,7 +526,7 @@ impl Cg<'_, '_> {
                 let one = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
                 self.b.ins().brif(one, uniq, &[], shared, &[]);
                 self.b.switch_to_block(uniq);
-                for i in (0..*nf).filter(|i| !kept.iter().any(|(_, k)| k == i) && mask >> i & 1 == 0) {
+                for i in (0..*nf).filter(|i| !kept.iter().any(|(_, k)| k == i) && (*i >= 64 || (mask >> i) & 1 == 0)) {
                     let f = self.b.ins().load(I64, F, xv, 8 + 8 * i as i32);
                     self.dec(f);
                 }

@@ -123,7 +123,10 @@ pub unsafe extern "C-unwind" fn rt_ref_new(v: u64, _: u64) -> u64 {
 pub unsafe extern "C-unwind" fn rt_ref_new_with_self(f: u64, _: u64) -> u64 {
     let p = rt_alloc(REF, 1);
     *p.add(1) = UNIT;
-    *p.add(1) = ap(f, p as u64);
+    let v = ap(f, p as u64);
+    let old = *p.add(1);
+    *p.add(1) = v;
+    dec(old);
     p as u64
 }
 

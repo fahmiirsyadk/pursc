@@ -12,7 +12,7 @@ flowchart LR
   X[pursrt-ext: Rust staticlib, only if a Node or HTTP foreign is reached] --> G
 ```
 
-`purs` stays the frontend: it handles parsing, type checking and CoreFn output. Everything after that is about 2,700 lines of Rust in three crates:
+`purs` stays the frontend: it handles parsing, type checking and CoreFn output. Everything after that is about 11,400 lines of Rust in three crates:
 
 | Crate / file | Job |
 |---|---|
@@ -24,7 +24,7 @@ flowchart LR
 | [pursc/src/foreign/](../crates/pursc/src/foreign/) | The foreign imports, one file per area: `core` (Booleans, coercions, shims), `number`, `string`, `array`, `effect`, `aff` (Aff, exceptions, `Partial`), `node`, `buffer`, `fs`, `http`. `mod.rs` chains them in `lookup`, and each runtime import is an `Ext` entry in its area: name, symbol, arity, whether it also takes the labels of the records it reads, and the library that provides it. |
 | [crates/registry.rs](../crates/registry.rs) | Every heap tag and every record label whose number the runtime reads, shared by all three crates through `include!`, with compile-time checks that no tag or label repeats. |
 | [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, entry point and a 1 GB-stack main thread. |
-| [pursrt/src/string.rs](../crates/pursrt/src/string.rs), [array.rs](../crates/pursrt/src/array.rs), [number.rs](../crates/pursrt/src/number.rs), [effect.rs](../crates/pursrt/src/effect.rs), [aff.rs](../crates/pursrt/src/aff.rs), [date.rs](../crates/pursrt/src/date.rs) | The language's own foreigns: UTF-8 strings, arrays, Int and Number, `Effect` with console output, `Aff` with its fiber run loop, event loop and timers, and `Data.Date`/`Data.DateTime`'s calendar arithmetic. |
+| [pursrt/src/string.rs](../crates/pursrt/src/string.rs), [array.rs](../crates/pursrt/src/array.rs), [number.rs](../crates/pursrt/src/number.rs), [effect.rs](../crates/pursrt/src/effect.rs), [aff.rs](../crates/pursrt/src/aff.rs), [date.rs](../crates/pursrt/src/date.rs) | The language's own foreigns: Latin-1 (`STR`) / UTF-16 (`WSTR`) strings, arrays, Int and Number, `Effect` with console output, `Aff` with its fiber run loop, event loop and timers, and `Data.Date`/`Data.DateTime`'s calendar arithmetic. |
 | [pursrt/src/abi.rs](../crates/pursrt/src/abi.rs) | The C ABI the external libraries build on, and nothing else new. |
 | [pursrt-ext/src/sys.rs](../crates/pursrt-ext/src/sys.rs) | The same ABI, declared by hand: the external library depends on no Rust crate of the core. |
 | [pursrt-ext/src/](../crates/pursrt-ext/src/) | The libraries a program links only when it uses them: `node` (path, process, `EventEmitter`), `buffer`, `fs`, `stream` (file streams), `io` (`Pursc.IO`) and `http`. |
@@ -86,7 +86,7 @@ Every value is one 64-bit word:
 | Constructor | tag = constructor index, fields = arguments. A type with one constructor and one field has no cell at all: the constructor is its field, and a pattern on it binds the scrutinee. |
 | Closure `0xFFFF` | `[code address][captured values…]` |
 | Record `0xFFFE` | `[label, value]` pairs. An accessor first probes the slot where its label was last found, then scans inline. |
-| String `0xFFFD` | `[length][capacity][UTF-8 bytes]` |
+| String `0xFFFD` / `0xFFFB` | `[length][capacity][units…]` (`STR` = one-byte Latin-1, `WSTR` = UTF-16 code units) |
 | Array `0xFFFC` | `[length][elements…]` |
 | Number `0xFFD0` | `[f64 bits]`, raw, never counted |
 | Error `0xFFD1` | `[message string]` |
@@ -159,8 +159,8 @@ There is no garbage collector. `rc.rs` places every `dup` and `drop` at compile 
 - **Reference counts.** Runtime code holds owned references in `Own`, which releases on drop. A closure's code receives
   its argument owned, so a code that ignores the argument must release it. That was the one leak found while
   building this, and `--checked` builds catch it.
-- **Numbers.** A Number is a boxed f64 cell, not an immediate, so every Int stays a tagged word. Only literals and
-  `delay` are supported; arithmetic on Number is a compile error.
+- **Numbers.** A Number is a boxed f64 cell, not an immediate, so every Int stays a tagged word.
+- **Streams & emitters.** `pursrt-ext` implements `Node.EventEmitter` and file streams with the `EMIT` tag (`0xFFB7`), registered in `crates/registry.rs`, and uses `pursrt`'s event loop via `rt_spawn` / `rt_block_on`.
 
 ## Files, sockets and the standard streams
 
@@ -233,9 +233,9 @@ The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load 
 
 ## Known gaps
 
-- **Fields are untyped.** A constructor field holds a tagged word, so an Int in a field is untagged on each load. RBTree still takes about 1.9x purust's wall time: most of its instructions are in `balance`'s pattern tests, which a decision-tree match compiler would share.
+- **Fields are untyped.** A constructor field holds a tagged word, so an Int in a field is untagged on each load. RBTree still takes about 1.9x purust's wall time: most of its instructions are in `balance`'s pattern tests, which are inlined four times into `ins`.
 - **Workers share nothing.** Each worker is single-threaded with its own heap, so any state a handler keeps lives in one process. A shared-state design comes next if a server needs one.
-- **Aff gaps.** `parallel` and `sequential` (`ParAff`), `supervise`, and `onComplete` are not implemented, so reachable use is a compile error. Async work started before `serve` with more than one worker is refused, because the event loop would be shared across the fork.
+- **Aff gaps.** `onComplete` is not implemented (nothing reachable reads it), so reachable use is a compile error. Async work started before `serve` with more than one worker is refused, because the event loop would be shared across the fork.
 - **Cycles leak.** Reference counting frees no cycle. `Ref.newWithSelf` builds one, so the refs test leaves 2 cells live at exit; that is intentional and the only cycle the corpus makes.
 - **A caught exception leaks the cells its frames owned.** `throwException` unwinds with a Rust panic through generated frames, whose `.eh_frame` Cranelift now writes, and `catchException`, `try` and `Test.Assert.checkThrows` catch it. The frames a throw skips run no cleanup, so the cells they owned stay allocated; a `--checked` build reports them as live at exit, with the count of caught throws beside it, and the corpus labels such a row "after K caught throws". `Aff`'s error channel (`throwError`, `attempt`) does not unwind and does not leak, so a long-running program should raise errors in `Aff` rather than throw them.
 - **Records by name.** `Record.Unsafe` looks names up in a table of the program's labels, which the compiler writes at the end of lowering, so a name the program never uses cannot be added to a record.

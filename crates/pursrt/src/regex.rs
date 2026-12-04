@@ -393,7 +393,7 @@ unsafe fn replace_with(rx: u64, h: &Haystack, mut piece: impl FnMut(&Caps, &mut 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_new(left: u64, right: u64, s1: u64, s2: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_regex_new(left: u64, right: u64, s1: u64, s2: u64) -> u64 {
     match compile(units(s1).to_vec(), parse_flags(&units(s2).to_vec())) {
         Ok(i) => {
             let p = rt_alloc(REGEX, 2);
@@ -410,10 +410,10 @@ pub unsafe extern "C" fn rt_regex_new(left: u64, right: u64, s1: u64, s2: u64) -
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_source(rx: u64) -> u64 { from_units(&source_text(&pattern(rx).source)) }
+pub unsafe extern "C-unwind" fn rt_regex_source(rx: u64) -> u64 { from_units(&source_text(&pattern(rx).source)) }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_show(rx: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_regex_show(rx: u64) -> u64 {
     let c = pattern(rx);
     let flags: String = FLAG_CHARS.iter().filter(|(bit, _)| c.flags & bit != 0).map(|&(_, ch)| ch).collect();
     let text = format!("/{}/{flags}", String::from_utf16_lossy(&source_text(&c.source)));
@@ -421,7 +421,7 @@ pub unsafe extern "C" fn rt_regex_show(rx: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_flags(rx: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_regex_flags(rx: u64) -> u64 {
     let c = pattern(rx);
     let p = rt_alloc(REC, 12);
     for (k, &(label, bit)) in FLAG_LABELS.iter().enumerate() {
@@ -432,7 +432,7 @@ pub unsafe extern "C" fn rt_regex_flags(rx: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_test(rx: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_regex_test(rx: u64, s: u64) -> u64 {
     let saved = last_index(rx);
     let found = exec(rx, &Haystack::new(units(s).to_vec())).is_some();
     set_last_index(rx, saved);
@@ -440,7 +440,7 @@ pub unsafe extern "C" fn rt_regex_test(rx: u64, s: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_match(just: u64, nothing: u64, rx: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_regex_match(just: u64, nothing: u64, rx: u64, s: u64) -> u64 {
     let h = Haystack::new(units(s).to_vec());
     let found = matches(rx, &h);
     let whole = pattern(rx).flags & G != 0;
@@ -454,7 +454,7 @@ pub unsafe extern "C" fn rt_regex_match(just: u64, nothing: u64, rx: u64, s: u64
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_replace(rx: u64, rep: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_regex_replace(rx: u64, rep: u64, s: u64) -> u64 {
     let h = Haystack::new(units(s).to_vec());
     let rep = units(rep).to_vec();
     let names = pattern(rx).names.clone();
@@ -462,7 +462,7 @@ pub unsafe extern "C" fn rt_regex_replace(rx: u64, rep: u64, s: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_replace_by(just: u64, nothing: u64, rx: u64, f: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_regex_replace_by(just: u64, nothing: u64, rx: u64, f: u64, s: u64) -> u64 {
     let h = Haystack::new(units(s).to_vec());
     let out = replace_with(rx, &h, |caps, out| {
         let (a, b) = caps[0].unwrap_or((0, 0));
@@ -477,7 +477,7 @@ pub unsafe extern "C" fn rt_regex_replace_by(just: u64, nothing: u64, rx: u64, f
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_search(just: u64, nothing: u64, rx: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_regex_search(just: u64, nothing: u64, rx: u64, s: u64) -> u64 {
     let h = Haystack::new(units(s).to_vec());
     let saved = last_index(rx);
     set_last_index(rx, 0);
@@ -489,7 +489,7 @@ pub unsafe extern "C" fn rt_regex_search(just: u64, nothing: u64, rx: u64, s: u6
 /// String.prototype.split through a sticky copy of the regex: the next match is the leftmost one at or after `q`,
 /// and an empty match at the previous piece's end steps over one unit, as the spec's splitter does.
 #[no_mangle]
-pub unsafe extern "C" fn rt_regex_split(rx: u64, s: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_regex_split(rx: u64, s: u64) -> u64 {
     let c = pattern(rx);
     let h = Haystack::new(units(s).to_vec());
     let n = h.units.len();

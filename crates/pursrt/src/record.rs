@@ -7,7 +7,11 @@ use crate::string::utf8;
 unsafe fn pairs<'a>(p: *mut u64) -> &'a [u64] { std::slice::from_raw_parts(p.add(1), fields(p)) }
 
 unsafe fn label(name: u64, table: u64) -> Option<u64> {
-    pairs(table as *mut u64).chunks_exact(2).find(|c| utf8(c[0]) == utf8(name)).map(|c| c[1])
+    let want = utf8(name);
+    if let Some(l) = pairs(table as *mut u64).chunks_exact(2).find(|c| utf8(c[0]) == want).map(|c| c[1]) {
+        return Some(l);
+    }
+    EXTRA.iter().position(|k| k.as_slice() == &*want).map(|i| imm((1 << 40) + i as i64))
 }
 
 unsafe fn record(kv: &[u64]) -> u64 {
@@ -99,7 +103,7 @@ unsafe fn set_borrowed(kv: &mut Vec<u64>, l: u64, v: u64) {
 
 /// `Record.Builder.copyRecord`: a shallow copy of a borrowed record.
 #[no_mangle]
-pub unsafe extern "C" fn rt_builder_copy(r: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_builder_copy(r: u64) -> u64 {
     let mut kv = vec![];
     for c in pairs(r as *mut u64).chunks_exact(2) {
         kv.extend([c[0], c[1]]);
@@ -110,7 +114,7 @@ pub unsafe extern "C" fn rt_builder_copy(r: u64) -> u64 {
 
 /// `Record.Builder.unsafeInsert` on an owned record: in place when it is unique and the label is present.
 #[no_mangle]
-pub unsafe extern "C" fn rt_builder_insert(name: u64, a: u64, r: u64, table: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_builder_insert(name: u64, a: u64, r: u64, table: u64) -> u64 {
     let l = label_or_new(name, table);
     let p = r as *mut u64;
     if *(p as *mut u32) == 1 {
@@ -129,7 +133,7 @@ pub unsafe extern "C" fn rt_builder_insert(name: u64, a: u64, r: u64, table: u64
 /// `Record.Builder.unsafeModify` on an owned record: the field's value goes to `f` and its result is stored, in
 /// place when the record is unique and the label is present. A missing field is `f undefined`, as in JS.
 #[no_mangle]
-pub unsafe extern "C" fn rt_builder_modify(name: u64, f: u64, r: u64, table: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_builder_modify(name: u64, f: u64, r: u64, table: u64) -> u64 {
     let l = label_or_new(name, table);
     let p = r as *mut u64;
     if *(p as *mut u32) == 1 {
@@ -153,7 +157,7 @@ pub unsafe extern "C" fn rt_builder_modify(name: u64, f: u64, r: u64, table: u64
 
 /// `Record.Builder.unsafeDelete` on an owned record.
 #[no_mangle]
-pub unsafe extern "C" fn rt_builder_delete(name: u64, r: u64, table: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_builder_delete(name: u64, r: u64, table: u64) -> u64 {
     let l = label_or_new(name, table);
     let mut kv = open(r);
     if let Some(i) = at(&kv, l) {
@@ -166,7 +170,7 @@ pub unsafe extern "C" fn rt_builder_delete(name: u64, r: u64, table: u64) -> u64
 /// `Record.Builder.unsafeRename` on an owned record, as JS does it: `to` is set to `from`'s value (undefined when
 /// `from` is missing), then `from` is deleted, so renaming a field to its own name removes it.
 #[no_mangle]
-pub unsafe extern "C" fn rt_builder_rename(from: u64, to: u64, r: u64, table: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_builder_rename(from: u64, to: u64, r: u64, table: u64) -> u64 {
     let (a, b) = (label_or_new(from, table), label_or_new(to, table));
     let mut kv = open(r);
     let v = at(&kv, a).map_or(UNIT, |i| kv[i + 1]);
@@ -180,7 +184,7 @@ pub unsafe extern "C" fn rt_builder_rename(from: u64, to: u64, r: u64, table: u6
 
 /// `unsafeUnionFn r1 r2`: the fields of `r2`, overridden by those of `r1`, as a new record.
 #[no_mangle]
-pub unsafe extern "C" fn rt_record_union(r1: u64, r2: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_record_union(r1: u64, r2: u64) -> u64 {
     let mut kv = vec![];
     for c in pairs(r2 as *mut u64).chunks_exact(2) { set_borrowed(&mut kv, c[0], c[1]) }
     for c in pairs(r1 as *mut u64).chunks_exact(2) { set_borrowed(&mut kv, c[0], c[1]) }

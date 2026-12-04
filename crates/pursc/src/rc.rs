@@ -262,7 +262,8 @@ impl Rc {
                 if owned.contains(&x) { out } else { T::Dup(x, bx(out)) }
             }
             T::Tail(mut r) => {
-                let (cons, _) = self.uses(&r);
+                let (cons, bor) = self.uses(&r);
+                debug_assert!(bor.is_empty(), "tail rhs must not borrow operands");
                 let live: S = cons.iter().copied().collect();
                 let reuse = match &r {
                     Rhs::Alloc(_, a) => owned.iter().copied().find(|d| !live.contains(d) && ctx.cells.get(d).map(|c| c.1) == Some(a.len() as u16)),
@@ -347,5 +348,94 @@ fn assign_rhs(r: &mut Rhs, tok: V, nf: u16) -> Option<bool> {
         Rhs::Alloc(tag, a) if a.len() == nf as usize => { *r = Rhs::AllocAt(tok, *tag, std::mem::take(a)); Some(true) }
         Rhs::Block(t) => Some(assign(t, tok, nf)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corefn::{Ex, Lit, Module};
+    use crate::repr;
+
+    fn collect_defs(t: &T, defs: &mut Vec<V>) {
+        match t {
+            T::Let(v, r, b) => {
+                defs.push(*v);
+                if let Rhs::Block(bt) = r { collect_defs(bt, defs); }
+                collect_defs(b, defs);
+            }
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_defs(b, defs),
+            T::Tail(Rhs::Block(bt)) => collect_defs(bt, defs),
+            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { collect_defs(a, defs); collect_defs(b, defs); }
+            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+        }
+    }
+
+    fn set_results_are_dropped(t: &T) -> bool {
+        match t {
+            T::Let(lhs, Rhs::Set(..), b) => matches!(&**b, T::Drop(d, _) if d == lhs) && set_results_are_dropped(b),
+            T::Let(_, r, b) => (match r { Rhs::Block(bt) => set_results_are_dropped(bt), _ => true }) && set_results_are_dropped(b),
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => set_results_are_dropped(b),
+            T::Tail(Rhs::Block(bt)) => set_results_are_dropped(bt),
+            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => set_results_are_dropped(a) && set_results_are_dropped(b),
+            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => true,
+        }
+    }
+
+    #[test]
+    fn rec_value_ssa_and_rc() {
+        let main_expr = Ex::Let(
+            vec![(
+                "go".into(),
+                Ex::App(
+                    Box::new(Ex::Global("Main.Pair".into())),
+                    Box::new(Ex::Abs("_".into(), Box::new(Ex::Var("go".into())))),
+                ),
+                true,
+            )],
+            Box::new(Ex::Var("go".into())),
+        );
+        let mods = vec![Module {
+            name: "Main".into(),
+            decls: vec![
+                ("Pair".into(), Ex::Ctor("Pair".into(), "Pair".into(), 2)),
+                ("main".into(), main_expr),
+            ],
+            foreign: vec![],
+        }];
+        let prog = lower(&mods, false).expect("lower");
+        let repr = repr::analyze(&prog);
+        let mut rc = Rc::new(prog.nvars, repr, &prog.funcs);
+        let funcs: Vec<Func> = prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect();
+        for f in &funcs {
+            let mut defs = vec![];
+            collect_defs(&f.body, &mut defs);
+            let uniq: HashSet<V> = defs.iter().copied().collect();
+            assert_eq!(defs.len(), uniq.len(), "duplicate variable binding in {}", f.name);
+            assert!(set_results_are_dropped(&f.body), "Set result not dropped in {}", f.name);
+        }
+    }
+
+    #[test]
+    fn mixed_rec_group_lowers() {
+        // let rec f = \x -> g x; v = Pair v 1; g = \x -> v in f 0
+        let main_expr = Ex::Let(
+            vec![
+                ("f".into(), Ex::Abs("x".into(), Box::new(Ex::App(Box::new(Ex::Var("g".into())), Box::new(Ex::Var("x".into()))))), true),
+                ("v".into(), Ex::App(Box::new(Ex::App(Box::new(Ex::Global("Main.Pair".into())), Box::new(Ex::Var("v".into())))), Box::new(Ex::Lit(Lit::Int(1)))), true),
+                ("g".into(), Ex::Abs("x".into(), Box::new(Ex::Var("v".into()))), true),
+            ],
+            Box::new(Ex::App(Box::new(Ex::Var("f".into())), Box::new(Ex::Lit(Lit::Int(0))))),
+        );
+        let mods = vec![Module {
+            name: "Main".into(),
+            decls: vec![
+                ("Pair".into(), Ex::Ctor("Pair".into(), "Pair".into(), 2)),
+                ("main".into(), main_expr),
+            ],
+            foreign: vec![],
+        }];
+        let prog = lower(&mods, false).expect("mixed rec group should lower");
+        assert!(!prog.funcs.is_empty());
     }
 }

@@ -3,17 +3,28 @@
 use crate::pkg::{self, Lock, manifest::{self, Manifest}, purs};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::{fs, path::{Path, PathBuf}, process::Command};
+use std::{collections::HashSet, fs, path::{Path, PathBuf}, process::Command};
 
 pub const COMMANDS: [&str; 6] = ["init", "install", "build", "run", "test", "check"];
 
-const USAGE: &str = "usage: pursc <init|install|build|check|run|test> [--release] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [dir]|install|build|check|run|test> [--release] [-o <dir>] [-- args]";
 
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let dir = std::env::current_dir()?;
+    if cmd == "init" {
+        let target = match args {
+            [] => dir,
+            [d] if !d.starts_with('-') => {
+                let p = dir.join(d);
+                fs::create_dir_all(&p)?;
+                p
+            }
+            _ => bail!(USAGE),
+        };
+        return init(&target);
+    }
     let (out, rest) = parse(args)?;
     match cmd {
-        "init" => init(&dir),
         "install" => {
             let m = manifest::load(&dir)?;
             let lock = pkg::install(&dir, &m, &pkg::home()?)?;
@@ -27,7 +38,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         "build" => {
             let p = Project::open(&dir)?;
             let out_dir = p.compile(false)?;
-            let mains = with_main(&dir.join("src"), &out_dir)?;
+            let mains = with_main(&dir, &dir.join("src"), &out_dir)?;
             link(&out_dir, &out.unwrap_or_else(|| dir.join("bin")), &mains)
         }
         "run" => {
@@ -120,31 +131,36 @@ fn init(dir: &Path) -> Result<()> {
 }
 
 /// Module names of `.purs` files under `src` that define a `main`, read from their CoreFn in `out`.
-fn with_main(src: &Path, out: &Path) -> Result<Vec<String>> {
+fn with_main(dir: &Path, src: &Path, out: &Path) -> Result<Vec<String>> {
     #[derive(Deserialize)]
-    struct Module { decls: Vec<Decl> }
+    #[serde(rename_all = "camelCase")]
+    struct Module { module_name: Vec<String>, module_path: String, decls: Vec<Decl> }
     #[derive(Deserialize)]
     struct Decl { identifier: Option<String>, #[serde(default)] binds: Vec<Decl> }
+    let src_files = purs_files(src)?;
     let mut mains = vec![];
-    for module in modules(src, src)? {
-        let corefn: Module = serde_json::from_slice(&fs::read(out.join(&module).join("corefn.json"))?)?;
+    for entry in fs::read_dir(out)? {
+        let path = entry?.path().join("corefn.json");
+        if !path.is_file() { continue }
+        let corefn: Module = serde_json::from_slice(&fs::read(&path)?)?;
+        let Ok(mod_path) = fs::canonicalize(dir.join(&corefn.module_path)) else { continue };
+        if !src_files.contains(&mod_path) { continue }
         let defines_main = corefn.decls.iter().any(|d| d.identifier.as_deref() == Some("main") || d.binds.iter().any(|b| b.identifier.as_deref() == Some("main")));
-        if defines_main { mains.push(module) }
+        if defines_main { mains.push(corefn.module_name.join(".")) }
     }
+    mains.sort();
     Ok(mains)
 }
 
-fn modules(root: &Path, dir: &Path) -> Result<Vec<String>> {
-    let mut found = vec![];
+fn purs_files(dir: &Path) -> Result<HashSet<PathBuf>> {
+    let mut found = HashSet::new();
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
-            found.extend(modules(root, &path)?);
+            found.extend(purs_files(&path)?);
         } else if path.extension().is_some_and(|e| e == "purs") {
-            let name = path.strip_prefix(root)?.with_extension("");
-            found.push(name.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("."));
+            found.insert(fs::canonicalize(path)?);
         }
     }
-    found.sort();
     Ok(found)
 }

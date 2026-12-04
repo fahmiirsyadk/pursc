@@ -196,7 +196,14 @@ async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<
     let (status, headers, out) = if server.asynchronous {
         match unsafe { call_async(&server, method, path, &body) } {
             Ok(out) => out,
-            Err(rx) => rx.await.unwrap_or((500, vec![], b"Internal Server Error".to_vec())),
+            Err((id, rx)) => {
+                struct DropResponder(i64);
+                impl Drop for DropResponder {
+                    fn drop(&mut self) { unsafe { RESPONDERS.remove(&self.0); } }
+                }
+                let _guard = DropResponder(id);
+                rx.await.unwrap_or((500, vec![], b"Internal Server Error".to_vec()))
+            }
         }
     } else {
         unsafe { call(&server, method, path, &body) }
@@ -229,7 +236,7 @@ unsafe fn call(server: &Server, method: &str, path: &str, body: &[u8]) -> Out {
 
 /// Runs the handler with a respond callback. A handler that answers before it returns gives its response
 /// directly; otherwise the response comes later, and the connection waits for it.
-unsafe fn call_async(server: &Server, method: &str, path: &str, body: &[u8]) -> Result<Out, oneshot::Receiver<Out>> {
+unsafe fn call_async(server: &Server, method: &str, path: &str, body: &[u8]) -> Result<Out, (i64, oneshot::Receiver<Out>)> {
     let req = request_record(method, path, body);
     let id = NEXT_ID + 1;
     NEXT_ID = id;
@@ -243,7 +250,7 @@ unsafe fn call_async(server: &Server, method: &str, path: &str, body: &[u8]) -> 
         _ => {
             let (tx, rx) = oneshot::channel();
             RESPONDERS.insert(id, Responder::Waiting(tx));
-            Err(rx)
+            Err((id, rx))
         }
     }
 }
@@ -341,8 +348,13 @@ fn drain_pool() {
 /// that fails before it answers is replaced by a new connection.
 async fn fetch_text(url: &str) -> Result<Vec<u8>, String> {
     let rest = url.strip_prefix("http://").ok_or("only http:// URLs are supported")?;
-    let (host, path) = rest.split_once('/').map_or((rest, "/".to_string()), |(h, p)| (h, format!("/{p}")));
-    let addr = if host.contains(':') { host.to_string() } else { format!("{host}:80") };
+    let (host, path) = match rest.find(['/', '?']) {
+        Some(i) if rest.as_bytes()[i] == b'?' => (&rest[..i], format!("/{}", &rest[i..])),
+        Some(i) => (&rest[..i], rest[i..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    let has_port = if let Some(after) = host.strip_prefix('[') { after.contains("]:") } else { host.contains(':') };
+    let addr = if has_port { host.to_string() } else { format!("{host}:80") };
     if let Some(mut sender) = idle(&addr) {
         if let Ok(res) = get(&mut sender, host, &path).await { return body(&addr, sender, res).await }
     }

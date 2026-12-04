@@ -6,7 +6,7 @@ use super::*;
 const BUSY: u64 = imm(1);
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_lazy_defer(thunk: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_lazy_defer(thunk: u64) -> u64 {
     inc(thunk);
     let p = rt_alloc(LAZY, 2);
     *p.add(1) = thunk;
@@ -15,7 +15,7 @@ pub unsafe extern "C" fn rt_lazy_defer(thunk: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rt_lazy_force(l: u64) -> u64 {
+pub unsafe extern "C-unwind" fn rt_lazy_force(l: u64) -> u64 {
     let p = l as *mut u64;
     match *p.add(1) {
         BUSY => crate::string::throw("Data.Lazy.force: the thunk forces its own Lazy."),

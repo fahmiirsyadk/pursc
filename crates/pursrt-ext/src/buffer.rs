@@ -64,7 +64,7 @@ pub(crate) fn encoding(name: &[u8]) -> Enc {
         b"hex" => Enc::Hex,
         b"base64" => Enc::Base64,
         b"base64url" => Enc::Base64Url,
-        _ => uncaught("Unknown encoding"),
+        _ => throw("Unknown encoding"),
     }
 }
 
@@ -176,16 +176,18 @@ fn width(base: &[u8]) -> usize {
         b"UInt16" | b"Int16" => 2,
         b"UInt32" | b"Int32" | b"Float" => 4,
         b"Double" => 8,
-        _ => uncaught("unknown numeric buffer type"),
+        _ => throw("unknown numeric buffer type"),
     }
 }
 
-fn bounds(off: usize, w: usize, len: usize) -> usize {
-    if off + w > len { uncaught("The value of \"offset\" is out of range") }
-    off
+fn bounds(off: i64, w: usize, len: usize) -> usize {
+    if off < 0 || (off as usize).checked_add(w).is_none_or(|e| e > len) {
+        throw("The value of \"offset\" is out of range")
+    }
+    off as usize
 }
 
-unsafe fn read_num(name: &[u8], b: &[u8], off: usize) -> f64 {
+unsafe fn read_num(name: &[u8], b: &[u8], off: i64) -> f64 {
     let (base, le) = num_type(name);
     let w = width(base);
     let off = bounds(off, w, b.len());
@@ -203,7 +205,7 @@ unsafe fn read_num(name: &[u8], b: &[u8], off: usize) -> f64 {
     }
 }
 
-fn write_num(name: &[u8], b: &mut [u8], value: f64, off: usize) {
+fn write_num(name: &[u8], b: &mut [u8], value: f64, off: i64) {
     let (base, le) = num_type(name);
     let w = width(base);
     let off = bounds(off, w, b.len());
@@ -236,7 +238,7 @@ unsafe fn copy_range(src: u64, start: i64, end: i64, targ: u64, at: i64) -> u64 
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_buffer_alloc(size: u64) -> u64 { zeros(int_of(size) as usize) }
+pub unsafe extern "C-unwind" fn rt_buffer_alloc(size: u64) -> u64 { zeros(int_of(size).max(0) as usize) }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_buffer_from_array(arr: u64) -> u64 { new_buf(&[&elems_bytes(arr)]) }
@@ -260,7 +262,7 @@ pub unsafe extern "C-unwind" fn rt_buffer_eq(a: u64, b: u64) -> u64 { if data(a)
 pub unsafe extern "C-unwind" fn rt_buffer_compare(a: u64, b: u64) -> u64 { ord(data(a).cmp(data(b))) }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_buffer_read(name: u64, off: u64, b: u64) -> u64 { num(read_num(&utf8(name), data(b), int_of(off) as usize)) }
+pub unsafe extern "C-unwind" fn rt_buffer_read(name: u64, off: u64, b: u64) -> u64 { num(read_num(&utf8(name), data(b), int_of(off))) }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_buffer_read_string(enc: u64, start: u64, end: u64, b: u64) -> u64 {
@@ -305,7 +307,7 @@ pub unsafe extern "C-unwind" fn rt_buffer_concat(arr: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_buffer_concat_to_length(arr: u64, total: u64) -> u64 {
     let mut all: Vec<u8> = elems(arr).iter().flat_map(|&b| data(b).iter().copied()).collect();
-    all.resize(int_of(total) as usize, 0);
+    all.resize(int_of(total).max(0) as usize, 0);
     new_buf(&[&all])
 }
 
@@ -323,14 +325,14 @@ crate::effect_fn!(rt_buffer_compare_parts, compare_parts_code(src, target, ts, t
     ord(s[ss..se.max(ss)].cmp(&t[ts..te.max(ts)]))
 });
 
-crate::effect_fn!(rt_buffer_alloc_unsafe_slow, alloc_unsafe_slow_code(size) { zeros(int_of(size) as usize) });
+crate::effect_fn!(rt_buffer_alloc_unsafe_slow, alloc_unsafe_slow_code(size) { zeros(int_of(size).max(0) as usize) });
 
-crate::effect_fn!(rt_buffer_alloc_unsafe, alloc_unsafe_code(size) { zeros(int_of(size) as usize) });
+crate::effect_fn!(rt_buffer_alloc_unsafe, alloc_unsafe_code(size) { zeros(int_of(size).max(0) as usize) });
 
 crate::effect_fn!(rt_buffer_freeze, freeze_code(b) { new_buf(&[data(b)]) });
 
 crate::effect_fn!(rt_buffer_write, write_code(name, value, off, b) {
-    write_num(&utf8(name), data_mut(b), num_of(value), int_of(off) as usize);
+    write_num(&utf8(name), data_mut(b), num_of(value), int_of(off));
     UNIT
 });
 
@@ -379,7 +381,7 @@ crate::effect_fn!(rt_buffer_swap64, swap64_code(b) { swap(b, 8) });
 
 unsafe fn swap(b: u64, w: usize) -> u64 {
     let d = data_mut(b);
-    if d.len() % w != 0 { uncaught(&format!("Buffer size must be a multiple of {}-bits", 8 * w)) }
+    if d.len() % w != 0 { throw(&format!("Buffer size must be a multiple of {}-bits", 8 * w)) }
     for chunk in d.chunks_exact_mut(w) { chunk.reverse() }
     inc(b);
     b
@@ -394,7 +396,7 @@ crate::effect_fn!(rt_buffer_transcode, transcode_code(b, from, to) {
         Enc::Utf16Le => units.iter().flat_map(|u| u.to_le_bytes()).collect(),
         Enc::Ascii => units.iter().map(|&u| if u <= 0x7F { u as u8 } else { b'?' }).collect(),
         Enc::Latin1 => units.iter().map(|&u| if u <= 0xFF { u as u8 } else { b'?' }).collect(),
-        Enc::Hex | Enc::Base64 | Enc::Base64Url => uncaught("transcode: unsupported encoding"),
+        Enc::Hex | Enc::Base64 | Enc::Base64Url => throw("transcode: unsupported encoding"),
     };
     new_buf(&[&out])
 });

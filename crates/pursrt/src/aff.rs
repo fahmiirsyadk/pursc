@@ -111,6 +111,7 @@ pub fn block_on<F: Future>(fut: F) -> F::Output {
 }
 
 /// Runs the event loop until no spawned task is pending. The program calls this after `main`.
+#[cfg_attr(test, allow(dead_code))]
 pub fn drive() {
     if let Some(l) = unsafe { LOOP.as_ref() } {
         l.local.block_on(&l.rt, async { while l.tasks.get() > 0 { l.idle.notified().await } });

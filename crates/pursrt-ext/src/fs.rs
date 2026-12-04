@@ -26,7 +26,7 @@ unsafe fn flag(r: u64, label: u64) -> bool { field(r, label).is_some_and(|v| v =
 
 /// The bytes a write stores: a string in the `encoding` option (UTF-8 by default), or a buffer as it is.
 unsafe fn payload(v: u64, opts: u64) -> Vec<u8> {
-    if tag(v as *mut u64) == STR {
+    if v & 1 == 1 || matches!(tag(v as *mut u64), STR | WSTR) {
         let enc = field(opts, label::ENCODING).map_or(encoding(b"utf8"), |e| encoding(&utf8(e)));
         encode(&utf8(v), enc)
     } else {
@@ -218,7 +218,7 @@ fn run(job: Job) -> Result<Out, String> {
             fs::copy(path_of(&from), path_of(&to)).map(|_| Out::Unit).map_err(|e| io_msg(e, "copyfile", &from))
         }
         Job::Truncate(p, len) => {
-            OpenOptions::new().write(true).open(path_of(&p)).and_then(|f| f.set_len(len as u64)).map(|_| Out::Unit).map_err(|e| io_msg(e, "open", &p))
+            OpenOptions::new().write(true).open(path_of(&p)).and_then(|f| f.set_len(len.max(0) as u64)).map(|_| Out::Unit).map_err(|e| io_msg(e, "open", &p))
         }
         Job::Chmod(p, mode) => {
             let bits = u32::from_str_radix(&String::from_utf8_lossy(&mode), 8).map_err(|_| "invalid mode".to_string())?;
@@ -288,21 +288,28 @@ unsafe fn sync(job: Job) -> u64 {
     }
 }
 
-/// The buffer bytes a `read` fills or a `write` drains: `length` bytes from `offset`, clamped to the buffer.
-unsafe fn span<'a>(buf: u64, off: u64, len: u64) -> &'a mut [u8] {
-    let d = data_mut(buf);
+/// `(offset, length)` clamped to `buf`'s bounds.
+unsafe fn span_bounds(buf: u64, off: u64, len: u64) -> (usize, usize) {
+    let d = data(buf);
     let off = (int_of(off).max(0) as usize).min(d.len());
     let len = (int_of(len).max(0) as usize).min(d.len() - off);
-    &mut d[off..off + len]
+    (off, len)
 }
 
-/// Copies a read's bytes into the caller's buffer and gives the count, as `read` does.
-unsafe fn fill(buf: u64, o: Out) -> u64 {
+/// The buffer bytes a `read` fills or a `write` drains: `length` bytes from `offset`, clamped to the buffer.
+unsafe fn span<'a>(buf: u64, off: u64, len: u64) -> &'a mut [u8] {
+    let (off, len) = span_bounds(buf, off, len);
+    &mut data_mut(buf)[off..off + len]
+}
+
+/// Copies a read's bytes into the caller's buffer at `off` and gives the count, as `read` does.
+unsafe fn fill(buf: u64, off: usize, o: Out) -> u64 {
     match o {
         Out::Buf(b) => {
             let d = data_mut(buf);
-            let n = b.len().min(d.len());
-            d[..n].copy_from_slice(&b[..n]);
+            let off = off.min(d.len());
+            let n = b.len().min(d.len() - off);
+            d[off..off + n].copy_from_slice(&b[..n]);
             imm(n as i64)
         }
         _ => unreachable!("read result"),
@@ -320,20 +327,21 @@ struct Done {
     out: Result<Out, String>,
     cb: u64,
     buf: u64,
+    off: usize,
     /// Arguments the callback takes after the error: one for a `Callback`, none for `access`'s `Nullable Error`.
     arity: u8,
 }
 
-static mut QUEUE: Option<Sender<(Job, u64, u64, u8)>> = None;
+static mut QUEUE: Option<Sender<(Job, u64, u64, usize, u8)>> = None;
 static mut RESULTS_RX: Option<tokio::sync::mpsc::UnboundedReceiver<Done>> = None;
 static mut OUTSTANDING: usize = 0;
 static mut DISPATCHING: bool = false;
 
 /// Runs `job` off the program's thread, then calls `cb` with its value, or with the error it failed with. A `read`
-/// names the buffer it fills in `buf`, and `arity` is the number of arguments the callback takes after the error.
+/// names the buffer it fills in `buf` at `off`, and `arity` is the number of arguments the callback takes after the error.
 /// Jobs run one at a time in the order they were issued, so their callbacks come back in that order and a program's
 /// output is the same on every run.
-unsafe fn queue(job: Job, cb: u64, buf: u64, arity: u8) {
+unsafe fn queue(job: Job, cb: u64, buf: u64, off: usize, arity: u8) {
     match QUEUE {
         Some(ref tx) => {
             if !DISPATCHING {
@@ -344,23 +352,23 @@ unsafe fn queue(job: Job, cb: u64, buf: u64, arity: u8) {
             inc(cb);
             if buf != 0 { inc(buf) }
             OUTSTANDING += 1;
-            let _ = tx.send((job, cb, buf, arity));
+            let _ = tx.send((job, cb, buf, off, arity));
         }
         None => {
-            let (tx, rx) = channel::<(Job, u64, u64, u8)>();
+            let (tx, rx) = channel::<(Job, u64, u64, usize, u8)>();
             let (rtx, rrx) = unbounded_channel::<Done>();
             QUEUE = Some(tx);
             RESULTS_RX = Some(rrx);
             std::thread::spawn(move || worker(rx, rtx));
-            queue(job, cb, buf, arity);
+            queue(job, cb, buf, off, arity);
         }
     }
 }
 
 /// The thread that runs the jobs. It holds no PureScript value: a callback is only carried, never touched.
-fn worker(rx: std::sync::mpsc::Receiver<(Job, u64, u64, u8)>, tx: UnboundedSender<Done>) {
-    for (job, cb, buf, arity) in rx {
-        if tx.send(Done { out: run(job), cb, buf, arity }).is_err() { return }
+fn worker(rx: std::sync::mpsc::Receiver<(Job, u64, u64, usize, u8)>, tx: UnboundedSender<Done>) {
+    for (job, cb, buf, off, arity) in rx {
+        if tx.send(Done { out: run(job), cb, buf, off, arity }).is_err() { return }
     }
 }
 
@@ -370,7 +378,7 @@ async fn dispatch(mut rx: tokio::sync::mpsc::UnboundedReceiver<Done>) {
         unsafe {
             OUTSTANDING -= 1;
             let (e, v) = match d.out {
-                Ok(o) if d.buf != 0 => { let n = fill(d.buf, o); dec(d.buf); (NULLISH, n) }
+                Ok(o) if d.buf != 0 => { let n = fill(d.buf, d.off, o); dec(d.buf); (NULLISH, n) }
                 Ok(o) => (NULLISH, out_cell(o)),
                 Err(m) => { if d.buf != 0 { dec(d.buf) } (err_cell(&m), NULLISH) }
             };
@@ -405,7 +413,7 @@ crate::effect_fn!(rt_fs_unlink, unlink_code(p) { sync(Job::Unlink(utf8(p).to_vec
 
 crate::effect_fn!(rt_fs_rename, rename_code(from, to) { sync(Job::Rename(utf8(from).to_vec(), utf8(to).to_vec())) });
 
-crate::effect_fn!(rt_fs_rmdir, rmdir_code(p) { sync(Job::Rmdir(utf8(p).to_vec())) });
+crate::effect_fn!(rt_fs_rmdir, rmdir_code(p, _opts) { sync(Job::Rmdir(utf8(p).to_vec())) });
 
 crate::effect_fn!(rt_fs_rm, rm_code(p, opts) { sync(Job::Rm(utf8(p).to_vec(), flag(opts, label::FORCE), flag(opts, label::RECURSIVE))) });
 
@@ -422,8 +430,8 @@ crate::effect_fn!(rt_fs_mkdtemp, mkdtemp_code(prefix, enc) { sync(Job::Mkdtemp(u
 crate::effect_fn!(rt_fs_open, open_code(p, flags, mode) { sync(Job::Open(utf8(p).to_vec(), utf8(flags).to_vec(), pos_of(mode))) });
 
 crate::effect_fn!(rt_fs_read, read_code(fd, buf, off, len, pos) {
-    let len = span(buf, off, len).len();
-    match run(Job::Read(fd_of(fd), len, pos_of(pos))) { Ok(o) => fill(buf, o), Err(m) => throw(&m) }
+    let (off, len) = span_bounds(buf, off, len);
+    match run(Job::Read(fd_of(fd), len, pos_of(pos))) { Ok(o) => fill(buf, off, o), Err(m) => throw(&m) }
 });
 
 crate::effect_fn!(rt_fs_write, write_code(fd, buf, off, len, pos) {
@@ -437,144 +445,144 @@ crate::effect_fn!(rt_fs_close, close_code(fd) { sync(Job::Close(fd_of(fd))) });
 
 crate::effect_fn!(rt_fs_link, link_code(src, dst) { sync(Job::Link(utf8(src).to_vec(), utf8(dst).to_vec())) });
 
-crate::effect_fn!(rt_fs_symlink, symlink_code(src, dst) { sync(Job::Symlink(utf8(src).to_vec(), utf8(dst).to_vec())) });
+crate::effect_fn!(rt_fs_symlink, symlink_code(src, dst, _ty) { sync(Job::Symlink(utf8(src).to_vec(), utf8(dst).to_vec())) });
 
 crate::effect_fn!(rt_fs_readlink, readlink_code(p) { sync(Job::Readlink(utf8(p).to_vec())) });
 
-crate::effect_fn!(rt_fs_realpath, realpath_code(p) { sync(Job::Realpath(utf8(p).to_vec())) });
+crate::effect_fn!(rt_fs_realpath, realpath_code(p, _cache) { sync(Job::Realpath(utf8(p).to_vec())) });
 
 crate::effect_fn!(rt_fs_chown, chown_code(p, uid, gid) { sync(Job::Chown(utf8(p).to_vec(), int_of(uid), int_of(gid))) });
 
 crate::effect_fn!(rt_fs_utimes, utimes_code(p, atime, mtime) { sync(Job::Utimes(utf8(p).to_vec(), int_of(atime), int_of(mtime))) });
 
 crate::effect_fn!(rt_fs_async_read_file, async_read_file_code(p, opts, cb) {
-    queue(Job::ReadFile(utf8(p).to_vec(), enc_of(opts)), cb, 0, 2);
+    queue(Job::ReadFile(utf8(p).to_vec(), enc_of(opts)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_write_file, async_write_file_code(p, v, opts, cb) {
-    queue(Job::WriteFile(utf8(p).to_vec(), payload(v, opts)), cb, 0, 2);
+    queue(Job::WriteFile(utf8(p).to_vec(), payload(v, opts)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_append_file, async_append_file_code(p, v, opts, cb) {
-    queue(Job::AppendFile(utf8(p).to_vec(), payload(v, opts)), cb, 0, 2);
+    queue(Job::AppendFile(utf8(p).to_vec(), payload(v, opts)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_access, async_access_code(p, mode, cb) {
-    queue(Job::Access(utf8(p).to_vec(), int_of(mode)), cb, 0, 1);
+    queue(Job::Access(utf8(p).to_vec(), int_of(mode)), cb, 0, 0, 1);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_copy_file, async_copy_file_code(from, to, mode, cb) {
-    queue(Job::CopyFile(utf8(from).to_vec(), utf8(to).to_vec(), int_of(mode)), cb, 0, 2);
+    queue(Job::CopyFile(utf8(from).to_vec(), utf8(to).to_vec(), int_of(mode)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_mkdtemp, async_mkdtemp_code(prefix, enc, cb) {
-    queue(Job::Mkdtemp(utf8(prefix).to_vec(), encoding(&utf8(enc))), cb, 0, 2);
+    queue(Job::Mkdtemp(utf8(prefix).to_vec(), encoding(&utf8(enc))), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_rename, async_rename_code(from, to, cb) {
-    queue(Job::Rename(utf8(from).to_vec(), utf8(to).to_vec()), cb, 0, 2);
+    queue(Job::Rename(utf8(from).to_vec(), utf8(to).to_vec()), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_truncate, async_truncate_code(p, len, cb) {
-    queue(Job::Truncate(utf8(p).to_vec(), int_of(len)), cb, 0, 2);
+    queue(Job::Truncate(utf8(p).to_vec(), int_of(len)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_chown, async_chown_code(p, uid, gid, cb) {
-    queue(Job::Chown(utf8(p).to_vec(), int_of(uid), int_of(gid)), cb, 0, 2);
+    queue(Job::Chown(utf8(p).to_vec(), int_of(uid), int_of(gid)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_chmod, async_chmod_code(p, mode, cb) {
-    queue(Job::Chmod(utf8(p).to_vec(), utf8(mode).to_vec()), cb, 0, 2);
+    queue(Job::Chmod(utf8(p).to_vec(), utf8(mode).to_vec()), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_stat, async_stat_code(p, cb) {
-    queue(Job::Stat(utf8(p).to_vec(), true), cb, 0, 2);
+    queue(Job::Stat(utf8(p).to_vec(), true), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_lstat, async_lstat_code(p, cb) {
-    queue(Job::Stat(utf8(p).to_vec(), false), cb, 0, 2);
+    queue(Job::Stat(utf8(p).to_vec(), false), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_link, async_link_code(src, dst, cb) {
-    queue(Job::Link(utf8(src).to_vec(), utf8(dst).to_vec()), cb, 0, 2);
+    queue(Job::Link(utf8(src).to_vec(), utf8(dst).to_vec()), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_symlink, async_symlink_code(src, dst, _ty, cb) {
-    queue(Job::Symlink(utf8(src).to_vec(), utf8(dst).to_vec()), cb, 0, 2);
+    queue(Job::Symlink(utf8(src).to_vec(), utf8(dst).to_vec()), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_readlink, async_readlink_code(p, cb) {
-    queue(Job::Readlink(utf8(p).to_vec()), cb, 0, 2);
+    queue(Job::Readlink(utf8(p).to_vec()), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_realpath, async_realpath_code(p, _cache, cb) {
-    queue(Job::Realpath(utf8(p).to_vec()), cb, 0, 2);
+    queue(Job::Realpath(utf8(p).to_vec()), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_unlink, async_unlink_code(p, cb) {
-    queue(Job::Unlink(utf8(p).to_vec()), cb, 0, 2);
+    queue(Job::Unlink(utf8(p).to_vec()), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_rmdir, async_rmdir_code(p, _opts, cb) {
-    queue(Job::Rmdir(utf8(p).to_vec()), cb, 0, 2);
+    queue(Job::Rmdir(utf8(p).to_vec()), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_rm, async_rm_code(p, opts, cb) {
-    queue(Job::Rm(utf8(p).to_vec(), flag(opts, label::FORCE), flag(opts, label::RECURSIVE)), cb, 0, 2);
+    queue(Job::Rm(utf8(p).to_vec(), flag(opts, label::FORCE), flag(opts, label::RECURSIVE)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_mkdir, async_mkdir_code(p, opts, cb) {
-    queue(Job::Mkdir(utf8(p).to_vec(), flag(opts, label::RECURSIVE)), cb, 0, 2);
+    queue(Job::Mkdir(utf8(p).to_vec(), flag(opts, label::RECURSIVE)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_readdir, async_readdir_code(p, cb) {
-    queue(Job::Readdir(utf8(p).to_vec()), cb, 0, 2);
+    queue(Job::Readdir(utf8(p).to_vec()), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_utimes, async_utimes_code(p, atime, mtime, cb) {
-    queue(Job::Utimes(utf8(p).to_vec(), int_of(atime), int_of(mtime)), cb, 0, 2);
+    queue(Job::Utimes(utf8(p).to_vec(), int_of(atime), int_of(mtime)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_open, async_open_code(p, flags, mode, cb) {
-    queue(Job::Open(utf8(p).to_vec(), utf8(flags).to_vec(), pos_of(mode)), cb, 0, 2);
+    queue(Job::Open(utf8(p).to_vec(), utf8(flags).to_vec(), pos_of(mode)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_write, async_write_code(fd, buf, off, len, pos, cb) {
-    queue(Job::Write(fd_of(fd), span(buf, off, len).to_vec(), pos_of(pos)), cb, 0, 2);
+    queue(Job::Write(fd_of(fd), span(buf, off, len).to_vec(), pos_of(pos)), cb, 0, 0, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_read, async_read_code(fd, buf, off, len, pos, cb) {
-    let len = span(buf, off, len).len();
-    queue(Job::Read(fd_of(fd), len, pos_of(pos)), cb, buf, 2);
+    let (off, len) = span_bounds(buf, off, len);
+    queue(Job::Read(fd_of(fd), len, pos_of(pos)), cb, buf, off, 2);
     UNIT
 });
 
 crate::effect_fn!(rt_fs_async_close, async_close_code(fd, cb) {
-    queue(Job::Close(fd_of(fd)), cb, 0, 2);
+    queue(Job::Close(fd_of(fd)), cb, 0, 0, 2);
     UNIT
 });
 

@@ -33,10 +33,9 @@ unsafe fn listeners(e: u64) -> *mut u64 { field(e, 0) as *mut u64 }
 pub(crate) unsafe fn emit(e: u64, name: &[u8]) {
     let l = listeners(e);
     let n = *l.add(1) as usize;
-    let cbs: Vec<u64> = (0..n).step_by(2).filter(|&i| &utf8(*l.add(2 + i))[..] == name).map(|i| *l.add(3 + i)).collect();
+    let cbs: Vec<Own> = (0..n).step_by(2).filter(|&i| &utf8(*l.add(2 + i))[..] == name).map(|i| Own::share(*l.add(3 + i))).collect();
     for cb in cbs {
-        inc(cb);
-        dec(rt_apply(cb, UNIT));
+        dec(rt_apply(cb.into_raw(), UNIT));
     }
 }
 
@@ -61,7 +60,8 @@ crate::effect_fn!(rt_ee_on, ee_on_code(e, name, cb) {
 crate::effect_fn!(rt_ee_off, ee_off_code(e, name, cb) {
     let old = listeners(e);
     let n = *old.add(1) as usize;
-    let at = (0..n).step_by(2).filter(|&i| *old.add(2 + i) == name && *old.add(3 + i) == cb).next_back();
+    let want = utf8(name);
+    let at = (0..n).step_by(2).filter(|&i| &utf8(*old.add(2 + i))[..] == &*want && *old.add(3 + i) == cb).next_back();
     match at {
         None => UNIT,
         Some(at) => {
@@ -88,15 +88,22 @@ crate::effect_fn!(rt_stream_pipe, stream_pipe_code(r, w) {
     spawn(async move {
         let rf = int_of(field(r.raw(), 3)) as i32;
         let wf = int_of(field(w.raw(), 3)) as i32;
+        if rf < 0 || wf < 0 { return }
         put(r.raw(), 3, imm(-1));
         put(w.raw(), 3, imm(-1));
-        let mut src = std::fs::File::from_raw_fd(rf);
-        let mut dst = std::fs::File::from_raw_fd(wf);
-        if let Err(e) = std::io::copy(&mut src, &mut dst) { throw(&format!("{e}, pipe")) }
-        drop(src);
-        drop(dst);
-        emit(w.raw(), b"finish");
-        emit(r.raw(), b"end");
+        let res = tokio::task::spawn_blocking(move || {
+            let mut src = std::fs::File::from_raw_fd(rf);
+            let mut dst = std::fs::File::from_raw_fd(wf);
+            std::io::copy(&mut src, &mut dst)
+        }).await;
+        match res {
+            Ok(Ok(_)) => {
+                emit(w.raw(), b"finish");
+                emit(r.raw(), b"end");
+            }
+            Ok(Err(e)) => eprintln!("[pursc] pipe error: {e}"),
+            Err(e) => eprintln!("[pursc] pipe task failed: {e}"),
+        }
     });
     UNIT
 });

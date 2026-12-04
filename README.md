@@ -50,9 +50,7 @@ cd .. && target/release/pursc init hello && cd hello
 ../../target/release/pursc run        # builds and runs src/Main.purs
 ```
 
-The commands are `pursc init`, `install`, `build [--release] [-o dir]`, `check`, `run [-- args]` and `test`. `PURSC_HOME` moves the cache, and `PURSC_PURS` uses a local `purs` instead of the managed one.
-
-The commands are `pursc init`, `install`, `build [--release] [-o dir]`, `check`, `run [-- args]` and `test`. `PURSC_HOME` moves the cache, and `PURSC_PURS` uses a local `purs` instead of the managed one. Compiler flags: `--time` prints phase timings, `--dump-ir` prints the IR after the reference-counting pass, and `--checked` routes every allocation through the runtime so that `PURSC_STATS=1` reports the cells still live at exit.
+The commands are `pursc init [dir]`, `install`, `build [--release] [-o dir]`, `check`, `run [-- args]` and `test`. `PURSC_HOME` moves the cache, and `PURSC_PURS` uses a local `purs` instead of the managed one. Compiler flags: `--time` prints phase timings, `--dump-ir` prints the IR after the reference-counting pass, and `--checked` routes every allocation through the runtime so that `PURSC_STATS=1` reports the cells still live at exit.
 
 ## Development
 

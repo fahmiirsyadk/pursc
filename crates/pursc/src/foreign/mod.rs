@@ -51,3 +51,17 @@ pub fn lookup(k: &str) -> Option<Fx> {
 }
 
 pub fn shim(k: &str) -> Option<Ex> { core::shim(k).or_else(|| number::shim(k)).or_else(|| array::shim(k)).or_else(|| string::shim(k)).or_else(|| effect::shim(k)) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn no_duplicate_foreign_names() {
+        let mut seen = HashSet::new();
+        for e in exts() {
+            assert!(seen.insert(e.0), "duplicate foreign entry {}", e.0);
+        }
+    }
+}

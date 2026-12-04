@@ -16,18 +16,10 @@ mod registry {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../registry.rs"));
 }
 
-pub(crate) use registry::label;
+pub(crate) use registry::{label, ARR, BUF, EMIT, ERR, NUM, REC, STR, WSTR};
 
 pub(crate) use sys::*;
 
-/// Tags of record cells (`[label, value]` pairs), arrays, one-byte strings, buffers and boxed Numbers.
-pub(crate) const REC: u64 = 0xFFFE;
-pub(crate) const ARR: u64 = 0xFFFC;
-pub(crate) const STR: u64 = 0xFFFD;
-pub(crate) const BUF: u64 = 0xFFF3;
-pub(crate) const ERR: u64 = 0xFFD1;
-pub(crate) const EMIT: u64 = 0xFFB7;
-pub(crate) const NUM: u64 = 0xFFD0;
 pub(crate) const TRUE: u64 = 3;
 pub(crate) const FALSE: u64 = 1;
 pub(crate) const UNIT: u64 = 1;
