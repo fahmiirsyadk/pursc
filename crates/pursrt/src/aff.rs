@@ -720,8 +720,7 @@ pub unsafe extern "C-unwind" fn rt_unsafe_partial(f: u64) -> u64 { inc(f); rt_ap
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_crash_with(msg: u64) -> u64 {
-    eprintln!("[pursc] {}", text(msg));
-    std::process::exit(1)
+    crate::effect::throw(rt_error(msg))
 }
 
 #[no_mangle]

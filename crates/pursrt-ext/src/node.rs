@@ -131,4 +131,65 @@ extern "C-unwind" fn exit_code(f: u64, _: u64) -> u64 { unsafe { std::process::e
 pub unsafe extern "C-unwind" fn rt_process_pid() -> u64 { imm(std::process::id() as i64) }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_process_platform() -> u64 { new_str(&[b"linux"]) }
+pub unsafe extern "C-unwind" fn rt_process_ppid() -> u64 { imm(libc::getppid() as i64) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_platform() -> u64 {
+    let name: &[u8] = if cfg!(target_os = "macos") {
+        b"darwin"
+    } else if cfg!(target_os = "windows") {
+        b"win32"
+    } else if cfg!(target_os = "freebsd") {
+        b"freebsd"
+    } else {
+        b"linux"
+    };
+    new_str(&[name])
+}
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_get_env() -> u64 { effect(get_env_code, &[]) }
+
+extern "C-unwind" fn get_env_code(_: u64, _: u64) -> u64 {
+    unsafe {
+        let mut pairs = Vec::new();
+        for (k, v) in std::env::vars_os() {
+            pairs.push(new_str(&[&k.into_encoded_bytes()]));
+            pairs.push(new_str(&[&v.into_encoded_bytes()]));
+        }
+        rt_obj_new(pairs.as_ptr(), (pairs.len() / 2) as u64)
+    }
+}
+
+crate::effect_fn!(rt_process_set_env, set_env_code(key, val) {
+    let k = std::ffi::OsString::from_encoded_bytes_unchecked(utf8(key).to_vec());
+    let v = std::ffi::OsString::from_encoded_bytes_unchecked(utf8(val).to_vec());
+    std::env::set_var(k, v);
+    UNIT
+});
+
+crate::effect_fn!(rt_process_unset_env, unset_env_code(key) {
+    let k = std::ffi::OsString::from_encoded_bytes_unchecked(utf8(key).to_vec());
+    std::env::remove_var(k);
+    UNIT
+});
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_exec_path() -> u64 { effect(exec_path_code, &[]) }
+
+extern "C-unwind" fn exec_path_code(_: u64, _: u64) -> u64 {
+    unsafe {
+        let exe = std::env::current_exe().map(|e| e.into_os_string().into_vec()).unwrap_or_default();
+        new_str(&[&exe])
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_argv0() -> u64 { effect(argv0_code, &[]) }
+
+extern "C-unwind" fn argv0_code(_: u64, _: u64) -> u64 {
+    unsafe {
+        let arg0 = std::env::args_os().next().map(|a| a.into_vec()).unwrap_or_default();
+        new_str(&[&arg0])
+    }
+}

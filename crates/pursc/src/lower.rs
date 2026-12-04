@@ -594,7 +594,7 @@ impl Lw {
                     r = self.resolve(&float(r))?;
                 }
                 let ar = arity(&r);
-                if self.inline(&r) { G::Alias(r) }
+                if self.inline(&r) && !self.mentions_busy(&r) { G::Alias(r) }
                 else if self.is_const(&r)? { G::Const(r) }
                 else if self.specs.contains(k) { G::Alias(r) }
                 else if ar > 0 && matches!(r, Ex::Abs(..)) {
@@ -611,6 +611,23 @@ impl Lw {
     }
 
     fn busy(&self, k: &str) -> bool { matches!(self.g.get(k), Some(G::Busy)) }
+
+    fn mentions_busy(&self, e: &Ex) -> bool {
+        match e {
+            Ex::Global(k) => self.busy(k),
+            Ex::App(f, a) => self.mentions_busy(f) || self.mentions_busy(a),
+            Ex::Abs(_, b) | Ex::Accessor(_, b) => self.mentions_busy(b),
+            Ex::Let(bs, b) => bs.iter().any(|(_, x, _)| self.mentions_busy(x)) || self.mentions_busy(b),
+            Ex::Case(ss, alts) => ss.iter().any(|s| self.mentions_busy(s)) || alts.iter().any(|a| match &a.body {
+                Body::Plain(x) => self.mentions_busy(x),
+                Body::Guarded(gs) => gs.iter().any(|(g, x)| self.mentions_busy(g) || self.mentions_busy(x)),
+            }),
+            Ex::Rec(fs) => fs.iter().any(|(_, x)| self.mentions_busy(x)),
+            Ex::Arr(es) => es.iter().any(|x| self.mentions_busy(x)),
+            Ex::Update(x, fs) => self.mentions_busy(x) || fs.iter().any(|(_, y)| self.mentions_busy(y)),
+            Ex::Lit(_) | Ex::Var(_) | Ex::Raw(_) | Ex::Ctor(..) => false,
+        }
+    }
 
     /// A constructor of a type with one constructor and one field: the value is the field, with no cell.
     fn wrap(&self, k: &str) -> bool { matches!((self.tags.get(k), self.family.get(k)), (Some(&(_, 1)), Some(&1))) }
@@ -1669,5 +1686,46 @@ impl Lw {
         let c = self.val(g, env, &mut b)?;
         let (then, els) = (self.tail(e, env, run)?, self.guards(rest, env, j, run)?);
         Ok(wrap(b, T::If(c, bx(then), bx(els))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_st_fn_5_to_10_lower() {
+        for n in 5..=10 {
+            let mut app = Ex::Global(format!("Control.Monad.ST.Uncurried.runSTFn{n}"));
+            let mut fn_body = Ex::Lit(Lit::Int(42));
+            for i in (0..n).rev() {
+                fn_body = Ex::Abs(format!("p{i}"), Box::new(fn_body));
+            }
+            app = Ex::App(Box::new(app), Box::new(fn_body));
+            for i in 0..n {
+                app = Ex::App(Box::new(app), Box::new(Ex::Lit(Lit::Int(i as i64))));
+            }
+            let mods = vec![
+                Module { name: "Control.Monad.ST.Uncurried".into(), decls: vec![], foreign: vec![format!("runSTFn{n}")] },
+                Module { name: "Main".into(), decls: vec![("main".into(), app)], foreign: vec![] },
+            ];
+            let prog = lower(&mods, false).expect("runSTFn5..10 should lower");
+            assert!(!prog.funcs.is_empty());
+        }
+    }
+
+    #[test]
+    fn cyclic_top_level_alias_lowers_to_cafs_without_overflow() {
+        let mods = vec![Module {
+            name: "Main".into(),
+            decls: vec![
+                ("a".into(), Ex::Global("Main.b".into())),
+                ("b".into(), Ex::Global("Main.a".into())),
+                ("main".into(), Ex::Global("Main.a".into())),
+            ],
+            foreign: vec![],
+        }];
+        let prog = lower(&mods, false).expect("cyclic alias should fall through to CAFs");
+        assert!(prog.ncafs >= 1);
     }
 }

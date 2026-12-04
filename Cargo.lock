@@ -674,6 +674,7 @@ dependencies = [
  "libc",
  "socket2",
  "tokio",
+ "ureq",
 ]
 
 [[package]]

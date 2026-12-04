@@ -25,6 +25,8 @@ extern "C-unwind" {
     pub fn rt_loop_started() -> u64;
     pub fn rt_spawn(fut: *mut u8);
     pub fn rt_block_on(fut: *mut u8);
+    pub fn rt_obj_new(pairs: *const u64, n_pairs: u64) -> u64;
+    pub fn rt_try_apply(f: u64, x: u64, out: *mut u64) -> u64;
 }
 
 /// Runs `fut` on the runtime's event loop, which the program does not leave while it is pending.

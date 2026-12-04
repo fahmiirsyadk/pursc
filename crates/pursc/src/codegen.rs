@@ -113,7 +113,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let id = m.declare_data(&format!("pursc_caf{i}"), Linkage::Local, true, false)?;
         let mut d = DataDescription::new();
         d.set_align(8);
-        d.define_zeroinit(8);
+        d.define(UNIT.to_le_bytes().into());
         m.define_data(id, &d)?;
         Ok(id)
     }).collect::<Result<Vec<_>>>()?;

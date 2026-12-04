@@ -53,6 +53,9 @@ tags! {
     FINALIZER = 0xFFEB
     FINALIZED = 0xFFEC
     JOIN = 0xFFED
+    /// `Foreign.Object` cells: `STO` wraps a mutable `OBJ`; `OBJ` stores `[n_pairs raw][k0, v0, ...]`.
+    STO = 0xFFB5
+    OBJ = 0xFFB6
     /// `Data.String.Regex` cells, from fancy-regex, and the `par.rs` combinators' cells (see regex.rs and aff/par.rs).
     /// `EMIT` is used by `pursrt-ext` for `Node.EventEmitter` and file streams.
     EMIT = 0xFFB7

@@ -14,6 +14,7 @@ pub mod lazy;
 pub mod node;
 pub mod nullable;
 pub mod number;
+pub mod object;
 pub mod record;
 pub mod regex;
 pub mod string;
@@ -30,7 +31,7 @@ pub type Ext = (&'static str, &'static str, usize, bool, Option<&'static str>);
 /// `http` and `Pursc.IO`.
 pub const LIB: Option<&'static str> = Some("pursrt-ext");
 
-const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, lazy::EXT, number::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
+const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, lazy::EXT, number::EXT, object::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
 
 /// The record argument an import consumes, if it does (see `record::CONSUMES`).
 pub fn consumed(i: usize) -> Option<usize> { record::CONSUMES.iter().find(|c| c.0 == ext(i).0).map(|c| c.1) }

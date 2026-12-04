@@ -86,3 +86,19 @@ pub unsafe extern "C-unwind" fn rt_spawn(fut: *mut u8) { aff::spawn(*Box::from_r
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_block_on(fut: *mut u8) { aff::block_on(*Box::from_raw(fut as *mut Pin<Box<dyn Future<Output = ()>>>)) }
+
+/// Builds an `OBJ` cell from `2 * n_pairs` owned `[key, value]` words.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_obj_new(pairs: *const u64, n_pairs: u64) -> u64 {
+    crate::object::new_obj(std::slice::from_raw_parts(pairs, 2 * n_pairs as usize))
+}
+
+/// Applies `f` to `x` inside `catching`: on success writes `*out` and returns 1, on thrown exception drops the
+/// error and returns 0.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_try_apply(f: u64, x: u64, out: *mut u64) -> u64 {
+    match effect::catching(|| crate::rt_apply(f, x)) {
+        Ok(v) => { *out = v; 1 }
+        Err(()) => { dec(effect::take_thrown()); 0 }
+    }
+}

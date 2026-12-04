@@ -58,8 +58,13 @@ fn main() -> Result<()> {
         ensure!(path.exists(), "{out} uses foreigns from {lib}, but {} is missing: build it with `cargo build --release`", path.display());
         libs.push(path);
     }
+    let link_flags: &[&str] = if cfg!(target_os = "macos") {
+        &["-o", out, "-Wl,-dead_strip"]
+    } else {
+        &["-o", out, "-s", "-no-pie", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
+    };
     let status = Command::new(std::env::var("CC").unwrap_or("cc".into()))
-        .arg(&obj_path).args(&libs).arg(&runtime).args(["-o", out, "-s", "-no-pie", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"])
+        .arg(&obj_path).args(&libs).arg(&runtime).args(link_flags)
         .status().context("running the system linker (cc)")?;
     std::fs::remove_file(&obj_path)?;
     if !status.success() { bail!("linking failed") }

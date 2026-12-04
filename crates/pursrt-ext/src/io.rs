@@ -18,10 +18,21 @@ struct Sock {
     w: Rc<Mutex<OwnedWriteHalf>>,
 }
 
-/// Sockets and listeners live here, not in a cell: a `Socket` or a `Listener` is the id of its entry.
+/// Sockets, listeners, and active task cancelers live here.
 static mut SOCKETS: BTreeMap<i64, Sock> = BTreeMap::new();
 static mut LISTENERS: BTreeMap<i64, Rc<TcpListener>> = BTreeMap::new();
+static mut CANCELERS: BTreeMap<i64, tokio::sync::oneshot::Sender<()>> = BTreeMap::new();
 static mut NEXT_ID: i64 = 0;
+
+extern "C-unwind" fn cancel_io_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        let cid = int_of(cap(f, 0));
+        if let Some(tx) = CANCELERS.remove(&cid) {
+            let _ = tx.send(());
+        }
+        UNIT
+    }
+}
 
 unsafe fn next_id() -> i64 {
     NEXT_ID += 1;
@@ -38,8 +49,8 @@ async fn blocking(f: impl FnOnce() -> Result<Out, String> + Send + 'static) -> R
     }
 }
 
-/// An IO foreign: `$name(args..., ok, err)` returns an Effect that runs `$body` on the event loop and calls `ok` with
-/// its value, or `err` with the message it failed with.
+/// An IO foreign: `$name(args..., ok, err)` returns an Effect that runs `$body` on the event loop, calls `ok` with
+/// its value or `err` with the failure message, and returns a canceler Effect.
 macro_rules! io_fn {
     ($name:ident, $code:ident() $body:expr) => {
         #[no_mangle]
@@ -48,11 +59,19 @@ macro_rules! io_fn {
         extern "C-unwind" fn $code(f: u64, _: u64) -> u64 {
             unsafe {
                 let (ok, err) = (Own::share(cap(f, 0)), Own::share(cap(f, 1)));
+                let cid = next_id();
+                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                CANCELERS.insert(cid, tx);
                 spawn(async move {
-                    let r = $body.await;
-                    report(ok, err, r);
+                    tokio::select! {
+                        r = $body => {
+                            CANCELERS.remove(&cid);
+                            report(ok, err, r);
+                        }
+                        _ = rx => {}
+                    }
                 });
-                UNIT
+                effect(cancel_io_code, &[imm(cid)])
             }
         }
     };
@@ -65,12 +84,22 @@ macro_rules! io_fn {
                 let mut _i = 0usize;
                 $(let $arg = cap(f, _i); inc($arg); _i += 1;)+
                 let (ok, err) = (Own::share(cap(f, _i)), Own::share(cap(f, _i + 1)));
+                let cid = next_id();
+                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                CANCELERS.insert(cid, tx);
                 spawn(async move {
-                    let r = $body.await;
-                    $(dec($arg);)+
-                    report(ok, err, r);
+                    tokio::select! {
+                        r = $body => {
+                            CANCELERS.remove(&cid);
+                            $(dec($arg);)+
+                            report(ok, err, r);
+                        }
+                        _ = rx => {
+                            $(dec($arg);)+
+                        }
+                    }
                 });
-                UNIT
+                effect(cancel_io_code, &[imm(cid)])
             }
         }
     };

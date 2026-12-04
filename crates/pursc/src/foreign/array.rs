@@ -76,13 +76,8 @@ pub fn foreign(k: &str) -> Option<Fx> {
 /// The ST runners of `Control.Monad.ST.Uncurried`: an ST action is a function of unit, so `runSTFnN f x..` is
 /// `\f x.. -> \u -> f x..`, and the uncurried foreign runs when the action does.
 pub fn shim(k: &str) -> Option<Ex> {
-    let n = match k {
-        "Control.Monad.ST.Uncurried.runSTFn1" => 1,
-        "Control.Monad.ST.Uncurried.runSTFn2" => 2,
-        "Control.Monad.ST.Uncurried.runSTFn3" => 3,
-        "Control.Monad.ST.Uncurried.runSTFn4" => 4,
-        _ => return None,
-    };
+    let n: usize = k.strip_prefix("Control.Monad.ST.Uncurried.runSTFn")?.parse().ok()?;
+    if !(1..=10).contains(&n) { return None }
     let names: Vec<String> = std::iter::once("f".to_string()).chain((0..n).map(|i| format!("x{i}"))).chain(std::iter::once("u".to_string())).collect();
     let body = (0..n).fold(Ex::Var("f".into()), |g, i| Ex::App(Box::new(g), Box::new(Ex::Var(format!("x{i}")))));
     Some(names.into_iter().rev().fold(body, |b, x| Ex::Abs(x, Box::new(b))))

@@ -13,6 +13,7 @@ mod effect;
 mod lazy;
 mod nullable;
 mod number;
+mod object;
 mod record;
 mod regex;
 mod string;
@@ -48,7 +49,7 @@ unsafe fn tag(p: *mut u64) -> u64 { (*p >> 32) & 0xFFFF }
 #[inline(always)]
 unsafe fn fields(p: *mut u64) -> usize {
     match tag(p) {
-        STR | WSTR | BUF | ARR | STA => wide_fields(p),
+        STR | WSTR | BUF | ARR | STA | OBJ => wide_fields(p),
         _ => (*p >> 48) as usize,
     }
 }
@@ -61,6 +62,7 @@ unsafe fn wide_fields(p: *mut u64) -> usize {
         STR | WSTR => 2 + ((1 + (tag(p) == WSTR) as usize) * *p.add(2) as usize).div_ceil(8),
         BUF => 1 + (*p.add(1) as usize).div_ceil(8),
         ARR => 1 + *p.add(1) as usize,
+        OBJ => 1 + 2 * *p.add(1) as usize,
         _ => 2 + *p.add(2) as usize,
     }
 }
@@ -69,7 +71,7 @@ unsafe fn wide_fields(p: *mut u64) -> usize {
 #[inline(always)]
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
     match tag(p) {
-        CLO | ARR => 2..=fields(p),
+        CLO | ARR | OBJ => 2..=fields(p),
         STR | WSTR | NUM | BUF | STA => leaf_children(p),
         _ => 1..=fields(p),
     }

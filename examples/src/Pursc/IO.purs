@@ -31,7 +31,7 @@ import Prelude
 
 import Data.Either (Either(..))
 import Effect (Effect)
-import Effect.Aff (Aff, makeAff, nonCanceler)
+import Effect.Aff (Aff, effectCanceler, makeAff)
 import Effect.Exception (error)
 
 -- | A connected TCP socket.
@@ -40,37 +40,37 @@ foreign import data Socket :: Type
 -- | A listening TCP socket.
 foreign import data Listener :: Type
 
-aff1 :: forall a x. (x -> (a -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit) -> x -> Aff a
+aff1 :: forall a x. (x -> (a -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)) -> x -> Aff a
 aff1 f x = makeAff \k -> do
-  f x (k <<< Right) (k <<< Left <<< error)
-  pure nonCanceler
+  cancel <- f x (k <<< Right) (k <<< Left <<< error)
+  pure (effectCanceler cancel)
 
-aff2 :: forall a x y. (x -> y -> (a -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit) -> x -> y -> Aff a
+aff2 :: forall a x y. (x -> y -> (a -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)) -> x -> y -> Aff a
 aff2 f x y = makeAff \k -> do
-  f x y (k <<< Right) (k <<< Left <<< error)
-  pure nonCanceler
+  cancel <- f x y (k <<< Right) (k <<< Left <<< error)
+  pure (effectCanceler cancel)
 
-foreign import readFileFx :: String -> (String -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import writeFileFx :: String -> String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import appendFileFx :: String -> String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import listDirectoryFx :: String -> (Array String -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import createDirectoryFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import createDirectoryRecursiveFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import removeFileFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import removeDirectoryFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import renameFx :: String -> String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import existsFx :: String -> (Boolean -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import writeStdoutFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import writeStderrFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import readStdinFx :: (String -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import connectFx :: String -> Int -> (Socket -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import sendFx :: Socket -> String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import receiveFx :: Socket -> Int -> (String -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import closeSocketFx :: Socket -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import listenFx :: Int -> (Listener -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import listenerPortFx :: Listener -> (Int -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import acceptFx :: Listener -> (Socket -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-foreign import closeListenerFx :: Listener -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
+foreign import readFileFx :: String -> (String -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import writeFileFx :: String -> String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import appendFileFx :: String -> String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import listDirectoryFx :: String -> (Array String -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import createDirectoryFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import createDirectoryRecursiveFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import removeFileFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import removeDirectoryFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import renameFx :: String -> String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import existsFx :: String -> (Boolean -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import writeStdoutFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import writeStderrFx :: String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import readStdinFx :: (String -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import connectFx :: String -> Int -> (Socket -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import sendFx :: Socket -> String -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import receiveFx :: Socket -> Int -> (String -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import closeSocketFx :: Socket -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import listenFx :: Int -> (Listener -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import listenerPortFx :: Listener -> (Int -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import acceptFx :: Listener -> (Socket -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+foreign import closeListenerFx :: Listener -> (Unit -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
 
 -- | The whole contents of a file, as UTF-8 text.
 readFile :: String -> Aff String
@@ -118,8 +118,8 @@ writeStderr = aff1 writeStderrFx
 -- | Everything on standard input, until its end.
 readStdin :: Aff String
 readStdin = makeAff \k -> do
-  readStdinFx (k <<< Right) (k <<< Left <<< error)
-  pure nonCanceler
+  cancel <- readStdinFx (k <<< Right) (k <<< Left <<< error)
+  pure (effectCanceler cancel)
 
 -- | Connects to `host`:`port`, which must be an address this machine can reach.
 connect :: String -> Int -> Aff Socket

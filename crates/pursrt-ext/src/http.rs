@@ -47,6 +47,7 @@ struct Server {
     served: Cell<u64>,
     open: Cell<usize>,
     max: u64,
+    max_body: usize,
     stop: Notify,
     asynchronous: bool,
 }
@@ -82,16 +83,18 @@ extern "C-unwind" fn serve_async_code(f: u64, _: u64) -> u64 {
 /// returns into the program. The parent is worker 0 and returns once every worker is reaped.
 unsafe fn serve(f: u64, asynchronous: bool) {
     let port = (cap(f, 0) as i64 >> 1) as u16;
+    let host: std::net::IpAddr = std::env::var("PURSC_HOST").ok().and_then(|s| s.parse().ok()).unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let max = std::env::var("PURSC_MAX_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(u64::MAX);
+    let max_body = std::env::var("PURSC_MAX_BODY").ok().and_then(|n| n.parse().ok()).unwrap_or(10 * 1024 * 1024);
     let labels: [u64; 7] = std::array::from_fn(|i| cap(f, 2 + i));
     LABELS = labels;
-    let server = Rc::new(Server { handler: cap(f, 1), served: Cell::new(0), open: Cell::new(0), max, stop: Notify::new(), asynchronous });
+    let server = Rc::new(Server { handler: cap(f, 1), served: Cell::new(0), open: Cell::new(0), max, max_body, stop: Notify::new(), asynchronous });
     let n = workers();
     if n > 1 && started() {
         eprintln!("[pursc] start async work after serve, not before: workers fork from the program's thread");
         std::process::exit(1)
     }
-    let mut listeners = (0..n).map(|_| listener(port, n > 1)).collect::<io::Result<Vec<_>>>().expect("binding the port");
+    let mut listeners = (0..n).map(|_| listener(host, port, n > 1)).collect::<io::Result<Vec<_>>>().expect("binding the port");
     let parent = std::process::id() as i32;
     let mut me = 0;
     for i in 1..n {
@@ -118,13 +121,14 @@ fn workers() -> usize {
     std::env::var("PURSC_WORKERS").ok().and_then(|n| n.parse().ok()).unwrap_or(cores).clamp(1, MAX_WORKERS)
 }
 
-/// A listener on 127.0.0.1. SO_REUSEPORT is set only with several workers, so a single server still refuses
+/// A listener on `host:port`. SO_REUSEPORT is set only with several workers, so a single server still refuses
 /// to share its port with another process.
-fn listener(port: u16, reuseport: bool) -> io::Result<StdListener> {
-    let s = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+fn listener(host: std::net::IpAddr, port: u16, reuseport: bool) -> io::Result<StdListener> {
+    let domain = if host.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
+    let s = Socket::new(domain, Type::STREAM, None)?;
     s.set_reuse_address(true)?;
     if reuseport { s.set_reuse_port(true)? }
-    s.bind(&SocketAddr::from(([127, 0, 0, 1], port)).into())?;
+    s.bind(&SocketAddr::new(host, port).into())?;
     s.listen(1024)?;
     s.set_nonblocking(true)?;
     Ok(s.into())
@@ -186,13 +190,19 @@ async fn accept(listener: StdListener, server: Rc<Server>) {
     }
 }
 
-/// Reads the body, then answers. The request that reaches `max` closes its connection.
+/// Reads the body (capped at `server.max_body`), then answers. The request that reaches `max` closes its connection.
 async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = req.into_parts();
-    let Ok(body) = body.collect().await else { return Ok(respond(400, vec![], vec![], false)) };
+    let body = match http_body_util::Limited::new(body, server.max_body).collect().await {
+        Ok(c) => c.to_bytes(),
+        Err(e) if e.downcast_ref::<http_body_util::LengthLimitError>().is_some() => {
+            return Ok(respond(413, vec![], b"Payload Too Large".to_vec(), false))
+        }
+        Err(_) => return Ok(respond(400, vec![], vec![], false)),
+    };
     let served = server.served.get() + 1;
     server.served.set(served);
-    let (method, path, body) = (parts.method.as_str(), parts.uri.path(), body.to_bytes());
+    let (method, path) = (parts.method.as_str(), parts.uri.path());
     let (status, headers, out) = if server.asynchronous {
         match unsafe { call_async(&server, method, path, &body) } {
             Ok(out) => out,
@@ -224,11 +234,19 @@ unsafe fn request_record(method: &str, path: &str, body: &[u8]) -> u64 {
     req as u64
 }
 
-/// Builds the request record, runs the handler's effect, and copies the response fields out.
+/// Builds the request record, runs the handler's effect, and copies the response fields out. Caught exceptions
+/// become a 500 instead of killing the worker.
 unsafe fn call(server: &Server, method: &str, path: &str, body: &[u8]) -> Out {
     let req = request_record(method, path, body);
     inc(server.handler);
-    let res = rt_apply(rt_apply(server.handler, req), UNIT);
+    let mut eff = 0u64;
+    if rt_try_apply(server.handler, req, &mut eff) == 0 {
+        return (500, vec![], b"Internal Server Error".to_vec());
+    }
+    let mut res = 0u64;
+    if rt_try_apply(eff, UNIT, &mut res) == 0 {
+        return (500, vec![], b"Internal Server Error".to_vec());
+    }
     let out = response(res);
     dec(res);
     out
@@ -303,8 +321,13 @@ extern "C-unwind" fn fetch_code(f: u64, _: u64) -> u64 {
     unsafe {
         let url = text(cap(f, 0));
         let (ok, err) = (Own::share(cap(f, 1)), Own::share(cap(f, 2)));
+        let timeout_ms = std::env::var("PURSC_FETCH_TIMEOUT_MS").ok().and_then(|n| n.parse().ok()).unwrap_or(30_000u64);
         spawn(async move {
-            let (k, text) = match fetch_text(&url).await {
+            let res = match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), fetch_text(&url, timeout_ms)).await {
+                Ok(r) => r,
+                Err(_) => Err("request timed out".to_string()),
+            };
+            let (k, text) = match res {
                 Ok(body) => (ok, body),
                 Err(msg) => (err, msg.into_bytes()),
             };
@@ -344,10 +367,8 @@ fn drain_pool() {
     }
 }
 
-/// GET of an `http://` URL, on this thread's event loop. Connections are kept alive and reused, and a reused one
-/// that fails before it answers is replaced by a new connection.
-async fn fetch_text(url: &str) -> Result<Vec<u8>, String> {
-    let rest = url.strip_prefix("http://").ok_or("only http:// URLs are supported")?;
+fn parse_http_url(url: &str) -> Result<(String, String, String), String> {
+    let rest = url.strip_prefix("http://").ok_or("only http:// and https:// URLs are supported")?;
     let (host, path) = match rest.find(['/', '?']) {
         Some(i) if rest.as_bytes()[i] == b'?' => (&rest[..i], format!("/{}", &rest[i..])),
         Some(i) => (&rest[..i], rest[i..].to_string()),
@@ -355,11 +376,32 @@ async fn fetch_text(url: &str) -> Result<Vec<u8>, String> {
     };
     let has_port = if let Some(after) = host.strip_prefix('[') { after.contains("]:") } else { host.contains(':') };
     let addr = if has_port { host.to_string() } else { format!("{host}:80") };
+    Ok((host.to_string(), addr, path))
+}
+
+/// GET of an `http://` or `https://` URL. `http://` connections are pooled and reused; `https://` uses rustls via ureq.
+async fn fetch_text(url: &str, timeout_ms: u64) -> Result<Vec<u8>, String> {
+    if url.starts_with("https://") {
+        let url = url.to_string();
+        let timeout = std::time::Duration::from_millis(timeout_ms);
+        return tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let cfg = ureq::Agent::config_builder().timeout_global(Some(timeout)).build();
+            let agent: ureq::Agent = cfg.into();
+            let mut body = agent.get(&url).call().map_err(|e| e.to_string())?.into_body();
+            let mut out = Vec::new();
+            body.as_reader().take(64 * 1024 * 1024).read_to_end(&mut out).map_err(|e| e.to_string())?;
+            Ok(out)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    let (host, addr, path) = parse_http_url(url)?;
     if let Some(mut sender) = idle(&addr) {
-        if let Ok(res) = get(&mut sender, host, &path).await { return body(&addr, sender, res).await }
+        if let Ok(res) = get(&mut sender, &host, &path).await { return body(&addr, sender, res).await }
     }
     let mut sender = connect(&addr).await?;
-    let res = get(&mut sender, host, &path).await?;
+    let res = get(&mut sender, &host, &path).await?;
     body(&addr, sender, res).await
 }
 
@@ -381,4 +423,16 @@ async fn body(addr: &str, sender: Sender, res: Response<Incoming>) -> Result<Vec
     let body = res.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
     release(addr, sender);
     Ok(body.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_http_url;
+
+    #[test]
+    fn parse_http_urls() {
+        assert_eq!(parse_http_url("http://example.com").unwrap(), ("example.com".into(), "example.com:80".into(), "/".into()));
+        assert_eq!(parse_http_url("http://host?q=1").unwrap(), ("host".into(), "host:80".into(), "/?q=1".into()));
+        assert_eq!(parse_http_url("http://[::1]:8080/p").unwrap(), ("[::1]:8080".into(), "[::1]:8080".into(), "/p".into()));
+    }
 }

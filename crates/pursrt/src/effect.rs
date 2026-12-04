@@ -319,6 +319,6 @@ pub unsafe extern "C-unwind" fn rt_exception_stack(just: u64, _: u64, e: u64) ->
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_assert(msg: u64, ok: u64, _: u64) -> u64 {
-    if ok != TRUE { uncaught(&utf8(msg)) }
+    if ok != TRUE { throw(crate::aff::rt_error(msg)) }
     UNIT
 }

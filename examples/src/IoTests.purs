@@ -5,10 +5,12 @@ module IoTests where
 import Prelude
 
 import Data.Either (Either(..))
+import Data.Time.Duration (Milliseconds(..))
 import Effect (Effect)
-import Effect.Aff (attempt, launchAff_)
+import Effect.Aff (attempt, delay, forkAff, killFiber, launchAff_)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
+import Effect.Exception (error)
 import Pursc.IO as IO
 
 main :: Effect Unit
@@ -55,5 +57,11 @@ main = launchAff_ do
   IO.closeSocket client
   IO.closeSocket server
   IO.closeListener listener
+  l2 <- IO.listen 0
+  fib <- forkAff (IO.accept l2 >>= IO.closeSocket)
+  delay (Milliseconds 20.0)
+  killFiber (error "timeout") fib
+  IO.closeListener l2
+  liftEffect (log "cancelled accept")
   stdin <- IO.readStdin
   liftEffect (log ("on stdin: " <> stdin))
