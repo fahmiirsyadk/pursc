@@ -19,7 +19,7 @@ pub(crate) unsafe fn new_obj(pairs: &[u64]) -> u64 {
 
 unsafe fn obj_len(obj: u64) -> usize { *(obj as *const u64).add(1) as usize }
 
-unsafe fn obj_pairs<'a>(obj: u64) -> &'a [u64] {
+pub(crate) unsafe fn obj_pairs<'a>(obj: u64) -> &'a [u64] {
     std::slice::from_raw_parts((obj as *const u64).add(2), 2 * obj_len(obj))
 }
 

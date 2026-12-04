@@ -10,6 +10,7 @@ pub mod effect;
 pub mod fs;
 pub mod http;
 pub mod io;
+pub mod json;
 pub mod lazy;
 pub mod node;
 pub mod nullable;
@@ -31,7 +32,7 @@ pub type Ext = (&'static str, &'static str, usize, bool, Option<&'static str>);
 /// `http` and `Pursc.IO`.
 pub const LIB: Option<&'static str> = Some("pursrt-ext");
 
-const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, lazy::EXT, number::EXT, object::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
+const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, json::EXT, lazy::EXT, number::EXT, object::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
 
 /// The record argument an import consumes, if it does (see `record::CONSUMES`).
 pub fn consumed(i: usize) -> Option<usize> { record::CONSUMES.iter().find(|c| c.0 == ext(i).0).map(|c| c.1) }
@@ -48,10 +49,10 @@ pub enum Fx { Imm(i64), Op(Op) }
 /// The foreign imports pursc implements. Any other foreign is a compile error when reachable.
 pub fn lookup(k: &str) -> Option<Fx> {
     if let Some(i) = exts().position(|e| e.0 == k) { return Some(Fx::Op(Op::Ext(i))) }
-    core::foreign(k).or_else(|| number::foreign(k)).or_else(|| string::foreign(k)).or_else(|| array::foreign(k)).or_else(|| effect::foreign(k)).or_else(|| http::foreign(k))
+    core::foreign(k).or_else(|| number::foreign(k)).or_else(|| string::foreign(k)).or_else(|| array::foreign(k)).or_else(|| effect::foreign(k)).or_else(|| http::foreign(k)).or_else(|| json::foreign(k))
 }
 
-pub fn shim(k: &str) -> Option<Ex> { core::shim(k).or_else(|| number::shim(k)).or_else(|| array::shim(k)).or_else(|| string::shim(k)).or_else(|| effect::shim(k)) }
+pub fn shim(k: &str) -> Option<Ex> { core::shim(k).or_else(|| number::shim(k)).or_else(|| array::shim(k)).or_else(|| string::shim(k)).or_else(|| effect::shim(k)).or_else(|| json::shim(k)) }
 
 #[cfg(test)]
 mod tests {

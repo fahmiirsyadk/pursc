@@ -7,9 +7,9 @@ use crate::string::{new_str, text, utf8};
 const JUST: u64 = 1;
 pub(crate) const NOTHING: u64 = 1;
 
-unsafe fn num(v: u64) -> f64 { f64::from_bits(*(v as *const u64).add(1)) }
+pub(crate) unsafe fn num(v: u64) -> f64 { f64::from_bits(*(v as *const u64).add(1)) }
 
-unsafe fn boxed(x: f64) -> u64 {
+pub(crate) unsafe fn boxed(x: f64) -> u64 {
     let p = rt_alloc(NUM, 1);
     *p.add(1) = x.to_bits();
     p as u64

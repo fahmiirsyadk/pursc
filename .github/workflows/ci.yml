@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Workspace unit tests
+        run: cargo test --workspace
+
+      - name: Toolchain CLI smoke test (init, install, build, test, run)
+        run: |
+          rm -rf /tmp/ci-proj
+          target/release/pursc init /tmp/ci-proj
+          (
+            cd /tmp/ci-proj
+            "$GITHUB_WORKSPACE/target/release/pursc" install
+            "$GITHUB_WORKSPACE/target/release/pursc" build
+            "$GITHUB_WORKSPACE/target/release/pursc" test
+            "$GITHUB_WORKSPACE/target/release/pursc" run
+          )
+          rm -rf /tmp/ci-proj
+
+      - name: Example suites vs Node (normal and --checked)
+        run: |
+          PURS=$(ls "$HOME/.cache/pursc/purs/"*/purs | head -1)
+          compile_with_lock() {
+            local dir=$1
+            (
+              cd "$dir"
+              "$GITHUB_WORKSPACE/target/release/pursc" install
+              mapfile -t globs < <(python3 -c '
+          import json, os
+          home = os.path.expanduser("~/.cache/pursc/pkg")
+          lock = json.load(open("pursc.lock"))
+          for name, info in lock["packages"].items():
+              print(os.path.join(home, name + "-" + info["version"], "src/**/*.purs"))
+          ')
+              "$PURS" compile --codegen js,corefn "src/**/*.purs" "${globs[@]}"
+            )
+          }
+          compile_with_lock examples
+          mkdir -p examples/bin examples/tmp
+          for m in Tests AffTests ParTests StringTests; do
+            (ulimit -s unlimited; node --stack-size=60000 -e "import('./examples/output/$m/index.js').then(m => m.main())") > examples/bin/expected-$m.txt
+            for mode in "" --checked; do
+              target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
+              PURSC_STATS=1 examples/bin/$m > examples/bin/actual-$m.txt 2> examples/bin/stats-$m.txt
+              diff examples/bin/expected-$m.txt examples/bin/actual-$m.txt
+            done
+            grep -q "live at exit=0 " examples/bin/stats-$m.txt || { cat examples/bin/stats-$m.txt; echo "$m: leak detected"; exit 1; }
+          done
+          m=IoTests
+          rm -rf examples/tmp/io-test
+          (cd examples && ulimit -s unlimited && printf 'from stdin\n' | node --stack-size=60000 -e "import('./output/$m/index.js').then(x => x.main())") > examples/bin/expected-$m.txt 2> examples/bin/expected-$m.err
+          for mode in "" --checked; do
+            rm -rf examples/tmp/io-test
+            target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
+            (cd examples && printf 'from stdin\n' | PURSC_STATS=1 ../examples/bin/$m) > examples/bin/actual-$m.txt 2> examples/bin/stats-$m.txt
+            diff examples/bin/expected-$m.txt examples/bin/actual-$m.txt
+            grep -v '^\[pursc\] pid=' examples/bin/stats-$m.txt > examples/bin/actual-$m.err
+            diff examples/bin/expected-$m.err examples/bin/actual-$m.err
+          done
+          grep -q "live at exit=0 " examples/bin/stats-$m.txt || { cat examples/bin/stats-$m.txt; echo "$m: leak detected"; exit 1; }
+
+      - name: HTTP server suites (1 and 4 workers, --checked)
+        run: |
+          (cd examples/server && "$GITHUB_WORKSPACE/target/release/pursc" install && "$GITHUB_WORKSPACE/target/release/pursc" check)
+          mkdir -p examples/server/bin
+          target/release/pursc examples/server/output/Server/corefn.json -o examples/server/bin/server.checked --checked
+          target/release/pursc examples/server/output/AsyncServer/corefn.json -o examples/server/bin/async.checked --checked
+          expect() {
+            case $1 in
+              /|/proxy) printf "Hello, World!" ;;
+              /par) printf "Hello, World!Hello, World!" ;;
+              /sleep) printf "slept" ;;
+              /work*) printf '{"size":2000}' ;;
+              /boom) printf "Internal Server Error" ;;
+            esac
+          }
+          check() {
+            local body resp status=200
+            body=$(expect "$1")
+            [ "$1" = /boom ] && status=500
+            resp=$(curl -si --retry 5 --retry-all-errors "http://127.0.0.1:8080$1" | tr -d "\r")
+            grep -q "^HTTP/1.1 $status " <<< "$resp" || { echo "$1: bad status"; exit 1; }
+            [ "$status" = 200 ] && { grep -qi "^content-type: text/plain" <<< "$resp" || { echo "$1: no text/plain header"; exit 1; }; }
+            grep -qi "^content-length: ${#body}$" <<< "$resp" || { echo "$1: wrong content-length"; exit 1; }
+            [ "$(printf "%s" "$resp" | tail -c "${#body}")" = "$body" ] || { echo "$1: body differs"; exit 1; }
+          }
+          serve_and_check() {
+            local bin=$1 w=$2 stats=$3 i=0 pid
+            shift 3
+            local routes=("$@")
+            PURSC_WORKERS=$w PURSC_MAX_REQUESTS=4 PURSC_STATS=1 $bin 2> $stats &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2> /dev/null && break; sleep 0.1; done
+            while [ "$(grep -c "live at exit" $stats)" -lt "$w" ]; do
+              i=$((i + 1))
+              [ "$i" -le 400 ] || { echo "$bin workers=$w: requests not answered"; exit 1; }
+              check "${routes[$((i % ${#routes[@]}))]}"
+            done
+            wait $pid || { echo "$bin workers=$w: exit status $?"; exit 1; }
+            trap - EXIT
+            [ "$(grep -c "live at exit=0 " $stats)" -eq "$w" ] || { cat $stats; echo "$bin workers=$w: leak or missing stats"; exit 1; }
+          }
+          for w in 1 4; do
+            serve_and_check examples/server/bin/server.checked $w examples/server/bin/stats-sync-$w.txt / /work "/work?x=1"
+            serve_and_check examples/server/bin/async.checked $w examples/server/bin/stats-async-$w.txt / /work /sleep /proxy /par /boom
+          done
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release
+        run: cargo build --release
+      - name: Workspace unit tests
+        run: cargo test --workspace

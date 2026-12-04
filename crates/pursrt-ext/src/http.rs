@@ -338,6 +338,149 @@ extern "C-unwind" fn fetch_code(f: u64, _: u64) -> u64 {
     }
 }
 
+/// Canceler map for in-flight `fetch` calls.
+static mut FETCH_CANCELERS: BTreeMap<i64, oneshot::Sender<()>> = BTreeMap::new();
+static mut FETCH_NEXT_ID: i64 = 0;
+
+/// Full HTTP/HTTPS client: `fetch method url headers body ok err` with `Response = { status, headers, body }`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_fetch(
+    method: u64,
+    url: u64,
+    headers: u64,
+    body: u64,
+    ok: u64,
+    err: u64,
+    _l_method: u64,
+    _l_path: u64,
+    l_body: u64,
+    l_status: u64,
+    l_headers: u64,
+    l_name: u64,
+    l_value: u64,
+) -> u64 {
+    effect(fetch_req_code, &[method, url, headers, body, ok, err, l_body, l_status, l_headers, l_name, l_value])
+}
+
+extern "C-unwind" fn cancel_fetch_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        let cid = cap(f, 0) as i64 >> 1;
+        if let Some(tx) = FETCH_CANCELERS.remove(&cid) { let _ = tx.send(()); }
+        UNIT
+    }
+}
+
+extern "C-unwind" fn fetch_req_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        let method = text(cap(f, 0));
+        let url = text(cap(f, 1));
+        let labels = [cap(f, 6), cap(f, 7), cap(f, 8), cap(f, 9), cap(f, 10)];
+        let [_, _, _, l_name, l_value] = labels;
+        let req_headers: Vec<(String, String)> = elems(cap(f, 2))
+            .iter()
+            .map(|&h| (text(field(h, l_name)), text(field(h, l_value))))
+            .collect();
+        let req_body = utf8(cap(f, 3)).to_vec();
+        let (ok, err) = (Own::share(cap(f, 4)), Own::share(cap(f, 5)));
+        let timeout_ms = std::env::var("PURSC_FETCH_TIMEOUT_MS").ok().and_then(|n| n.parse().ok()).unwrap_or(30_000u64);
+        FETCH_NEXT_ID += 1;
+        let cid = FETCH_NEXT_ID;
+        let (tx, rx) = oneshot::channel::<()>();
+        FETCH_CANCELERS.insert(cid, tx);
+        spawn(async move {
+            tokio::select! {
+                _ = rx => { FETCH_CANCELERS.remove(&cid); }
+                timed = tokio::time::timeout(
+                    std::time::Duration::from_millis(timeout_ms),
+                    do_fetch(method, url, req_headers, req_body, timeout_ms),
+                ) => {
+                    FETCH_CANCELERS.remove(&cid);
+                    let res = match timed {
+                        Ok(r) => r,
+                        Err(_) => Err("request timed out".to_string()),
+                    };
+                    match res {
+                        Ok((status, out_headers, out_body)) => {
+                            let resp = build_response(status, &out_headers, &out_body, labels);
+                            dec(rt_apply(rt_apply(ok.into_raw(), resp), UNIT));
+                        }
+                        Err(msg) => {
+                            let s = Own(new_str(&[msg.as_bytes()]));
+                            dec(rt_apply(rt_apply(err.into_raw(), s.into_raw()), UNIT));
+                        }
+                    }
+                }
+            }
+        });
+        effect(cancel_fetch_code, &[imm(cid)])
+    }
+}
+
+async fn do_fetch(
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    timeout_ms: u64,
+) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("only http:// and https:// URLs are supported".to_string());
+    }
+    let timeout = std::time::Duration::from_millis(timeout_ms);
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let cfg = ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .build();
+        let agent: ureq::Agent = cfg.into();
+        let mut builder = ureq::http::Request::builder().method(method.as_str()).uri(&url);
+        for (k, v) in headers {
+            builder = builder.header(k.as_str(), v.as_str());
+        }
+        let mut resp = if body.is_empty() && matches!(method.as_str(), "GET" | "HEAD" | "DELETE" | "OPTIONS") {
+            let req = builder.body(()).map_err(|e| e.to_string())?;
+            agent.run(req).map_err(|e| e.to_string())?
+        } else {
+            let req = builder.body(body).map_err(|e| e.to_string())?;
+            agent.run(req).map_err(|e| e.to_string())?
+        };
+        let status = resp.status().as_u16();
+        let out_headers: Vec<(String, String)> = resp
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| v.to_str().ok().map(|vs| (k.as_str().to_string(), vs.to_string())))
+            .collect();
+        let mut out_body = Vec::new();
+        resp.body_mut().as_reader().take(64 * 1024 * 1024).read_to_end(&mut out_body).map_err(|e| e.to_string())?;
+        Ok((status, out_headers, out_body))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+unsafe fn build_response(status: u16, headers: &[(String, String)], body: &[u8], labels: [u64; 5]) -> u64 {
+    let [l_body, l_status, l_headers, l_name, l_value] = labels;
+    let arr = rt_alloc(ARR, 1 + headers.len() as u64);
+    *arr.add(1) = headers.len() as u64;
+    for (i, (k, v)) in headers.iter().enumerate() {
+        let h = rt_alloc(REC, 4);
+        *h.add(1) = l_name;
+        *h.add(2) = new_str(&[k.as_bytes()]);
+        *h.add(3) = l_value;
+        *h.add(4) = new_str(&[v.as_bytes()]);
+        *arr.add(2 + i) = h as u64;
+    }
+    let res = rt_alloc(REC, 6);
+    *res.add(1) = l_status;
+    *res.add(2) = imm(status as i64);
+    *res.add(3) = l_headers;
+    *res.add(4) = arr as u64;
+    *res.add(5) = l_body;
+    *res.add(6) = new_str(&[body]);
+    res as u64
+}
+
 type Sender = client::SendRequest<Empty<Bytes>>;
 
 /// Keep-alive connections of this process's `fetchText`, by address. Idle ones only: a connection in use is taken out.

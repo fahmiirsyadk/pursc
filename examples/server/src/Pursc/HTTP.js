@@ -33,3 +33,25 @@ export const runAffFx = (k) => (aff) => () => runAff_(k)(aff)();
 export const fetchTextFx = (url) => (ok) => (err) => () => {
   fetch(url).then((r) => r.text()).then((text) => ok(text)(), (e) => err(String(e.message))());
 };
+
+export const fetchFx = (method) => (url) => (headers) => (body) => (ok) => (err) => () => {
+  const ac = new AbortController();
+  const h = new Headers();
+  for (const x of headers) h.append(x.name, x.value);
+  const init = { method, headers: h, signal: ac.signal };
+  if (method !== "GET" && method !== "HEAD" && (body.length > 0 || (method !== "DELETE" && method !== "OPTIONS"))) {
+    init.body = body;
+  }
+  fetch(url, init).then(
+    async (r) => {
+      const hs = [];
+      r.headers.forEach((value, name) => hs.push({ name, value }));
+      const text = await r.text();
+      ok({ status: r.status, headers: hs, body: text })();
+    },
+    (e) => {
+      if (!ac.signal.aborted) err(String(e.message))();
+    },
+  );
+  return () => ac.abort();
+};

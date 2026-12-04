@@ -4,12 +4,16 @@ import Prelude
 
 import Data.Either (Either(..), either)
 import Effect (Effect)
-import Effect.Aff (Aff, makeAff, nonCanceler)
+import Effect.Aff (Aff, effectCanceler, makeAff, nonCanceler)
 import Effect.Exception (Error, error)
 
 type Request = { method :: String, path :: String, body :: String }
 
-type Response = { status :: Int, headers :: Array { name :: String, value :: String }, body :: String }
+type Header = { name :: String, value :: String }
+
+type Response = { status :: Int, headers :: Array Header, body :: String }
+
+type FetchRequest = { method :: String, url :: String, headers :: Array Header, body :: String }
 
 foreign import serve :: Int -> (Request -> Effect Response) -> Effect Unit
 
@@ -27,3 +31,10 @@ fetchText :: String -> Aff String
 fetchText url = makeAff \k -> do
   fetchTextFx url (k <<< Right) (k <<< Left <<< error)
   pure nonCanceler
+
+foreign import fetchFx :: String -> String -> Array Header -> String -> (Response -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
+
+fetch :: FetchRequest -> Aff Response
+fetch req = makeAff \k -> do
+  cancel <- fetchFx req.method req.url req.headers req.body (k <<< Right) (k <<< Left <<< error)
+  pure (effectCanceler cancel)

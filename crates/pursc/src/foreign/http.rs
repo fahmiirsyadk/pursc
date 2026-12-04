@@ -9,6 +9,7 @@ pub const SERVE_LABELS: [&str; 7] = ["method", "path", "body", "status", "header
 pub const EXT: &[Ext] = &[
     ("Pursc.HTTP.serveAsync", "rt_serve_async", 2, true, LIB),
     ("Pursc.HTTP.fetchTextFx", "rt_fetch_text", 3, false, LIB),
+    ("Pursc.HTTP.fetchFx", "rt_fetch", 6, true, LIB),
     ("Pursc.HTTP.runAffFx", "rt_run_aff", 2, false, None),
 ];
 

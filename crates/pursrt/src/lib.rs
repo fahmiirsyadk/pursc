@@ -10,6 +10,7 @@ mod aff;
 mod array;
 mod date;
 mod effect;
+mod json;
 mod lazy;
 mod nullable;
 mod number;

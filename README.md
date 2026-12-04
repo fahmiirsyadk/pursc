@@ -67,18 +67,18 @@ scripts/corpus.sh        # the conformance corpus below; name packages to run on
 ## What works
 
 - **Language:** whole programs with the real Prelude; closures, partial application and local recursive functions, including mutually recursive ones; type classes with superclasses and constrained instances; ADTs, records, `Int`, `Number`, `Char`, `Boolean`, arrays and strings with UTF-16 semantics.
-- **Libraries:** `effect`, `console`, `refs`, `st`, `exceptions` (`throwException`/`catchException`), `arrays`, `strings` including `Data.String.Regex`, strict `Data.List`, `ordered-collections`, `record` (`Record.Builder`), `lazy`, `quickcheck`.
+- **Libraries:** `effect`, `console`, `refs`, `st` (including `runSTFn1`–`runSTFn10`), `exceptions` (`throwException`/`catchException`), `arrays`, `strings` including `Data.String.Regex`, strict `Data.List`, `ordered-collections`, `record` (`Record.Builder`), `foreign-object` (`Foreign.Object` / `ST`), `argonaut-core` (`Data.Argonaut.Core` / `Parser`), `lazy`, `quickcheck`.
 - **Aff:** the unmodified `aff` package on one event loop per worker: `forkAff`/`joinFiber`/`killFiber`, `bracket`, `attempt`, `makeAff`, `delay`, `supervise`, and `parallel`/`sequential` through `ParAff`.
-- **HTTP:** `Pursc.HTTP.serve` (synchronous) and `serveAff` (Aff handler), one worker process per core; `fetchText` is an Aff GET of an `http://` URL over pooled keep-alive connections.
-- **Native IO:** `Pursc.IO` reads and writes files and directories, stdin, stdout and stderr, and TCP sockets. Every call is an `Aff`, and failures arrive on Aff's error channel.
-- **Node-shaped libraries:** `Node.Path`, `Node.Process`, `Node.Buffer`, `Node.FS` (Sync, Async, Aff and streams) and `Node.EventEmitter`, in a separate archive (`pursrt-ext`) that a program links only when it uses them.
+- **HTTP:** `Pursc.HTTP.serve` (synchronous) and `serveAff` (Aff handler), one worker process per core, with `PURSC_HOST` and `PURSC_MAX_BODY`; `fetchText` and `fetch` (`Aff Response`, custom method/headers/body, fiber cancellation) over `http://` (pooled keep-alive) and `https://` (rustls).
+- **Native IO:** `Pursc.IO` reads and writes files and directories, stdin, stdout and stderr, and TCP sockets. Every call is an `Aff` with real fiber cancellation, and failures arrive on Aff's error channel.
+- **Node-shaped libraries:** `Node.Path`, `Node.Process` (argv, env, pid, ppid, cwd, chdir, execPath, platform), `Node.Buffer`, `Node.FS` (Sync, Async, Aff and streams) and `Node.EventEmitter`, in a separate archive (`pursrt-ext`) that a program links only when it uses them.
 
 ## Not yet
 
 - Packages that ship their own JavaScript FFI. Only the foreigns built into pursc are available.
 - `Node.Buffer.slice` copies where Node shares memory, and a pursc `Error` carries no stack trace.
 - Cycles are not collected, so a self-referential value (`Ref.newWithSelf`) leaks. A caught `throwException` leaks the cells of the frames it skips; errors raised in `Aff` do not.
-- TLS for `fetchText`, a version solver for packages outside a package set, and `pursc add`.
+- A version solver for packages outside a package set, and `pursc add`.
 
 Anything unsupported fails at compile time with a message naming the construct or the missing foreign; `pursc --list-missing` lists every missing foreign a program reaches.
 

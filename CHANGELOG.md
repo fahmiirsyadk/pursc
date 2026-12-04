@@ -1,11 +1,26 @@
 # Changelog
 
-All work was done on fah-void (8 cores) on 2026-12-03, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
+All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
 
 ## Background
 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
+
+## 4.6: native JSON (`argonaut-core`), `Pursc.HTTP.fetch`, GitHub Actions CI
+
+- **Native JSON (`argonaut-core`).** Implemented `Data.Argonaut.Core` (`jsonNull`, `fromBoolean`, `fromNumber`, `fromString`, `fromArray`, `fromObject`, `_caseJson`, `_compare`, `stringify`, `stringifyWithIndent`) and `Data.Argonaut.Parser` (`_jsonParser`) natively in `crates/pursrt/src/json.rs` using `nullable::NULLISH`, booleans, boxed numbers, UTF-16 strings, `ARR`, and `Foreign.Object` (`OBJ`), matching Node's `JSON.parse`/`JSON.stringify` semantics (RFC 8259 parser with 512-depth cap, lone/pair surrogates, indented formatting capped at 10, duplicate-key cleanup on error) with zero new dependencies in `pursrt`.
+- **Full HTTP/HTTPS client (`Pursc.HTTP.fetch`).** Added `Pursc.HTTP.fetch` (`{ method, url, headers, body } -> Aff Response`) with request/response headers, non-2xx status passthrough (4xx/5xx returned as `Response` rather than thrown), `PURSC_FETCH_TIMEOUT_MS` timeouts, and `Aff` fiber cancellation via `effectCanceler` over both `http://` and `https://`.
+- **CI.** Added `.github/workflows/ci.yml` running release builds, workspace unit tests, `pursc init`/`install`/`build`/`test`/`run`, the 5 example suites vs Node, the 1/4-worker server tests on Linux, and macOS release/test builds with `-D warnings`.
+- **Measured.** `cargo build --release` and `cargo test --workspace` pass with 0 warnings (9/9 unit tests passing). All 428 `EXT` foreigns match compiled archives (`286` in `pursrt`, `176` in `pursrt-ext`, `0` shared symbols, `0` arity mismatches). `Tests`, `AffTests`, `ParTests`, `StringTests`, `IoTests`, `Server`/`AsyncServer` (1 & 4 workers), and an end-to-end `argonaut-core` + `Pursc.HTTP.fetch` smoke test match Node byte for byte with `live at exit=0`.
+
+## 4.5: `Foreign.Object`, catchable `crashWith`/`assert`, `runSTFn5..10`, `Node.Process` env, `Pursc.IO` cancellation, `Pursc.HTTP` hardening & HTTPS (`2c96d6a`)
+
+- **`Foreign.Object` and C ABI.** Added native `OBJ`/`STO` cells in `crates/pursrt/src/object.rs` covering `Foreign.Object`, `Foreign.Object.ST`, `Foreign.Object.ST.Unsafe`, and `Foreign.Object.Unsafe`, plus `rt_obj_new` and `rt_try_apply` on the C ABI (`abi.rs` / `sys.rs`).
+- **Language core completion.** `Partial.crashWith` (`rt_crash_with`) and `rt_assert` now throw catchable `Error` cells instead of aborting; generalized `runSTFn1..10`; initialized CAF static slots to `UNIT`; guarded `G::Alias` against cyclic top-level aliases via `mentions_busy`.
+- **`Node.Process` & macOS linking.** Added `getEnv`, `unsafeGetEnv`, `setEnvImpl`, `unsetEnvImpl`, `execPath`, `argv0`, `ppid`, and target-aware `platformStr`, plus macOS linker flags (`-Wl,-dead_strip`).
+- **`Pursc.IO` cancellation & `Pursc.HTTP` hardening.** Wired real `tokio::select!` cancellation into `Pursc.IO` (`effectCanceler`, verified with `killFiber` on `accept`); added `PURSC_HOST`, `PURSC_MAX_BODY` (413), caught exceptions in sync `serve`, `PURSC_FETCH_TIMEOUT_MS`, and `https://` support via `ureq` (`rustls`).
+- **Measured.** `cargo build --release` and `cargo test --workspace` (8/8 unit tests) passed with 0 warnings; all 5 example suites, sync/async HTTP servers (1 & 4 workers), and `Foreign.Object`/`Node.Process`/catchable `crashWith` parity tests matched Node with `live at exit=0`.
 
 ## 4.4a: recursive values, pattern-match failures, and two Aff crashes (`b5c9550`)
 
