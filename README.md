@@ -84,9 +84,10 @@ Arguments are borrowed; return values must be owned (`include/pursc.h` declares 
 
 ## Current Limitations
 
+- **Platform:** Linux (x86_64) is the supported platform for now; macOS support is planned.
 - **Cycles & synchronous unwind leaks:** Self-referential reference cycles (`Ref.newWithSelf`) and stack frames skipped by `catchException` on `throwException` are not collected (`Aff` errors in `throwError`/`attempt` do not leak). `Error` values do not carry stack traces.
 - **Arbitrary JS FFI:** JavaScript `.js` foreign files still need C/Rust bindings wired via `package.ffi` / `--ffi` if not covered by the built-in runtime.
-- **Buffer views & solver:** `Node.Buffer.slice` copies rather than aliasing; package installs resolve curated registry package sets rather than arbitrary semver ranges.
+- **Solver:** package installs resolve curated registry package sets rather than arbitrary semver ranges.
 
 ## Documentation & Tests
 

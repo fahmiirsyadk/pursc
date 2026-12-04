@@ -5,7 +5,7 @@ use super::*;
 use crate::array::elems;
 use crate::nullable::NULLISH;
 use crate::number::{boxed, js_number, num};
-use crate::object::{new_obj, obj_pairs};
+use crate::object::{entries, new_obj};
 use crate::string::{from_units, new_str, units};
 use std::cmp::Ordering as Cmp;
 use std::fmt::Write;
@@ -68,11 +68,10 @@ unsafe fn cmp_json(a: u64, b: u64) -> Cmp {
             ea.len().cmp(&eb.len())
         }
         JsonKind::Obj => {
-            let (pa, pb) = (obj_pairs(a), obj_pairs(b));
-            let (la, lb) = (pa.len() / 2, pb.len() / 2);
-            if la != lb { return la.cmp(&lb) }
-            let mut entries_a: Vec<(Vec<u16>, u64)> = pa.chunks_exact(2).map(|c| (units(c[0]).to_vec(), c[1])).collect();
-            let mut entries_b: Vec<(Vec<u16>, u64)> = pb.chunks_exact(2).map(|c| (units(c[0]).to_vec(), c[1])).collect();
+            let (ea, eb) = (entries(a), entries(b));
+            if ea.len() != eb.len() { return ea.len().cmp(&eb.len()) }
+            let mut entries_a: Vec<(Vec<u16>, u64)> = ea.iter().map(|&(k, v)| (units(k).to_vec(), v)).collect();
+            let mut entries_b: Vec<(Vec<u16>, u64)> = eb.iter().map(|&(k, v)| (units(k).to_vec(), v)).collect();
             entries_a.sort_by(|x, y| x.0.cmp(&y.0));
             entries_b.sort_by(|x, y| x.0.cmp(&y.0));
             for ((ka, va), (kb, vb)) in entries_a.iter().zip(entries_b.iter()) {
@@ -184,19 +183,19 @@ unsafe fn write_json(out: &mut Vec<u16>, v: u64, space: usize, depth: usize) {
             out.push(b']' as u16);
         }
         JsonKind::Obj => {
-            let ps = obj_pairs(v);
-            if ps.is_empty() { push_ascii(out, "{}"); return }
+            let es = entries(v);
+            if es.is_empty() { push_ascii(out, "{}"); return }
             out.push(b'{' as u16);
-            for (i, c) in ps.chunks_exact(2).enumerate() {
+            for (i, &(k, val)) in es.iter().enumerate() {
                 if i > 0 { out.push(b',' as u16); }
                 if space > 0 {
                     out.push(b'\n' as u16);
                     for _ in 0..(depth + 1) * space { out.push(b' ' as u16); }
                 }
-                write_str(out, c[0]);
+                write_str(out, k);
                 out.push(b':' as u16);
                 if space > 0 { out.push(b' ' as u16); }
-                write_json(out, c[1], space, depth + 1);
+                write_json(out, val, space, depth + 1);
             }
             if space > 0 {
                 out.push(b'\n' as u16);
@@ -367,7 +366,6 @@ impl<'a> Parser<'a> {
 
     unsafe fn parse_object(&mut self, depth: usize) -> Result<u64, String> {
         self.pos += 1; // '{'
-        let mut keys: Vec<Vec<u16>> = Vec::new();
         let mut pairs: Vec<u64> = Vec::new();
         let cleanup = |pairs: Vec<u64>| {
             for w in pairs { dec(w); }
@@ -393,16 +391,8 @@ impl<'a> Parser<'a> {
                     Ok(v) => v,
                     Err(e) => { cleanup(pairs); return Err(e) }
                 };
-                if let Some(idx) = keys.iter().position(|existing| existing == &ku) {
-                    let old = pairs[2 * idx + 1];
-                    pairs[2 * idx + 1] = val;
-                    dec(old);
-                } else {
-                    let k = from_units(&ku);
-                    keys.push(ku);
-                    pairs.push(k);
-                    pairs.push(val);
-                }
+                pairs.push(from_units(&ku));
+                pairs.push(val);
                 self.skip_ws();
                 if self.eat(b',') { continue }
                 if self.eat(b'}') { break }

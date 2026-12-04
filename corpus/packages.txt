@@ -33,3 +33,11 @@ node-buffer https://github.com/purescript-node/purescript-node-buffer.git v9.0.0
 node-path https://github.com/purescript-node/purescript-node-path.git v5.0.1
 aff https://github.com/purescript-contrib/purescript-aff.git v8.0.0
 parallel https://github.com/purescript/purescript-parallel.git v7.0.0
+free https://github.com/purescript/purescript-free.git v7.1.0
+argonaut-generic https://github.com/purescript-contrib/purescript-argonaut-generic.git v8.0.0
+argonaut-codecs https://github.com/purescript-contrib/purescript-argonaut-codecs.git v9.1.0
+catenable-lists https://github.com/purescript/purescript-catenable-lists.git v7.0.0
+orders https://github.com/purescript/purescript-orders.git v6.0.0
+variant https://github.com/natefaubion/purescript-variant.git v8.0.0
+foreign-object https://github.com/purescript/purescript-foreign-object.git v4.1.0
+datetime https://github.com/purescript/purescript-datetime.git v6.1.0

@@ -63,7 +63,7 @@ unsafe fn wide_fields(p: *mut u64) -> usize {
         STR | WSTR => 2 + ((1 + (tag(p) == WSTR) as usize) * *p.add(2) as usize).div_ceil(8),
         BUF => 1 + (*p.add(1) as usize).div_ceil(8),
         ARR => 1 + *p.add(1) as usize,
-        OBJ => 1 + 2 * *p.add(1) as usize,
+        OBJ => crate::object::cell_words(p),
         _ => 2 + *p.add(2) as usize,
     }
 }
@@ -72,17 +72,18 @@ unsafe fn wide_fields(p: *mut u64) -> usize {
 #[inline(always)]
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
     match tag(p) {
-        CLO | ARR | OBJ => 2..=fields(p),
-        STR | WSTR | NUM | BUF | STA => leaf_children(p),
+        CLO | ARR => 2..=fields(p),
+        STR | WSTR | NUM | BUF | BUFV | STA | OBJ => leaf_children(p),
         _ => 1..=fields(p),
     }
 }
 
-/// The cell kinds that are leaves or start their fields later than the generic cells do.
+/// The cell kinds whose counted fields are not the generic `1..=fields`: leaves, and a view, whose only counted
+/// field is the buffer it views.
 #[cold]
 #[inline(never)]
 unsafe fn leaf_children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
-    match tag(p) { STA => 3..=fields(p), _ => 1..=0 }
+    match tag(p) { STA => 3..=fields(p), BUFV => 1..=1, OBJ => crate::object::pair_children(p), _ => 1..=0 }
 }
 
 unsafe fn immortal(p: *mut u64) -> bool { *(p as *mut u32) >= IMMORTAL / 2 }

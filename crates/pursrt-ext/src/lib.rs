@@ -16,7 +16,7 @@ mod registry {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../registry.rs"));
 }
 
-pub(crate) use registry::{label, ARR, BUF, EMIT, ERR, NUM, REC, STR, WSTR};
+pub(crate) use registry::{label, ARR, BUF, BUFV, EMIT, ERR, NUM, REC, STR, WSTR};
 
 pub(crate) use sys::*;
 

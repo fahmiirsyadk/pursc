@@ -10,7 +10,7 @@ use anyhow::{anyhow, Result};
 use cranelift_codegen::ir::{condcodes::IntCC, types::{I32, I64}, AbiParam, Block, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, TrapCode, Value};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_module::{default_libcall_names, DataDescription, Linkage, Module};
+use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::HashMap;
 
@@ -75,7 +75,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     let names = RUNTIME
         .iter()
         .copied()
-        .chain(foreign::exts().map(|e| (e.1, e.2 + if e.3 { foreign::http::SERVE_LABELS.len() } else if foreign::record::LABELED.contains(&e.0) { 1 } else { 0 })))
+        .chain(foreign::exts().enumerate().map(|(i, e)| (e.1, e.2 + foreign::labels(i).len() + usize::from(foreign::record::LABELED.contains(&e.0)))))
         .chain(p.user_exts.iter().map(|u| (u.symbol.as_str(), u.arity)));
     let rt = names.map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, a))).collect::<Result<Vec<_>, _>>()?;
     let fns = p.funcs.iter().map(|f| {
@@ -130,17 +130,17 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let mut ctx = m.make_context();
         ctx.func.signature = sig(&m, f.params.len());
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-        let rt = rt.iter().map(|id| m.declare_func_in_func(*id, b.func)).collect();
-        let callees = fns.iter().map(|id| m.declare_func_in_func(*id, b.func)).collect();
-        let statics = statics.iter().map(|id| m.declare_data_in_func(*id, b.func)).collect();
-        let cafs = cafs.iter().map(|id| m.declare_data_in_func(*id, b.func)).collect();
         let free = inline_alloc.then(|| m.declare_data_in_func(free_lists, b.func));
         let hints = m.declare_data_in_func(hints_data, b.func);
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let lp = b.create_block();
-        let mut cg = Cg { b, funcs: &p.funcs, vars: HashMap::new(), rt, user_base: RUNTIME.len() + exts_count, callees, statics, cafs, joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None };
+        let mut cg = Cg {
+            b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
+            rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
+            joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None,
+        };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
             let var = cg.var(*v);
@@ -150,7 +150,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         cg.b.switch_to_block(lp);
         cg.t(&f.body, None);
         cg.b.seal_all_blocks();
-        cg.b.finalize(m.isa().frontend_config());
+        cg.b.finalize(cg.m.isa().frontend_config());
         m.define_function(fns[i], &mut ctx).map_err(|e| anyhow!("{}: {e:?}", f.name))?;
     }
     Ok(m.finish().emit()?)
@@ -158,13 +158,18 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
 
 struct Cg<'a, 'p> {
     b: FunctionBuilder<'a>,
+    m: &'p mut ObjectModule,
+    rt_ids: &'p [FuncId],
+    fn_ids: &'p [FuncId],
+    static_ids: &'p [DataId],
+    caf_ids: &'p [DataId],
     funcs: &'p [Func],
     vars: HashMap<V, Variable>,
-    rt: Vec<FuncRef>,
+    rt: Vec<Option<FuncRef>>,
     user_base: usize,
-    callees: Vec<FuncRef>,
-    statics: Vec<GlobalValue>,
-    cafs: Vec<GlobalValue>,
+    callees: Vec<Option<FuncRef>>,
+    statics: Vec<Option<GlobalValue>>,
+    cafs: Vec<Option<GlobalValue>>,
     joins: HashMap<Jn, Block>,
     rc: &'p Rc,
     me: usize,
@@ -190,7 +195,14 @@ impl Cg<'_, '_> {
         self.b.inst_results(c)[0]
     }
 
-    fn rt(&mut self, i: usize, args: &[Value]) -> Value { self.call(self.rt[i], args) }
+    fn rt(&mut self, i: usize, args: &[Value]) -> Value { let f = self.rt_ref(i); self.call(f, args) }
+
+    /// A function or data reference is declared in this function the first time it is used, since declaring all of
+    /// them in every function costs more than compiling the small ones.
+    fn rt_ref(&mut self, i: usize) -> FuncRef { *self.rt[i].get_or_insert_with(|| self.m.declare_func_in_func(self.rt_ids[i], self.b.func)) }
+    fn callee(&mut self, f: usize) -> FuncRef { *self.callees[f].get_or_insert_with(|| self.m.declare_func_in_func(self.fn_ids[f], self.b.func)) }
+    fn static_ref(&mut self, i: usize) -> GlobalValue { *self.statics[i].get_or_insert_with(|| self.m.declare_data_in_func(self.static_ids[i], self.b.func)) }
+    fn caf_ref(&mut self, k: usize) -> GlobalValue { *self.cafs[k].get_or_insert_with(|| self.m.declare_data_in_func(self.caf_ids[k], self.b.func)) }
 
     /// Runs `then` only when `x` is a heap pointer (low bit clear).
     fn if_ptr(&mut self, x: Value, then: impl FnOnce(&mut Self)) {
@@ -448,7 +460,8 @@ impl Cg<'_, '_> {
                 let funcs = self.funcs;
                 let want: Vec<bool> = funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
                 let xs = self.vals(a, &want);
-                (self.call(self.callees[*f], &xs), self.rc.ret_raw[*f])
+                let c = self.callee(*f);
+                (self.call(c, &xs), self.rc.ret_raw[*f])
             }
             Rhs::Alloc(tag, a) => {
                 let p = self.alloc(*tag, a.len());
@@ -457,7 +470,8 @@ impl Cg<'_, '_> {
             }
             Rhs::Clo(f, caps) => {
                 let p = self.alloc(CLO, caps.len() + 1);
-                let code = self.b.ins().func_addr(I64, self.callees[*f]);
+                let c = self.callee(*f);
+                let code = self.b.ins().func_addr(I64, c);
                 self.b.ins().store(F, code, p, 8);
                 for (i, a) in caps.iter().enumerate() {
                     let x = self.get(*a);
@@ -552,13 +566,15 @@ impl Cg<'_, '_> {
                 self.rt(PRINT, &[xv]);
                 (self.b.ins().iconst(I64, UNIT), false)
             }
-            Rhs::Static(i) => (self.b.ins().symbol_value(I64, self.statics[*i]), false),
+            Rhs::Static(i) => { let s = self.static_ref(*i); (self.b.ins().symbol_value(I64, s), false) }
             Rhs::Global(k) => {
-                let a = self.b.ins().symbol_value(I64, self.cafs[*k]);
+                let c = self.caf_ref(*k);
+                let a = self.b.ins().symbol_value(I64, c);
                 (self.b.ins().load(I64, F, a, 0), false)
             }
             Rhs::SetGlobal(k, v) => {
-                let (a, x) = (self.b.ins().symbol_value(I64, self.cafs[*k]), self.get(*v));
+                let c = self.caf_ref(*k);
+                let (a, x) = (self.b.ins().symbol_value(I64, c), self.get(*v));
                 self.b.ins().store(F, x, a, 0);
                 self.rt(IMMORTAL, &[x]);
                 (self.b.ins().iconst(I64, UNIT), false)

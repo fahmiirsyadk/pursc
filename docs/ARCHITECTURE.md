@@ -12,7 +12,7 @@ flowchart LR
   X[pursrt-ext: Rust staticlib, only if a Node or HTTP foreign is reached] --> G
 ```
 
-`purs` stays the frontend: it handles parsing, type checking and CoreFn output. Everything after that is about 11,400 lines of Rust in three crates:
+`purs` stays the frontend: it handles parsing, type checking and CoreFn output. Everything after that is about 13,000 lines of Rust in three crates:
 
 | Crate / file | Job |
 |---|---|

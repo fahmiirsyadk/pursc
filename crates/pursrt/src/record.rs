@@ -4,7 +4,7 @@
 use super::*;
 use crate::string::utf8;
 
-unsafe fn pairs<'a>(p: *mut u64) -> &'a [u64] { std::slice::from_raw_parts(p.add(1), fields(p)) }
+pub(crate) unsafe fn pairs<'a>(p: *mut u64) -> &'a [u64] { std::slice::from_raw_parts(p.add(1), fields(p)) }
 
 unsafe fn label(name: u64, table: u64) -> Option<u64> {
     let want = utf8(name);
@@ -37,7 +37,7 @@ pub unsafe extern "C-unwind" fn rt_record_get(name: u64, r: u64, table: u64) -> 
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_record_set(name: u64, v: u64, r: u64, table: u64) -> u64 {
-    let l = label(name, table).expect("record label");
+    let l = label_or_new(name, table);
     let (mut kv, mut found) = (vec![], false);
     for c in pairs(r as *mut u64).chunks_exact(2) {
         let x = if c[0] == l { found = true; v } else { c[1] };
@@ -73,6 +73,15 @@ unsafe fn label_or_new(name: u64, table: u64) -> u64 {
         None => { EXTRA.push(key); EXTRA.len() - 1 }
     };
     imm((1 << 40) + i as i64)
+}
+
+/// The name of label `l` as an owned string: from the program's table, or from the labels made at run time.
+pub(crate) unsafe fn label_name(l: u64, table: u64) -> u64 {
+    if let Some(c) = pairs(table as *mut u64).chunks_exact(2).find(|c| c[1] == l) {
+        inc(c[0]);
+        return c[0];
+    }
+    crate::string::new_str(&[&EXTRA[(((l as i64) >> 1) - (1 << 40)) as usize]])
 }
 
 /// The index of the label word of `l` in a pair list, if present.

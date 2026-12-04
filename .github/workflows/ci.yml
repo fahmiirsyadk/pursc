@@ -12,10 +12,10 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -126,14 +126,3 @@ jobs:
             serve_and_check examples/server/bin/server.checked $w examples/server/bin/stats-sync-$w.txt / /work "/work?x=1"
             serve_and_check examples/server/bin/async.checked $w examples/server/bin/stats-async-$w.txt / /work /sleep /proxy /par /boom
           done
-
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build release
-        run: cargo build --release
-      - name: Workspace unit tests
-        run: cargo test --workspace

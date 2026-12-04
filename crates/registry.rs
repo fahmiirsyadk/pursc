@@ -29,6 +29,8 @@ tags! {
     NUM = 0xFFD0
     /// Buffer cells `[rc | BUF | 1 + bytes/8][byte length, raw][bytes...]`. The bytes are raw, never counted.
     BUF = 0xFFF3
+    /// Buffer views `[rc | BUFV | 3][the BUF cell it views, counted][byte offset, raw][byte length, raw]`, made by `slice`.
+    BUFV = 0xFFF5
     /// Mutable arrays: a buffer `[header][length, raw][capacity, raw][elements...]`, pointed at by a wrapper.
     STA = 0xFFF0
     /// The wrapper of a mutable array (see `STA`).
@@ -53,7 +55,7 @@ tags! {
     FINALIZER = 0xFFEB
     FINALIZED = 0xFFEC
     JOIN = 0xFFED
-    /// `Foreign.Object` cells: `STO` wraps a mutable `OBJ`; `OBJ` stores `[n_pairs raw][k0, v0, ...]`.
+    /// `Foreign.Object` cells: `STO` wraps a mutable `OBJ`; `OBJ` stores `[used, live, capacity, raw][k0, v0, ...][hash table, raw]`.
     STO = 0xFFB5
     OBJ = 0xFFB6
     /// `Data.String.Regex` cells, from fancy-regex, and the `par.rs` combinators' cells (see regex.rs and aff/par.rs).

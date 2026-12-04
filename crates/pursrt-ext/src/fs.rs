@@ -664,15 +664,3 @@ fs_constant! {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_copy_mode_or(a: u64, b: u64) -> u64 { imm(int_of(a) | int_of(b)) }
 
-/// `Data.JSDate`: a date is the number of milliseconds since the epoch, boxed as a Number.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn rt_date_from_instant(instant: u64) -> u64 { inc(instant); instant }
-
-#[no_mangle]
-pub unsafe extern "C-unwind" fn rt_date_to_instant(just: u64, nothing: u64, date: u64) -> u64 {
-    let ms = crate::buffer::num_of(date);
-    if ms.is_nan() { inc(nothing); nothing } else { inc(just); rt_apply(just, num(ms)) }
-}
-
-#[no_mangle]
-pub unsafe extern "C-unwind" fn rt_date_is_valid(date: u64) -> u64 { if crate::buffer::num_of(date).is_nan() { FALSE } else { TRUE } }

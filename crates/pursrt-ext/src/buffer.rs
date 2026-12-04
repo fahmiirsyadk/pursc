@@ -1,13 +1,21 @@
-//! Node's `Buffer`. A buffer is a cell `[header][byte length, raw][bytes]` with the reserved tag BUF, which the
-//! reference counter never walks into. Mutable and immutable buffers are the same cell, and an immutable one is
-//! never written. Encodings, byte lengths and numeric reads and writes follow Node's lib/buffer.js.
+//! Node's `Buffer`. A buffer is either a cell `[header][byte length, raw][bytes]` with the reserved tag BUF, or a
+//! view `[header][the BUF cell, counted][byte offset, raw][byte length, raw]` with the tag BUFV that `slice` makes
+//! and that shares the bytes of its BUF cell. The reference counter never walks into the bytes. Mutable and
+//! immutable buffers are the same cells, and an immutable one is never written. Encodings, byte lengths and
+//! numeric reads and writes follow Node's lib/buffer.js.
 use super::*;
 
 static mut POOL_SIZE: i64 = 65536;
 
-unsafe fn raw(b: u64) -> (*mut u8, usize) {
+/// The BUF cell holding buffer `b`'s bytes, and the byte offset and length of `b` within it.
+unsafe fn span(b: u64) -> (u64, usize, usize) {
     let p = b as *mut u64;
-    (p.add(2) as *mut u8, *p.add(1) as usize)
+    if tag(p) == BUFV { (*p.add(1), *p.add(2) as usize, *p.add(3) as usize) } else { (b, 0, *p.add(1) as usize) }
+}
+
+unsafe fn raw(b: u64) -> (*mut u8, usize) {
+    let (cell, off, n) = span(b);
+    ((cell as *mut u8).add(16 + off), n)
 }
 
 pub(crate) unsafe fn data<'a>(b: u64) -> &'a [u8] {
@@ -33,6 +41,17 @@ pub(crate) unsafe fn new_buf(parts: &[&[u8]]) -> u64 {
 }
 
 unsafe fn zeros(n: usize) -> u64 { new_buf(&[&vec![0u8; n]]) }
+
+/// A view of bytes `[start, end)` of buffer `b`, which holds a reference to the BUF cell it shares.
+unsafe fn view(b: u64, start: usize, end: usize) -> u64 {
+    let (cell, off, _) = span(b);
+    inc(cell);
+    let p = rt_alloc(BUFV, 3);
+    *p.add(1) = cell;
+    *p.add(2) = (off + start) as u64;
+    *p.add(3) = (end - start) as u64;
+    p as u64
+}
 
 pub(crate) unsafe fn num(x: f64) -> u64 {
     let p = rt_alloc(NUM, 1);
@@ -293,9 +312,9 @@ pub unsafe extern "C-unwind" fn rt_buffer_get_at_offset(off: u64, b: u64) -> u64
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_buffer_slice(start: u64, end: u64, b: u64) -> u64 {
-    let d = data(b);
-    let (s, e) = (relative(int_of(start), d.len()), relative(int_of(end), d.len()));
-    new_buf(&[&d[s..e.max(s)]])
+    let n = span(b).2;
+    let (s, e) = (relative(int_of(start), n), relative(int_of(end), n));
+    view(b, s, e.max(s))
 }
 
 #[no_mangle]

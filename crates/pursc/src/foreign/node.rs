@@ -1,5 +1,4 @@
-//! Node's `path` and `process` modules, the `EventEmitter` that `Node.Stream` builds on, and `Data.JSDate`, which
-//! `Node.FS.Stats`'s date accessors return.
+//! Node's `path` and `process` modules, and the `EventEmitter` that `Node.Stream` builds on.
 use super::{Ext, LIB};
 
 pub const EXT: &[Ext] = &[
@@ -32,7 +31,4 @@ pub const EXT: &[Ext] = &[
     ("Node.EventEmitter.new", "rt_ee_new", 0, false, LIB),
     ("Node.EventEmitter.unsafeOn", "rt_ee_on", 3, false, LIB),
     ("Node.EventEmitter.unsafeOff", "rt_ee_off", 3, false, LIB),
-    ("Data.JSDate.toInstantImpl", "rt_date_to_instant", 3, false, LIB),
-    ("Data.JSDate.fromInstant", "rt_date_from_instant", 1, false, LIB),
-    ("Data.JSDate.isValid", "rt_date_is_valid", 1, false, LIB),
 ];

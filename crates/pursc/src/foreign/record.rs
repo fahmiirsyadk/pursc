@@ -2,8 +2,10 @@
 //! must be known at compile time: the lowering replaces a string literal by its label before the call.
 use super::Ext;
 
-/// The imports whose first argument is a label.
+/// The imports that take the program's label table after their arguments: the record ops, and the one that reads
+/// a record's labels back as names.
 pub const LABELED: &[&str] = &[
+    "Pursc.Object.fromRecord",
     "Record.Unsafe.unsafeHas",
     "Record.Unsafe.unsafeGet",
     "Record.Unsafe.unsafeSet",

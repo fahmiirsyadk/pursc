@@ -268,7 +268,7 @@ fn wrap_items(items: Vec<Item>, t: T) -> T {
 }
 
 /// Applies `f` to each sub-tree of `t`, including blocks that are values.
-fn each_child(t: &mut T, f: &mut dyn FnMut(&mut T)) {
+pub fn each_child(t: &mut T, f: &mut dyn FnMut(&mut T)) {
     match t {
         T::Let(_, r, b) => { if let Rhs::Block(bt) = r { f(&mut **bt) } f(&mut **b) }
         T::Tail(Rhs::Block(bt)) => f(&mut **bt),
@@ -302,6 +302,13 @@ fn inline_once(t: &mut T, counts: &HashMap<Jn, usize>, clauses: &HashSet<Jn>) {
             *t = *m;
         }
     }
+}
+
+/// Appends the constant `i` after the constants it reads, so each is set before it is read.
+fn caf_order(i: usize, deps: &[Vec<usize>], done: &mut [bool], out: &mut Vec<usize>) {
+    if std::mem::replace(&mut done[i], true) { return }
+    for &d in &deps[i] { caf_order(d, deps, done, out) }
+    out.push(i);
 }
 
 fn wanted(b: &Binder, names: &BTreeSet<String>) -> bool {
@@ -472,6 +479,9 @@ struct Lw {
     const_slots: HashMap<String, usize>,
     cafs: Vec<String>,
     caf_slots: HashMap<String, usize>,
+    /// The constants each constant reads while it is evaluated before `main`, by slot.
+    caf_deps: Vec<Vec<usize>>,
+    cur_caf: Option<usize>,
     running: Vec<String>,
     collect: bool,
     /// Static table of the program's labels, `[name, label]` pairs, filled at the end (see `foreign::record`).
@@ -506,7 +516,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
         specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
-        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), running: vec![], collect, table: None, missing: BTreeSet::new(), libs: BTreeSet::new(),
+        const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(), libs: BTreeSet::new(),
         user_ffi, used_user_libs: BTreeSet::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
@@ -520,6 +530,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         }
         let mut ctors = vec![];
         for (di, (key, e)) in decls.into_iter().enumerate() {
+            let e = foreign::rebind(&key).unwrap_or(e);
             if let Ex::Ctor(ty, _, nf) = &e {
                 let t = tags.entry(ty.clone()).or_insert(0);
                 lw.tags.insert(key.clone(), (*t, *nf as u16));
@@ -550,13 +561,27 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         let Some(k) = lw.cafs.get(inits.len()).cloned() else { break };
         let Some(G::Caf(e)) = lw.g.get(&k).cloned() else { bail!("{k} is not a top-level constant") };
         let mut cb = vec![];
+        lw.cur_caf = Some(inits.len());
         let v = lw.val(&e, &Env::new(), &mut cb).map_err(|err| anyhow!("in {k}: {err}"))?;
+        lw.cur_caf = None;
         lw.bind(&mut cb, Rhs::SetGlobal(inits.len(), v));
         inits.push((lw.pos.get(&k).copied().unwrap_or_default(), cb));
     }
     let ncafs = inits.len();
-    inits.sort_by_key(|(p, _)| *p);
-    let mut all: B = inits.into_iter().flat_map(|(_, cb)| cb).collect();
+    let mut order: Vec<usize> = (0..ncafs).collect();
+    order.sort_by_key(|&i| inits[i].0);
+    let (mut seq, mut done) = (vec![], vec![false; ncafs]);
+    for i in order { caf_order(i, &lw.caf_deps, &mut done, &mut seq) }
+    let mut all: B = vec![];
+    for i in seq {
+        let mut cb = std::mem::take(&mut inits[i].1);
+        let u = lw.fresh();
+        cb.push((u, Rhs::Imm(UNIT)));
+        let g = lw.funcs.len();
+        lw.funcs.push(Func { name: format!("pursc_init{i}"), params: vec![], body: wrap(cb, T::Ret(u)), closure: false });
+        let r = lw.fresh();
+        all.push((r, Rhs::Call(g, vec![])));
+    }
     all.extend(b);
     let u = lw.fresh();
     all.push((u, Rhs::Imm(UNIT)));
@@ -633,10 +658,11 @@ impl Lw {
                     if !matches!(r, Ex::Let(..) | Ex::App(..)) { break }
                     r = self.resolve(&float(r))?;
                 }
+                if self.specs.contains(k) { r = self.resolve_deep(&r)? }
                 let ar = arity(&r);
                 if self.inline(&r) && !self.mentions_busy(&r) { G::Alias(r) }
                 else if self.is_const(&r)? { G::Const(r) }
-                else if self.specs.contains(k) { G::Alias(r) }
+                else if self.specs.contains(k) && !self.mentions_busy(&r) { G::Alias(r) }
                 else if ar > 0 && matches!(r, Ex::Abs(..)) {
                     self.decls.insert(k.to_string(), r);
                     let i = self.reserve();
@@ -667,6 +693,42 @@ impl Lw {
             Ex::Update(x, fs) => self.mentions_busy(x) || fs.iter().any(|(_, y)| self.mentions_busy(y)),
             Ex::Lit(_) | Ex::Var(_) | Ex::Raw(_) | Ex::Ctor(..) => false,
         }
+    }
+
+    /// Resolves every global reference in `e`, including those under lambdas and in arguments, so that a
+    /// reference back to a declaration being lowered shows up as busy.
+    fn resolve_deep(&mut self, e: &Ex) -> Result<Ex> {
+        let e = match e {
+            Ex::Global(_) | Ex::App(..) | Ex::Accessor(..) => self.resolve(e)?,
+            _ => e.clone(),
+        };
+        Ok(match e {
+            Ex::App(f, a) => Ex::App(Box::new(self.resolve_deep(&f)?), Box::new(self.resolve_deep(&a)?)),
+            Ex::Abs(x, b) => Ex::Abs(x, Box::new(self.resolve_deep(&b)?)),
+            Ex::Accessor(l, x) => Ex::Accessor(l, Box::new(self.resolve_deep(&x)?)),
+            Ex::Let(bs, b) => {
+                let bs = bs.iter().map(|(n, x, rec)| Ok((n.clone(), self.resolve_deep(x)?, *rec))).collect::<Result<Vec<_>>>()?;
+                Ex::Let(bs, Box::new(self.resolve_deep(&b)?))
+            }
+            Ex::Case(ss, alts) => {
+                let ss = ss.iter().map(|s| self.resolve_deep(s)).collect::<Result<Vec<_>>>()?;
+                let alts = alts.into_iter().map(|a| {
+                    let body = match a.body {
+                        Body::Plain(x) => Body::Plain(self.resolve_deep(&x)?),
+                        Body::Guarded(gs) => Body::Guarded(gs.iter().map(|(g, x)| Ok((self.resolve_deep(g)?, self.resolve_deep(x)?))).collect::<Result<Vec<_>>>()?),
+                    };
+                    Ok(Alt { binders: a.binders, body })
+                }).collect::<Result<Vec<_>>>()?;
+                Ex::Case(ss, alts)
+            }
+            Ex::Rec(fs) => Ex::Rec(fs.iter().map(|(l, x)| Ok((l.clone(), self.resolve_deep(x)?))).collect::<Result<Vec<_>>>()?),
+            Ex::Arr(es) => Ex::Arr(es.iter().map(|x| self.resolve_deep(x)).collect::<Result<Vec<_>>>()?),
+            Ex::Update(x, fs) => {
+                let x = self.resolve_deep(&x)?;
+                Ex::Update(Box::new(x), fs.iter().map(|(l, y)| Ok((l.clone(), self.resolve_deep(y)?))).collect::<Result<Vec<_>>>()?)
+            }
+            e => e,
+        })
     }
 
     /// A constructor of a type with one constructor and one field: the value is the field, with no cell.
@@ -943,10 +1005,17 @@ impl Lw {
     }
 
     fn caf_slot(&mut self, k: &str) -> usize {
-        if let Some(&i) = self.caf_slots.get(k) { return i }
-        self.cafs.push(k.to_string());
-        self.caf_slots.insert(k.to_string(), self.cafs.len() - 1);
-        self.cafs.len() - 1
+        let i = match self.caf_slots.get(k) {
+            Some(&i) => i,
+            None => {
+                self.cafs.push(k.to_string());
+                self.caf_deps.push(vec![]);
+                self.caf_slots.insert(k.to_string(), self.cafs.len() - 1);
+                self.cafs.len() - 1
+            }
+        };
+        if let Some(c) = self.cur_caf { self.caf_deps[c].push(i) }
+        i
     }
 
     fn val(&mut self, e: &Ex, env: &Env, b: &mut B) -> Result<V> {
@@ -1092,11 +1161,14 @@ impl Lw {
                 self.used_user_libs.insert(li);
             }
         }
-        if op == Op::Serve || matches!(op, Op::Ext(i) if foreign::ext(i).3) {
-            for l in foreign::http::SERVE_LABELS {
-                let k = self.label(l);
-                vs.push(self.bind(b, Rhs::Imm(k)));
-            }
+        let labels: &[&str] = match op {
+            Op::Serve => &foreign::http::SERVE_LABELS,
+            Op::Ext(i) => foreign::labels(i),
+            _ => &[],
+        };
+        for l in labels {
+            let k = self.label(l);
+            vs.push(self.bind(b, Rhs::Imm(k)));
         }
         if matches!(op, Op::Ext(i) if foreign::record::LABELED.contains(&foreign::ext(i).0)) {
             let t = *self.table.get_or_insert_with(|| { self.statics.push(Static::Str(vec![])); self.statics.len() - 1 });

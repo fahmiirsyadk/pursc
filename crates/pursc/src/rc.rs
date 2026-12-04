@@ -39,12 +39,12 @@ impl Ctx {
     }
 }
 
-pub struct Rc { joins: HashMap<Jn, S>, pub scalar: HashSet<V>, pub raw: HashSet<V>, pub ret_raw: Vec<bool>, pub tokens: HashSet<V>, nv: V, fields: HashSet<(u16, u16, u16)>, sig: Vec<Vec<bool>> }
+pub struct Rc { joins: HashMap<Jn, S>, lets: HashMap<V, S>, pub scalar: HashSet<V>, pub raw: HashSet<V>, pub ret_raw: Vec<bool>, pub tokens: HashSet<V>, nv: V, fields: HashSet<(u16, u16, u16)>, sig: Vec<Vec<bool>> }
 
 impl Rc {
     pub fn new(nvars: V, repr: Repr, funcs: &[Func]) -> Self {
         let sig = funcs.iter().map(|f| f.params.iter().enumerate().map(|(k, _)| f.closure && k > 0).collect()).collect();
-        let mut rc = Rc { joins: HashMap::new(), scalar: repr.vars, raw: repr.raw, ret_raw: repr.ret_raw, tokens: HashSet::new(), nv: nvars, fields: repr.fields, sig };
+        let mut rc = Rc { joins: HashMap::new(), lets: HashMap::new(), scalar: repr.vars, raw: repr.raw, ret_raw: repr.ret_raw, tokens: HashSet::new(), nv: nvars, fields: repr.fields, sig };
         rc.signatures(funcs);
         rc
     }
@@ -111,15 +111,25 @@ impl Rc {
     }
 
     pub fn func(&mut self, i: usize, f: Func) -> Func {
+        self.lets.clear();
         let owned = f.params.iter().copied().zip(&self.sig[i]).filter(|(_, o)| **o).map(|(p, _)| p).collect();
         Func { body: self.rc(f.body, owned, Ctx::default()), ..f }
     }
 
     fn fresh(&mut self) -> V { self.nv += 1; self.nv }
 
+    /// Free variables of `t`. A `Let` is memoized by its variable, since each variable is bound once per function,
+    /// so the suffix of a let chain is never walked twice.
     fn fv(&mut self, t: &T) -> S {
         match t {
-            T::Let(v, r, b) => { let mut s = self.fv(b); s.remove(v); s.extend(self.fv_rhs(r)); s }
+            T::Let(v, r, b) => {
+                if let Some(s) = self.lets.get(v) { return s.clone() }
+                let mut s = self.fv(b);
+                s.remove(v);
+                s.extend(self.fv_rhs(r));
+                self.lets.insert(*v, s.clone());
+                s
+            }
             T::Dup(v, b) | T::Drop(v, b) => { let mut s = self.fv(b); s.insert(*v); s }
             T::Cell(_, _, _, b) => self.fv(b),
             T::Ret(v) => S::from([*v]),
@@ -196,11 +206,17 @@ impl Rc {
         let mut tok = None;
         if let Some(&(_, nf)) = ctx.cells.get(&x) {
             let t = self.fresh();
-            if assign(body, t, nf) { self.tokens.insert(t); tok = Some(t); }
+            if assign(body, t, nf) { self.tokens.insert(t); tok = Some(t); self.forget(body); }
         }
         let mut owned = self.drop_var(x, live, ctx, tok, wraps);
         owned.extend(tok);
         owned
+    }
+
+    /// Drops the memoized free variables of the lets in `t`, after `assign` changed what they use.
+    fn forget(&mut self, t: &mut T) {
+        if let T::Let(v, _, _) = t { self.lets.remove(v); }
+        each_child(t, &mut |c| self.forget(c));
     }
 
     fn rc(&mut self, t: T, mut owned: S, mut ctx: Ctx) -> T {

@@ -1,7 +1,17 @@
 //! `Foreign.Object` and `Foreign.Object.ST`, implemented in `crates/pursrt/src/object.rs`.
 use super::Ext;
+use crate::corefn::Ex;
+
+/// `fromHomogeneous` is `unsafeCoerce` in the library, which is right only where a record and an object share a
+/// representation. A record's pairs are labels, so the object is built from the record by the runtime import.
+pub fn rebind(k: &str) -> Option<Ex> {
+    let lam = |x: &str, b: Ex| Ex::Abs(x.into(), Box::new(b));
+    let from_record = Ex::App(Box::new(Ex::Global("Pursc.Object.fromRecord".into())), Box::new(Ex::Var("r".into())));
+    (k == "Foreign.Object.fromHomogeneous").then(|| lam("$__unused", lam("r", from_record)))
+}
 
 pub const EXT: &[Ext] = &[
+    ("Pursc.Object.fromRecord", "rt_obj_from_record", 1, false, None),
     ("Foreign.Object.empty", "rt_obj_empty", 0, false, None),
     ("Foreign.Object.size", "rt_obj_size", 1, false, None),
     ("Foreign.Object._lookup", "rt_obj_lookup", 4, false, None),
