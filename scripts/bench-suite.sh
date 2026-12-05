@@ -21,7 +21,7 @@ measure() {
 }
 echo "| program | pursc s | pursc MB | Node s | Node MB | output | leaks |" > $bin/results.md
 echo "|---|---|---|---|---|---|---|" >> $bin/results.md
-for m in Hello Fib ListOps MapBench RBTree Records NumBench; do
+for m in Hello Fib ListOps MapBench RBTree Records NumBench EffBench; do
   target/release/pursc examples/bench/output/$m/corefn.json -o $bin/$m
   target/release/pursc examples/bench/output/$m/corefn.json -o $bin/$m.checked --checked
   read -r pt pr < <(measure "$m.pursc" "$bin/$m")

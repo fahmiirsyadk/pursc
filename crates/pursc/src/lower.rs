@@ -360,6 +360,13 @@ fn wanted(b: &Binder, names: &BTreeSet<String>) -> bool {
 
 fn seen(excl: &Excl, x: V) -> usize { excl.iter().filter(|e| e.0 == x).map(|e| e.1).collect::<BTreeSet<_>>().len() }
 
+/// Whether substituting `a` under the binders `names` captures none of its free variables.
+fn closed_in(a: &Ex, names: &[String]) -> bool {
+    let mut fv = BTreeSet::new();
+    free(a, &mut vec![], &mut fv);
+    fv.iter().all(|v| !names.contains(v))
+}
+
 /// Every name bound anywhere inside `e`.
 fn all_binders(e: &Ex, out: &mut Vec<String>) {
     match e {
@@ -962,6 +969,28 @@ impl Lw {
                 }
             }
             Ex::Global(k) => self.resolve_global(k, args),
+            Ex::Let(bs, b) if !args.is_empty() && {
+                let names: Vec<String> = bs.iter().map(|(n, _, _)| n.clone()).collect();
+                args.iter().all(|a| closed_in(a, &names))
+            } => {
+                let b = self.resolve(&rebuild((**b).clone(), args))?;
+                Ok(Ex::Let(bs.clone(), Box::new(b)))
+            }
+            Ex::Case(ss, alts) if !args.is_empty() && args.iter().all(|a| matches!(a, Ex::Var(_) | Ex::Global(_) | Ex::Lit(_) | Ex::Raw(_))) && {
+                let mut names = vec![];
+                all_binders(&h, &mut names);
+                args.iter().all(|a| closed_in(a, &names))
+            } => {
+                let mut out = vec![];
+                for a in alts {
+                    let body = match &a.body {
+                        Body::Plain(x) => Body::Plain(self.resolve(&rebuild(x.clone(), args.clone()))?),
+                        Body::Guarded(gs) => Body::Guarded(gs.iter().map(|(g, x)| Ok((g.clone(), self.resolve(&rebuild(x.clone(), args.clone()))?))).collect::<Result<_>>()?),
+                    };
+                    out.push(Alt { binders: a.binders.clone(), body });
+                }
+                Ok(Ex::Case(ss.clone(), out))
+            }
             Ex::Abs(..) if !args.is_empty() => {
                 let (e, rest) = self.beta(h.clone(), &args);
                 if rest.len() < args.len() {
@@ -977,6 +1006,27 @@ impl Lw {
 
     fn resolve_global(&mut self, k: &str, args: Vec<Ex>) -> Result<Ex> {
         if let (true, [Ex::Lit(Lit::Num(x))]) = (k == "Data.Ring.negate<Data.Ring.ringNumber>", args.as_slice()) { return Ok(Ex::Lit(Lit::Num(-x))) }
+        match self.kind(k) {
+            Kind::Fx(Some(Fx::Op(Op::PureE))) if !args.is_empty() => {
+                self.ninl += 1;
+                let u = format!("$u{}", self.ninl);
+                let mut args = args;
+                let a = args.remove(0);
+                return self.resolve(&rebuild(Ex::Abs(u, Box::new(a)), args));
+            }
+            Kind::Fx(Some(Fx::Op(Op::BindE))) if args.len() >= 2 => {
+                self.ninl += 1;
+                let u = format!("$u{}", self.ninl);
+                let mut args = args;
+                let rest = args.split_off(2);
+                let k2 = args.pop().unwrap();
+                let m = args.pop().unwrap();
+                let run = Ex::App(Box::new(m), Box::new(Ex::Var(u.clone())));
+                let body = Ex::App(Box::new(Ex::App(Box::new(k2), Box::new(run))), Box::new(Ex::Var(u.clone())));
+                return self.resolve(&rebuild(Ex::Abs(u, Box::new(body)), rest));
+            }
+            _ => {}
+        }
         match self.kind(k) {
             Kind::Val if !self.busy(k) => {
                 if let G::Alias(a) = self.global(k)? { return self.resolve(&rebuild(a, args)) }
@@ -1320,13 +1370,13 @@ impl Lw {
             let v = match a {
                 Ex::Global(_) | Ex::Raw(_) | Ex::Lit(_) => a.clone(),
                 Ex::Var(n) if !names.contains(n) => a.clone(),
-                Ex::Var(_) => {
+                Ex::Abs(..) if closed_in(a, &names) => a.clone(),
+                _ => {
                     self.ninl += 1;
                     let f = format!("$b{}", self.ninl);
                     binds.push((f.clone(), a.clone(), false));
                     Ex::Var(f)
                 }
-                _ => { body = Ex::Abs(p, b); break }
             };
             k += 1;
             m.insert(p, v);

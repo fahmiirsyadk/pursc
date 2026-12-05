@@ -7,6 +7,13 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.16: magic-do (Effect binds become direct code)
+
+- **Rewrite.** In `resolve_global`, saturated `pureE a` becomes `\$u -> a` and `bindE m k` becomes `\$u -> k (m $u) $u`, so the existing inliner and beta reduction turn chains of Effect binds into straight-line code instead of building a closure per bind. Codegen and runtime are unchanged.
+- **Beta reduction.** An argument that is not a variable, global or literal used to stop reduction; it is now let-bound to a fresh `$b` name, and a lambda whose free variables none of the callee's binders capture is substituted directly. Leftover arguments are applied inside such a `let`, and a `case` applied to variables, globals or literals gets the arguments pushed into each branch (so `tailRecM`'s Loop/Done step no longer returns a closure that is called at once).
+- **EffBench** (`tailRecM` over Effect with a Ref, 3M iterations, `examples/bench`, in `bench-suite.sh`; the bench project now depends on tailrec and refs): 1.89 s → 1.02 s, median of 9 interleaved with 4.15; cells allocated under `--checked` 66,000,018 → 30,000,014. The remaining closures come from `Ref.modify_`, which goes through the Effect `map`/`apply`/`bind` dictionary path and is not inlined; removing them needs Effect-aware arity (functions taking the effect token directly).
+- **Measured.** `-D warnings` build, `cargo test --workspace` (14/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass. All 44 corpus packages match 4.15 (compiles, output, exit, leaks, missing); tailrec runs in 0.34 s instead of 1.02 s. The other six benches are within noise of 4.15 (median of 9: Fib 40/30 ms, ListOps 110/110, MapBench 270/270, RBTree 630/610, Records 200/190, NumBench 100/100), all matching 4.15's output.
+
 ## 4.15: unboxed Number
 
 - **Inline Number ops.** `numAdd`, `numSub`, `numMul`, `numDiv`, Number `==` (literal patterns included), the four Number comparisons and `Data.Int.toNumber` are now prim ops (`NumAdd`…`IntToNum`), compiled to Cranelift float instructions instead of runtime calls that each allocated a NUM cell. Comparisons use ordered `fcmp`, so NaN compares false as in JS. Math functions, `ordNumberImpl` and `show` stay runtime calls.

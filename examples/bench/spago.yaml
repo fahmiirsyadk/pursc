@@ -8,6 +8,8 @@ package:
     - maybe
     - ordered-collections
     - integers
+    - tailrec
+    - refs
 workspace:
   packageSet:
     registry: 77.10.1
