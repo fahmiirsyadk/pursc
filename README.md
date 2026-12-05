@@ -1,24 +1,24 @@
 # pursc
 
-`pursc` compiles PureScript CoreFn directly into small, fast native binaries using [Cranelift](https://cranelift.dev/) and Perceus reference counting — with no generated Rust intermediate code, no runtime GC, and no Node.js or `spago` required.
+`pursc` compiles PureScript CoreFn directly into small, fast native binaries using [Cranelift](https://cranelift.dev/) and Perceus reference counting — with no generated Rust intermediate code, no tracing GC, and no Node.js or `spago` runtime dependency.
 
 ## Highlights
 
-- **Fast native code:** Unboxed `Int`, specialized type class dictionaries, direct saturated calls, TCO loops, and Perceus memory reuse.
-- **Standalone toolchain:** `pursc` manages `purs` (0.15.16), resolves PureScript registry package sets, builds binaries in milliseconds, and links only what `main` reaches.
-- **Production batteries included:** `Aff` / `ParAff`, native `argonaut-core` JSON, `Foreign.Object`, UTF-16 strings & regex, `Pursc.IO` (files & TCP sockets with cancellation), multi-worker `Pursc.HTTP` server + `https://` client, and Node-compatible stdlib modules.
+- **Native performance:** Unboxed `Int`, monomorphic scalar record layout, mid-level IR simplification, dictionary & higher-order specialization, direct saturated calls, TCO loops, Perceus in-place memory reuse, and a generational cycle collector.
+- **Standalone toolchain:** Manages `purs` (`0.15.16`), resolves PureScript registry package sets, builds binaries rapidly, and links only modules reachable from `main`.
+- **Batteries included:** `Aff` / `ParAff`, native `argonaut-core` JSON, `Foreign.Object`, UTF-16 strings & regex, `Pursc.IO` (files & TCP sockets with cancellation), multi-worker `Pursc.HTTP` server + `https://` client, and Node-compatible stdlib modules.
 - **Custom C / staticlib FFI:** Link project `.c` sources or `.a`/`.o` archives directly from `spago.yaml` or `--ffi` using [`include/pursc.h`](include/pursc.h).
 
 ## Quick Start
 
-Requires `cargo` and a system C linker (`cc`). `pursc` automatically downloads the pinned `purs` binary and PureScript packages on first use.
+Requires `cargo` and a system C linker (`cc`). `pursc` downloads the pinned `purs` binary and PureScript packages automatically on first use.
 
 ```bash
 cargo build --release
 
 target/release/pursc init hello && cd hello
-../target/release/pursc run        # builds and runs src/Main.purs
-../target/release/pursc test       # builds and runs test/Main.purs
+../target/release/pursc run        # build and run src/Main.purs
+../target/release/pursc test       # build and run test/Main.purs
 ```
 
 ### CLI Commands
@@ -33,28 +33,7 @@ target/release/pursc init hello && cd hello
 | `pursc test [-- args]` | Build and run `Test.Main` |
 | `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--ffi`, `--checked`, `--time`, `--list-missing`) |
 
-Environment variables: `PURSC_HOME` (cache directory), `PURSC_PURS` (custom `purs` binary), `PURSC_STATS=1` (print allocation/leak stats on exit when built with `--checked`), `PURSC_STATS=2` (the same, plus one line per live cell: address, tag, reference count, words, and text of strings), `PURSC_WORKERS` / `PURSC_HOST` / `PURSC_MAX_BODY` / `PURSC_FETCH_TIMEOUT_MS` (HTTP tuning).
-
-## Benchmarks vs Node.js
-
-Measured with [`scripts/bench-suite.sh`](scripts/bench-suite.sh) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) on an 8-core Linux machine:
-
-| Workload | pursc | Node.js |
-|---|---|---|
-| Fib 32 | **0.06 s**, 3 MB | 0.18 s, 57 MB |
-| ListOps (2M) | **0.21 s**, 48 MB | 2.17 s, 449 MB |
-| MapBench (300k) | **0.67 s**, 18 MB | 2.59 s, 230 MB |
-| RBTree (1M) | **0.94 s**, 40 MB | 6.21 s, 244 MB |
-| HTTP `/work` (4 workers) | **5,253 req/s**, p99 19 ms, 2 MB PSS | 1,240 req/s, p99 123 ms, 429 MB PSS |
-| HTTP `/proxy` (4 workers, `serveAff`) | **38,475 req/s**, p99 5.7 ms | 3,151 req/s, p99 134 ms |
-
-## What's Included
-
-- **Language & Core:** Prelude, ADTs, records (`Record.Unsafe`, `Record.Builder`), closures, TCO, `Int`/`Number`/`Char`/`Boolean`, UTF-16 `String`, `Data.String.Regex`, `Data.Lazy`, `Data.Date`/`DateTime`, `Data.Nullable`, `Effect`/`Ref`/`ST` (`runSTFn1`–`runSTFn10`), `throwException`/`catchException`, `Partial.crashWith`.
-- **Concurrency & IO:** Full `Aff` & `ParAff` (`forkAff`, `killFiber`, `supervise`, `race`, `parTraverse`), `Pursc.IO` (files, dirs, stdio, TCP sockets with real cancellation).
-- **JSON & Maps:** Native `Foreign.Object` (`ST`) and `argonaut-core` (`Data.Argonaut.Core` + `Data.Argonaut.Parser`, powering `argonaut`, `argonaut-codecs`, `argonaut-generic`).
-- **HTTP:** `Pursc.HTTP.serve` / `serveAff` (`Request` includes `method`, `path`, `query`, `headers`, `body`) and `fetch` / `fetchText` over `http://` & `https://`.
-- **Node-compatible modules** (linked only when used via `pursrt-ext`): `Node.Path`, `Node.Process` (argv, env, pid, ppid, cwd, chdir, execPath, platform), `Node.Buffer`, `Node.FS` (Sync, Async, Aff, Streams), `Node.EventEmitter`.
+**Environment variables:** `PURSC_HOME` (cache directory), `PURSC_PURS` (custom `purs` binary), `PURSC_STATS=1|2` (exit allocation/leak stats with `--checked`), and HTTP tuning (`PURSC_WORKERS`, `PURSC_HOST`, `PURSC_MAX_BODY`, `PURSC_FETCH_TIMEOUT_MS`).
 
 ## Custom Native FFI
 
@@ -75,6 +54,7 @@ package:
 
 ```c
 #include <pursc.h>
+
 uint64_t ps_c_add(uint64_t a, uint64_t b) {
   return pursc_int(pursc_to_int(a) + pursc_to_int(b));
 }
@@ -82,18 +62,39 @@ uint64_t ps_c_add(uint64_t a, uint64_t b) {
 
 Arguments are borrowed; return values must be owned (`include/pursc.h` declares `rt_alloc`, `rt_new_str`, `rt_utf8`, `rt_effect`, `rt_throw`, and helpers).
 
-## Current Limitations
+## Project Layout & Contributing
 
-- **Platform:** Linux (x86_64) is the supported platform for now; macOS support is planned.
-- **Cycles & unwind coverage:** The cycle collector (`crates/pursrt/src/cycle.rs`) frees the reference cycles closed through `Ref` writes, recursive-value boxes and shared forced Lazies. Cycles closed only through ST array or object writes, or by forcing a Lazy that nothing else references, are not collected. A throw caught by `catchException` releases the cells of the generated frames it unwinds through. Rust runtime frames release theirs only where they are guarded, so a throw through an unguarded runtime callback (JSON, regex, date, string, number, nullable, and parts of Aff and the I/O foreigns) can still leak. `Error` values do not carry stack traces.
-- **Arbitrary JS FFI:** JavaScript `.js` foreign files still need C/Rust bindings wired via `package.ffi` / `--ffi` if not covered by the built-in runtime.
-- **Solver:** package installs resolve curated registry package sets rather than arbitrary semver ranges.
+- [`crates/pursc`](crates/pursc) — compiler CLI, CoreFn loader, toolchain manager, and compilation pipeline (`lower` → `opt` → `repr` → `rc` → `codegen`)
+- [`crates/pursrt`](crates/pursrt) — core runtime (allocator, Perceus RC, generational cycle collector, primitives, HTTP, I/O, JSON, objects)
+- [`crates/pursrt-ext`](crates/pursrt-ext) — optional Node-compatible stdlib FFI (`Node.FS`, `Node.Buffer`, `Node.Process`, `Node.Path`, `Node.EventEmitter`)
+- [`include/pursc.h`](include/pursc.h) — C FFI header
+- [`examples/`](examples) — sample PureScript suites, HTTP server tests, and benchmarks
 
-## Documentation & Tests
+### Building & Testing
+
+```bash
+# Build with strict warnings
+RUSTFLAGS="-D warnings" cargo build --release
+
+# Run Rust workspace unit tests
+cargo test --workspace
+
+# Run end-to-end PureScript parity, server, and benchmark suites
+# (requires purs, spago, node, and curl in PATH)
+scripts/test.sh
+scripts/server-test.sh
+scripts/bench-suite.sh
+```
+
+## Known Limitations
+
+- **Platform:** Currently targets Linux (`x86_64`).
+- **JS FFI:** Arbitrary `.js` foreign modules not provided by the built-in runtime require C/Rust bindings via `package.ffi` / `--ffi`.
+- **Package solver:** Dependency installation resolves curated registry package sets rather than arbitrary semver ranges.
+- **Cycle & exception edge cases:** The cycle collector handles cycles closed through `Ref` writes, recursive boxes, and shared forced `Lazy` thunks (not ST arrays/objects or unshared `Lazy` thunks). Caught exceptions unwind generated frames cleanly, while throws through unguarded runtime callbacks can leak; `Error` values do not carry stack traces.
+
+## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) — lowering pipeline, Perceus RC, value representation, and C ABI boundary
 - [Toolchain](docs/TOOLCHAIN.md) — standalone `purs` and package management
-- [Benchmarks](docs/BENCHMARKS.md) — methodology and full HTTP/compute tables
-- [Changelog](CHANGELOG.md) — milestone history and measurements
-
-Verification scripts (require `spago`, `purs`, `node`, `curl` for Node parity diffs): `scripts/test.sh`, `scripts/server-test.sh`, `scripts/bench-suite.sh`, `scripts/corpus.sh`.
+- [Benchmarks](docs/BENCHMARKS.md) — compute & HTTP benchmark methodology and setup
