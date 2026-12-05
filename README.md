@@ -85,7 +85,7 @@ Arguments are borrowed; return values must be owned (`include/pursc.h` declares 
 ## Current Limitations
 
 - **Platform:** Linux (x86_64) is the supported platform for now; macOS support is planned.
-- **Cycles & unwind coverage:** Self-referential reference cycles (`Ref.newWithSelf`) are not collected. A throw caught by `catchException` releases the cells of the generated frames it unwinds through. Rust runtime frames release theirs only where they are guarded, so a throw through an unguarded runtime callback (JSON, regex, date, string, number, nullable, and parts of Aff and the I/O foreigns) can still leak. `Error` values do not carry stack traces.
+- **Cycles & unwind coverage:** The cycle collector (`crates/pursrt/src/cycle.rs`) frees the reference cycles closed through `Ref` writes, recursive-value boxes and shared forced Lazies. Cycles closed only through ST array or object writes, or by forcing a Lazy that nothing else references, are not collected. A throw caught by `catchException` releases the cells of the generated frames it unwinds through. Rust runtime frames release theirs only where they are guarded, so a throw through an unguarded runtime callback (JSON, regex, date, string, number, nullable, and parts of Aff and the I/O foreigns) can still leak. `Error` values do not carry stack traces.
 - **Arbitrary JS FFI:** JavaScript `.js` foreign files still need C/Rust bindings wired via `package.ffi` / `--ffi` if not covered by the built-in runtime.
 - **Solver:** package installs resolve curated registry package sets rather than arbitrary semver ranges.
 

@@ -141,6 +141,11 @@ fn num_eq() -> Op {
     match foreign::lookup("Data.Eq.eqNumberImpl") { Some(Fx::Op(op)) => op, _ => unreachable!("eqNumberImpl is a runtime import") }
 }
 
+/// The runtime's `Pursc.Rt.boxFilled`, which buffers a recursive value's box as a cycle candidate once it is filled.
+fn box_filled() -> Op {
+    match foreign::lookup("Pursc.Rt.boxFilled") { Some(Fx::Op(op)) => op, _ => unreachable!("boxFilled is a runtime import") }
+}
+
 #[derive(Clone)]
 enum G { Fn(usize, usize), Ctor(u16, u16), Fx(Fx), Alias(Ex), Const(Ex), Caf(Ex), Busy }
 
@@ -1396,6 +1401,7 @@ impl Lw {
                     let k = self.label(BOX);
                     let x = self.val(e, &env, b)?;
                     let _ = self.bind(b, Rhs::Set(v, k, x));
+                    let _ = self.bind(b, Rhs::Prim(box_filled(), vec![v]));
                     continue;
                 }
                 let v = self.val(e, &env, b)?;

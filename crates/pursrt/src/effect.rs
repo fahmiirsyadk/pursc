@@ -129,6 +129,7 @@ pub unsafe extern "C-unwind" fn rt_ref_new_with_self(f: u64, _: u64) -> u64 {
     let old = *p.add(1);
     *p.add(1) = v;
     dec(old);
+    crate::cycle::candidate(cell.raw(), v);
     cell.into_raw()
 }
 
@@ -146,6 +147,7 @@ pub unsafe extern "C-unwind" fn rt_ref_write(v: u64, r: u64, _: u64) -> u64 {
     let old = *p.add(1);
     *p.add(1) = v;
     dec(old);
+    crate::cycle::candidate(r, v);
     UNIT
 }
 

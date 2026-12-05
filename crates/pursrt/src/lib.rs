@@ -9,6 +9,7 @@ use std::collections::HashSet;
 mod abi;
 mod aff;
 mod array;
+mod cycle;
 mod date;
 mod effect;
 mod json;
@@ -37,6 +38,8 @@ pub static mut FREE: [*mut u64; CLASSES] = [std::ptr::null_mut(); CLASSES];
 pub static mut HINTS: [u64; 4096] = [0; 4096];
 static mut PENDING: Vec<*mut u64> = Vec::new();
 static mut STATS: [u64; 3] = [0; 3]; // system allocations, cells allocated, cells freed (runtime paths only)
+#[cfg(test)]
+thread_local! { static FREED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) } }
 /// STATS and immortal cells when this process became a serving worker, which it reports relative to.
 static mut BASE: ([u64; 3], usize) = ([0; 3], 0);
 /// Heap cells made immortal as values of top-level constants.
@@ -119,6 +122,8 @@ unsafe fn get(n: usize) -> *mut u64 {
 #[inline(always)]
 unsafe fn put(p: *mut u64) {
     STATS[2] += 1;
+    #[cfg(test)]
+    FREED_HERE.with(|c| c.set(c.get() + 1));
     if let Some(live) = LIVE.as_mut() { live.remove(&p); }
     let n = fields(p);
     if n < CLASSES { *p.add(1) = FREE[n] as u64; FREE[n] = p } else { dealloc(p as *mut u8, layout(n)) }
@@ -231,6 +236,7 @@ pub unsafe fn stats_from_here() { BASE = (STATS, immortal_cells().len()) }
 pub unsafe fn report_stats() {
     use std::io::Write;
     let Some(mode) = std::env::var_os("PURSC_STATS") else { return };
+    cycle::finish();
     let (base, imm0) = BASE;
     let s = [STATS[0] - base[0], STATS[1] - base[1], STATS[2] - base[2]];
     let shared = immortal_cells();

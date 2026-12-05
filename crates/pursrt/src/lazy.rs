@@ -35,6 +35,7 @@ pub unsafe extern "C-unwind" fn rt_lazy_force(l: u64) -> u64 {
             *p.add(2) = v;
             dec(st);
             *p.add(1) = UNIT;
+            crate::cycle::forced(l, v);
         }
         _ => {}
     }
