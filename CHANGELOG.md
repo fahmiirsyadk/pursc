@@ -7,6 +7,13 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.19: single-heap-constructor matches skip the tag load
+
+- **Constructor tests.** When a constructor is the only one with fields in its type (`T` in `Tree = E | T ..`, `Cons`, `Just`, Map's `Node`), a match on it now tests just the pointer bit: the other constructors are immediates, so a pointer can only be that constructor. The 16-bit tag load and compare are gone from those tests (57 tag loads to 0 in RBTree).
+- **RBTree root cause.** Single-stepping one insert at 1M elements: pursc runs 1,948 instructions over 26 recursive `ins` calls (675 going down, 1,270 coming back up, with a full frame and five saved registers per level); gopurs runs 445, because it turns the uniquely owned recursion into a loop with an explicit path stack and stops climbing once the tree is unchanged. Two other suspects were measured and ruled out: duplicating the fallback allocation into every failed `balance` leaf (96 `AllocAt` sites to 28 with no time change), and re-tagging the key each level (2 instructions per level).
+- **RBTree:** 0.61 s → 0.58 s (median of 9 interleaved with 4.18). gopurs takes 0.33 s.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (14/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass. All 44 corpus packages match 4.18. MapBench, ListOps and Records within noise, same output.
+
 ## 4.18: Boolean conditions stay untagged
 
 - **Fused conditions.** A comparison already branched on its raw flag when the `if` came right after it. Now every comparison result, and every `&&`/`||` of such results, keeps its raw flag for the rest of its scope, so `if bx || by` and a later `if bx` branch on flags instead of building tagged Booleans and comparing them with `true`.

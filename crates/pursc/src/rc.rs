@@ -126,7 +126,7 @@ impl Rc {
             T::Let(_, _, k) => self.tails(k),
             T::Tail(Rhs::Call(g, a)) => self.sig[*g] = vec![true; a.len()],
             T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
-            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { self.tails(a); self.tails(b) }
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { self.tails(a); self.tails(b) }
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => self.tails(b),
         }
     }
@@ -136,7 +136,7 @@ impl Rc {
             T::Let(_, r, b) => { self.consumed_rhs(r, out); self.consumed(b, out) }
             T::Tail(r) => self.consumed_rhs(r, out),
             T::Ret(x) => { out.insert(*x); }
-            T::IsCtor(x, _, nf, a, b) => {
+            T::IsCtor(x, _, nf, _, a, b) => {
                 if *nf > 0 { out.insert(*x); }
                 self.consumed(a, out);
                 self.consumed(b, out);
@@ -233,7 +233,7 @@ impl Rc {
                 }
             }
             T::If(c, a, b) => T::If(c, Box::new(self.cl(*a, o.clone(), map, joins)), Box::new(self.cl(*b, o, map, joins))),
-            T::IsCtor(x, tag, nf, a, b) => T::IsCtor(x, tag, nf, Box::new(self.cl(*a, o.clone(), map, joins)), Box::new(self.cl(*b, o, map, joins))),
+            T::IsCtor(x, tag, nf, sole, a, b) => T::IsCtor(x, tag, nf, sole, Box::new(self.cl(*a, o.clone(), map, joins)), Box::new(self.cl(*b, o, map, joins))),
             T::Cell(x, tag, nf, b) => T::Cell(x, tag, nf, Box::new(self.cl(*b, o, map, joins))),
             T::Join(j, jb, m) => {
                 let m = self.cl(*m, o.clone(), map, joins);
@@ -276,7 +276,7 @@ impl Rc {
             T::Cell(_, _, _, b) => self.fv(b),
             T::Ret(v) => S::from([*v]),
             T::Tail(r) => self.fv_rhs(r),
-            T::If(v, a, b) | T::IsCtor(v, _, _, a, b) => { let mut s = self.fv(a); s.extend(self.fv(b)); s.insert(*v); s }
+            T::If(v, a, b) | T::IsCtor(v, _, _, _, a, b) => { let mut s = self.fv(a); s.extend(self.fv(b)); s.insert(*v); s }
             T::Join(j, jb, m) => { let s = self.fv(jb); self.joins.insert(*j, s); self.fv(m) }
             T::Jump(j) => self.joins[j].clone(),
             T::Fail => S::new(),
@@ -460,10 +460,10 @@ impl Rc {
                 pre.into_iter().fold(out, |k, d| T::Dup(d, bx(k)))
             }
             T::If(c, a, b) => T::If(c, bx(self.branch(*a, &owned, ctx.clone())), bx(self.branch(*b, &owned, ctx))),
-            T::IsCtor(x, tag, nf, a, b) => {
+            T::IsCtor(x, tag, nf, sole, a, b) => {
                 let mut inner = ctx.clone();
                 if nf > 0 { inner.cells.insert(x, (tag, nf)); }
-                T::IsCtor(x, tag, nf, bx(self.branch(*a, &owned, inner)), bx(self.branch(*b, &owned, ctx)))
+                T::IsCtor(x, tag, nf, sole, bx(self.branch(*a, &owned, inner)), bx(self.branch(*b, &owned, ctx)))
             }
             T::Cell(x, tag, nf, body) => {
                 let mut body = *body;
@@ -532,7 +532,7 @@ fn collect_field_src(t: &T, out: &mut HashMap<V, (V, u16)>) {
         }
         T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_field_src(b, out),
         T::Tail(Rhs::Block(bt)) => collect_field_src(bt, out),
-        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => {
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             collect_field_src(a, out);
             collect_field_src(b, out);
         }
@@ -547,7 +547,7 @@ fn compute_can_throw(funcs: &[Func]) -> Vec<bool> {
             T::Let(_, r, b) => scan_rhs(r, calls) | scan(b, calls),
             T::Tail(r) => scan_rhs(r, calls),
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => scan(b, calls),
-            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => scan(a, calls) | scan(b, calls),
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => scan(a, calls) | scan(b, calls),
             T::Ret(_) | T::Jump(_) => false,
         }
     }
@@ -614,7 +614,7 @@ fn assign_ex(t: &mut T, tok: V, nf: u16, live_jumps: &mut HashSet<Jn>) -> bool {
             _ => assign_ex(b, tok, nf, live_jumps),
         },
         T::Tail(r) => assign_rhs(r, tok, nf, live_jumps) == Some(true),
-        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) => {
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) => {
             let x = assign_ex(a, tok, nf, live_jumps);
             assign_ex(b, tok, nf, live_jumps) || x
         }
@@ -655,7 +655,7 @@ mod tests {
             }
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_defs(b, defs),
             T::Tail(Rhs::Block(bt)) => collect_defs(bt, defs),
-            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { collect_defs(a, defs); collect_defs(b, defs); }
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { collect_defs(a, defs); collect_defs(b, defs); }
             T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
         }
     }
@@ -666,7 +666,7 @@ mod tests {
             T::Let(_, r, b) => (match r { Rhs::Block(bt) => set_results_are_dropped(bt), _ => true }) && set_results_are_dropped(b),
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => set_results_are_dropped(b),
             T::Tail(Rhs::Block(bt)) => set_results_are_dropped(bt),
-            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => set_results_are_dropped(a) && set_results_are_dropped(b),
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => set_results_are_dropped(a) && set_results_are_dropped(b),
             T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => true,
         }
     }
@@ -753,7 +753,7 @@ mod tests {
             }
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => lets_of(b, out),
             T::Tail(Rhs::Block(bt)) => lets_of(bt, out),
-            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { lets_of(a, out); lets_of(b, out); }
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { lets_of(a, out); lets_of(b, out); }
             T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
         }
     }

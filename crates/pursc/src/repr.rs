@@ -83,7 +83,7 @@ fn collect_imms(t: &T, out: &mut HashMap<V, i64>) {
         }
         T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_imms(b, out),
         T::Tail(Rhs::Block(bt)) => collect_imms(bt, out),
-        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => {
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             collect_imms(a, out);
             collect_imms(b, out);
         }
@@ -323,7 +323,7 @@ impl Graph {
             T::Let(v, r, b) => { self.rhs(r, Key::Var(*v), p); self.walk(b, dest, p) }
             T::Ret(x) => self.edge_both(Key::Var(*x), dest),
             T::Tail(r) => self.rhs(r, dest, p),
-            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { self.walk(a, dest, p); self.walk(b, dest, p) }
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { self.walk(a, dest, p); self.walk(b, dest, p) }
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => self.walk(b, dest, p),
             T::Jump(_) | T::Fail => {}
         }
@@ -453,7 +453,7 @@ fn scan_uses(t: &T, g: &mut Graph) {
         T::Tail(r) => scan_rhs(r, g),
         T::Ret(_) | T::Jump(_) | T::Fail => {}
         T::If(c, a, b) => { g.forbidden.insert(*c); scan_uses(a, g); scan_uses(b, g) }
-        T::IsCtor(x, _, _, a, b) => { g.forbidden.insert(*x); scan_uses(a, g); scan_uses(b, g) }
+        T::IsCtor(x, _, _, _, a, b) => { g.forbidden.insert(*x); scan_uses(a, g); scan_uses(b, g) }
         T::Cell(v, _, _, b) => { g.forbidden.insert(*v); scan_uses(b, g) }
         T::Join(_, a, b) => { scan_uses(a, g); scan_uses(b, g) }
     }

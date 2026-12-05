@@ -100,7 +100,7 @@ pub enum T {
     Ret(V),
     Tail(Rhs),
     If(V, Box<T>, Box<T>),
-    IsCtor(V, u16, u16, Box<T>, Box<T>),
+    IsCtor(V, u16, u16, bool, Box<T>, Box<T>),
     /// Marks a variable as a constructor cell of the given shape without testing it: its shape is known
     /// from an enclosing test. Codegen emits nothing for it.
     Cell(V, u16, u16, Box<T>),
@@ -284,7 +284,7 @@ pub fn each_child(t: &mut T, f: &mut dyn FnMut(&mut T)) {
         T::Let(_, r, b) => { if let Rhs::Block(bt) = r { f(&mut **bt) } f(&mut **b) }
         T::Tail(Rhs::Block(bt)) => f(&mut **bt),
         T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => f(&mut **b),
-        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { f(&mut **a); f(&mut **b) }
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { f(&mut **a); f(&mut **b) }
         T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
     }
 }
@@ -332,7 +332,7 @@ fn t_reads(t: &T, gs: &mut Vec<usize>, calls: &mut Vec<usize>) {
         T::Let(_, r, b) => { rhs_reads(r, gs, calls); t_reads(b, gs, calls) }
         T::Tail(r) => rhs_reads(r, gs, calls),
         T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => t_reads(b, gs, calls),
-        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { t_reads(a, gs, calls); t_reads(b, gs, calls) }
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { t_reads(a, gs, calls); t_reads(b, gs, calls) }
         T::Ret(_) | T::Jump(_) | T::Fail => {}
     }
 }
@@ -696,6 +696,7 @@ struct Lw {
     pos: HashMap<String, (usize, usize)>,
     tags: HashMap<String, (u16, u16)>,
     family: HashMap<String, u16>,
+    sole: HashSet<String>,
     foreigns: HashSet<String>,
     sels: HashMap<String, String>,
     specs: HashSet<String>,
@@ -756,7 +757,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         }
     }
     let mut lw = Lw {
-        decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
+        decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), sole: HashSet::new(), foreigns: HashSet::new(), sels: HashMap::new(),
         specs: HashSet::new(), ho_cache: HashMap::new(), ho_count: HashMap::new(), inlining: vec![], inline_depth: 0, caller_inlined: 0, acyclic: HashMap::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(),
@@ -784,6 +785,9 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
             lw.pos.insert(key.clone(), (mi, di));
             lw.decls.insert(key, e);
         }
+        let mut heap: HashMap<&String, u16> = HashMap::new();
+        for (key, ty) in &ctors { if lw.tags[key].1 > 0 { *heap.entry(ty).or_insert(0) += 1 } }
+        for (key, ty) in &ctors { if lw.tags[key].1 > 0 && heap[ty] == 1 { lw.sole.insert(key.clone()); } }
         for (key, ty) in ctors { lw.family.insert(key, tags[&ty]); }
         for f in &m.foreign {
             let key = format!("{}.{f}", m.name);
@@ -2320,6 +2324,7 @@ impl Lw {
             _ => Spec::No,
         });
         if excl.contains(&(x, tag as i64)) { return self.tree(no, cols.to_vec(), excl, cx) }
+        let sole = self.sole.contains(name);
         let items = loads(&yes, c, x, &vs, |i, p| Rhs::Field(p, i as u16, Some((tag, nf))));
         let cols2 = splice(cols, c, vs);
         if (fam as usize).saturating_sub(seen(excl, x)) <= 1 {
@@ -2332,7 +2337,7 @@ impl Lw {
         let mut excl2 = excl.clone();
         excl2.push((x, tag as i64));
         let else_t = self.tree(no, cols.to_vec(), &excl2, cx)?;
-        Ok(T::IsCtor(x, tag, nf, bx(then_t), bx(else_t)))
+        Ok(T::IsCtor(x, tag, nf, sole, bx(then_t), bx(else_t)))
     }
 
     fn bool_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, b: bool) -> Result<T> {
@@ -2497,6 +2502,7 @@ impl Lw {
             }
             Binder::Ctor(c, args) => {
                 let G::Ctor(tag, nf) = self.global(&c)? else { bail!("{c} is not a constructor") };
+                let sole = self.sole.contains(&c);
                 let (mut loads, mut sub) = (vec![], vec![]);
                 for (i, a) in args.into_iter().enumerate() {
                     if matches!(a, Binder::Null) { continue }
@@ -2506,7 +2512,7 @@ impl Lw {
                 }
                 sub.extend(pats);
                 let k = self.matches(sub, env, body, j, run)?;
-                T::IsCtor(x, tag, nf, bx(wrap(loads, k)), bx(T::Jump(j)))
+                T::IsCtor(x, tag, nf, sole, bx(wrap(loads, k)), bx(T::Jump(j)))
             }
         })
     }

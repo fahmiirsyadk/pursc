@@ -246,7 +246,7 @@ fn collect_const_ints(t: &T, out: &mut HashMap<V, i64>) {
         }
         T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_const_ints(b, out),
         T::Tail(Rhs::Block(bt)) => collect_const_ints(bt, out),
-        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => {
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             collect_const_ints(a, out);
             collect_const_ints(b, out);
         }
@@ -433,7 +433,7 @@ impl Cg<'_, '_> {
                 };
                 self.branch(cond, a, b, k);
             }
-            T::IsCtor(x, tag, nf, a, b) => {
+            T::IsCtor(x, tag, nf, sole, a, b) => {
                 self.cond = None;
                 let xv = self.get(*x);
                 if *nf == 0 {
@@ -444,11 +444,13 @@ impl Cg<'_, '_> {
                     let low = self.b.ins().band_imm_s(xv, 1);
                     self.b.ins().brif(low, bb, &[], bc, &[]);
                     self.b.switch_to_block(bc);
-                    let tg = self.b.ins().uload16(I64, F, xv, 4);
-                    let cond = self.b.ins().icmp_imm_s(IntCC::Equal, tg, *tag as i64);
-                    let ba = self.b.create_block();
-                    self.b.ins().brif(cond, ba, &[], bb, &[]);
-                    self.b.switch_to_block(ba);
+                    if !*sole {
+                        let tg = self.b.ins().uload16(I64, F, xv, 4);
+                        let cond = self.b.ins().icmp_imm_s(IntCC::Equal, tg, *tag as i64);
+                        let ba = self.b.create_block();
+                        self.b.ins().brif(cond, ba, &[], bb, &[]);
+                        self.b.switch_to_block(ba);
+                    }
                     self.t(a, k);
                     self.b.switch_to_block(bb);
                     self.t(b, k);

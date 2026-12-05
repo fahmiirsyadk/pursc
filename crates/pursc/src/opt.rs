@@ -32,7 +32,7 @@ fn node_count(t: &T) -> usize {
         T::Let(_, r, b) => 1 + rhs_nodes(r) + node_count(b),
         T::Tail(r) => 1 + rhs_nodes(r),
         T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => 1 + node_count(b),
-        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => 1 + node_count(a) + node_count(b),
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => 1 + node_count(a) + node_count(b),
         T::Ret(_) | T::Jump(_) | T::Fail => 1,
     }
 }
@@ -57,7 +57,7 @@ fn count_jumps(t: &T, out: &mut HashMap<Jn, usize>, cross_block: &mut HashSet<Jn
         }
         T::Tail(Rhs::Block(bt)) => count_jumps(bt, out, cross_block, true),
         T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => count_jumps(b, out, cross_block, in_block),
-        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => {
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             count_jumps(a, out, cross_block, in_block);
             count_jumps(b, out, cross_block, in_block);
         }
@@ -126,7 +126,7 @@ fn clone_alpha(t: &T, map: &mut HashMap<V, V>, nvars: &mut V) -> T {
         T::Dup(v, b) => T::Dup(sub_v(*v, map), bx(clone_alpha(b, map, nvars))),
         T::Drop(v, b) => T::Drop(sub_v(*v, map), bx(clone_alpha(b, map, nvars))),
         T::If(c, a, b) => T::If(sub_v(*c, map), bx(clone_alpha(a, map, nvars)), bx(clone_alpha(b, map, nvars))),
-        T::IsCtor(x, tag, nf, a, b) => T::IsCtor(sub_v(*x, map), *tag, *nf, bx(clone_alpha(a, map, nvars)), bx(clone_alpha(b, map, nvars))),
+        T::IsCtor(x, tag, nf, sole, a, b) => T::IsCtor(sub_v(*x, map), *tag, *nf, *sole, bx(clone_alpha(a, map, nvars)), bx(clone_alpha(b, map, nvars))),
         T::Cell(x, tag, nf, b) => T::Cell(sub_v(*x, map), *tag, *nf, bx(clone_alpha(b, map, nvars))),
         T::Join(j, jb, m) => T::Join(*j, bx(clone_alpha(jb, map, nvars)), bx(clone_alpha(m, map, nvars))),
         T::Jump(j) => T::Jump(*j),
@@ -142,7 +142,7 @@ fn replace_all_jumps(t: T, j: Jn, jb: &T, nvars: &mut V) -> T {
         T::Drop(v, b) => T::Drop(v, bx(replace_all_jumps(*b, j, jb, nvars))),
         T::Cell(x, tag, nf, b) => T::Cell(x, tag, nf, bx(replace_all_jumps(*b, j, jb, nvars))),
         T::If(c, a, b) => T::If(c, bx(replace_all_jumps(*a, j, jb, nvars)), bx(replace_all_jumps(*b, j, jb, nvars))),
-        T::IsCtor(x, tag, nf, a, b) => T::IsCtor(x, tag, nf, bx(replace_all_jumps(*a, j, jb, nvars)), bx(replace_all_jumps(*b, j, jb, nvars))),
+        T::IsCtor(x, tag, nf, sole, a, b) => T::IsCtor(x, tag, nf, sole, bx(replace_all_jumps(*a, j, jb, nvars)), bx(replace_all_jumps(*b, j, jb, nvars))),
         T::Join(k, kjb, km) => T::Join(k, bx(replace_all_jumps(*kjb, j, jb, nvars)), bx(replace_all_jumps(*km, j, jb, nvars))),
         other => other,
     }
@@ -156,7 +156,7 @@ fn replace_single_jump(t: T, j: Jn, body: &mut Option<T>) -> T {
         T::Drop(v, b) => T::Drop(v, bx(replace_single_jump(*b, j, body))),
         T::Cell(x, tag, nf, b) => T::Cell(x, tag, nf, bx(replace_single_jump(*b, j, body))),
         T::If(c, a, b) => T::If(c, bx(replace_single_jump(*a, j, body)), bx(replace_single_jump(*b, j, body))),
-        T::IsCtor(x, tag, nf, a, b) => T::IsCtor(x, tag, nf, bx(replace_single_jump(*a, j, body)), bx(replace_single_jump(*b, j, body))),
+        T::IsCtor(x, tag, nf, sole, a, b) => T::IsCtor(x, tag, nf, sole, bx(replace_single_jump(*a, j, body)), bx(replace_single_jump(*b, j, body))),
         T::Join(k, kjb, km) => T::Join(k, bx(replace_single_jump(*kjb, j, body)), bx(replace_single_jump(*km, j, body))),
         other => other,
     }
@@ -171,7 +171,7 @@ fn simplify_joins(t: T, nvars: &mut V) -> T {
         T::Drop(v, b) => T::Drop(v, bx(simplify_joins(*b, nvars))),
         T::Cell(x, tag, nf, b) => T::Cell(x, tag, nf, bx(simplify_joins(*b, nvars))),
         T::If(c, a, b) => T::If(c, bx(simplify_joins(*a, nvars)), bx(simplify_joins(*b, nvars))),
-        T::IsCtor(x, tag, nf, a, b) => T::IsCtor(x, tag, nf, bx(simplify_joins(*a, nvars)), bx(simplify_joins(*b, nvars))),
+        T::IsCtor(x, tag, nf, sole, a, b) => T::IsCtor(x, tag, nf, sole, bx(simplify_joins(*a, nvars)), bx(simplify_joins(*b, nvars))),
         T::Join(j, jb, m) => {
             let jb = simplify_joins(*jb, nvars);
             let m = simplify_joins(*m, nvars);
@@ -395,7 +395,7 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
                 }
             }
         }
-        T::IsCtor(x, tag, nf, a, b) => {
+        T::IsCtor(x, tag, nf, sole, a, b) => {
             let x = st.sub(x);
             if nf == 0 {
                 if let Some(([lt, eq, gt], lhs, rhs)) = st.ord.get(&x).copied() {
@@ -428,7 +428,7 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
             sa.ctor.insert(x, (tag, nf));
             let mut sb = st.clone();
             sb.excl.insert((x, tag));
-            T::IsCtor(x, tag, nf, bx(simp(*a, &mut sa, nvars)), bx(simp(*b, &mut sb, nvars)))
+            T::IsCtor(x, tag, nf, sole, bx(simp(*a, &mut sa, nvars)), bx(simp(*b, &mut sb, nvars)))
         }
         T::Cell(x, tag, nf, b) => {
             let x = st.sub(x);
@@ -490,7 +490,7 @@ fn collect_uses(t: &T, out: &mut HashSet<V>) {
         T::Cell(_, _, _, b) => collect_uses(b, out),
         T::Ret(v) => { out.insert(*v); }
         T::Tail(r) => rhs_uses(r, out),
-        T::If(v, a, b) | T::IsCtor(v, _, _, a, b) => { out.insert(*v); collect_uses(a, out); collect_uses(b, out); }
+        T::If(v, a, b) | T::IsCtor(v, _, _, _, a, b) => { out.insert(*v); collect_uses(a, out); collect_uses(b, out); }
         T::Join(_, jb, m) => { collect_uses(jb, out); collect_uses(m, out); }
         T::Jump(_) | T::Fail => {}
     }
@@ -545,12 +545,12 @@ fn dce(t: T) -> (T, HashSet<V>) {
             ua.insert(c);
             (T::If(c, bx(a2), bx(b2)), ua)
         }
-        T::IsCtor(x, tag, nf, a, b) => {
+        T::IsCtor(x, tag, nf, sole, a, b) => {
             let (a2, mut ua) = dce(*a);
             let (b2, ub) = dce(*b);
             ua.extend(ub);
             ua.insert(x);
-            (T::IsCtor(x, tag, nf, bx(a2), bx(b2)), ua)
+            (T::IsCtor(x, tag, nf, sole, bx(a2), bx(b2)), ua)
         }
         T::Join(j, jb, m) => {
             let (jb2, mut ujb) = dce(*jb);
@@ -589,7 +589,7 @@ mod tests {
                 T::Let(5, Rhs::Imm(3), bx(
                     T::Let(6, Rhs::Prim(Op::OrdInt, vec![3, 4, 5, 1, 2]), bx(
                         T::Join(1, bx(T::Ret(1)), bx(
-                            T::IsCtor(6, 0, 0, bx(T::Jump(1)), bx(T::Ret(2)))
+                            T::IsCtor(6, 0, 0, false, bx(T::Jump(1)), bx(T::Ret(2)))
                         ))
                     ))
                 ))
