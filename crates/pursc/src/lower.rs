@@ -303,6 +303,36 @@ fn inline_once(t: &mut T, counts: &HashMap<Jn, usize>, clauses: &HashSet<Jn>) {
 }
 
 /// Appends the constant `i` after the constants it reads, so each is set before it is read.
+/// The constants each function reads, and the functions it calls or makes closures of. A constant's initializer must
+/// run after every constant that the code it can run reads, including a closure it stores that a later initializer
+/// applies; its position in the source does not always give that order.
+fn call_reads(funcs: &[Func]) -> Vec<(Vec<usize>, Vec<usize>)> {
+    funcs.iter().map(|f| {
+        let (mut gs, mut calls) = (vec![], vec![]);
+        t_reads(&f.body, &mut gs, &mut calls);
+        (gs, calls)
+    }).collect()
+}
+
+fn t_reads(t: &T, gs: &mut Vec<usize>, calls: &mut Vec<usize>) {
+    match t {
+        T::Let(_, r, b) => { rhs_reads(r, gs, calls); t_reads(b, gs, calls) }
+        T::Tail(r) => rhs_reads(r, gs, calls),
+        T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => t_reads(b, gs, calls),
+        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => { t_reads(a, gs, calls); t_reads(b, gs, calls) }
+        T::Ret(_) | T::Jump(_) | T::Fail => {}
+    }
+}
+
+fn rhs_reads(r: &Rhs, gs: &mut Vec<usize>, calls: &mut Vec<usize>) {
+    match r {
+        Rhs::Global(g) => gs.push(*g),
+        Rhs::Call(f, _) | Rhs::Clo(f, _) => calls.push(*f),
+        Rhs::Block(b) => t_reads(b, gs, calls),
+        _ => {}
+    }
+}
+
 fn caf_order(i: usize, deps: &[Vec<usize>], done: &mut [bool], out: &mut Vec<usize>) {
     if std::mem::replace(&mut done[i], true) { return }
     for &d in &deps[i] { caf_order(d, deps, done, out) }
@@ -666,6 +696,18 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         inits.push((lw.pos.get(&k).copied().unwrap_or_default(), cb));
     }
     let ncafs = inits.len();
+    let reads = call_reads(&lw.funcs);
+    for (i, (_, cb)) in inits.iter().enumerate() {
+        let (mut gs, mut calls) = (vec![], vec![]);
+        for (_, r) in cb { rhs_reads(r, &mut gs, &mut calls) }
+        let mut seen = vec![false; lw.funcs.len()];
+        while let Some(f) = calls.pop() {
+            if std::mem::replace(&mut seen[f], true) { continue }
+            gs.extend(&reads[f].0);
+            calls.extend(&reads[f].1);
+        }
+        lw.caf_deps[i].extend(gs.into_iter().filter(|&g| g != i && g < ncafs));
+    }
     let mut order: Vec<usize> = (0..ncafs).collect();
     order.sort_by_key(|&i| inits[i].0);
     let (mut seq, mut done) = (vec![], vec![false; ncafs]);
@@ -1112,10 +1154,6 @@ impl Lw {
         let k2 = if let Some(existing) = self.ho_cache.get(&cache_key) {
             existing.clone()
         } else {
-            let n = self.ho_count.entry(k.to_string()).or_default();
-            *n += 1;
-            let id = *n;
-            let key = format!("{k}$ho{id}");
             let mut m = HashMap::new();
             for (&i, a) in spec_idx.iter().zip(spec_exprs) {
                 m.insert(params[i].clone(), a);
@@ -1126,9 +1164,18 @@ impl Lw {
                     body = Ex::Abs(params[j].clone(), Box::new(body));
                 }
             }
+            let n = self.ho_count.get(k).copied().unwrap_or(0) + 1;
+            let key = format!("{k}$ho{n}");
             if let Some(p) = self.synth_pos(k, &body) { self.pos.insert(key.clone(), p); }
             let body = self.float(body, &key);
             let mut body = self.expand_arity(&body);
+            // A specialization that takes no arguments would be a constant or an alias, and resolving an alias
+            // substitutes its body, which here can mention the specialization again and so never ends.
+            if !matches!(body, Ex::Abs(..)) {
+                self.pos.remove(&key);
+                return Ok(None);
+            }
+            self.ho_count.insert(k.to_string(), n);
             let mut lifted = vec![];
             lift_fields(&key, &mut body, &mut lifted);
             self.decls.extend(lifted);

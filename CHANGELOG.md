@@ -7,6 +7,14 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.14: startup order follows calls and closures, no argument-free specializations
+
+Fixes three corpus regressions from adf6854 (optimizer pipeline), which CI did not catch because it does not run the corpus.
+
+- **Startup order.** A constant's initializer was placed after the constants it names directly, and otherwise by source position. Since adf6854, non-pure dictionary lets float into `$float` declarations, so an initializer could call a helper, or apply a stored closure, that reads a constant set later. enums (`enumOption$float15` reads a constant set by the next initializer; `lam430`, stored in global 71 and applied by `init57`, reads global 78) and argonaut-codecs segfaulted before printing anything. Dependencies now follow direct calls and the code of closures an initializer makes, transitively (`call_reads` in lower.rs).
+- **`ho_spec` aliases.** Specializing `Data.List.Lazy.takeWhile p = List <<< map go <<< unwrap` on its only parameter left a declaration with no arguments: an alias whose body, through `go`, names `takeWhile p` again, which resolves back to the same specialization. Lowering expanded it without end, and the compiler overflowed its stack on lists. A specialization that is not a function after arity expansion is declined.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (14/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass. All 45 corpus rows match 4.13 (compiles, output, exit, leaks, missing). bench-suite: Fib 0.05 s, ListOps 0.12, MapBench 0.31, RBTree 0.63, Records 0.21, all matching Node with no leaks.
+
 ## 4.13: a targeted cycle collector
 
 - **Candidates.** A reference cycle needs a store of a pointer into an existing cell. The runtime buffers the stored-into cell at the three stores that can close one: a recursive value's box once it is filled (`Pursc.Rt.boxFilled`, emitted after the box `Set` in lowering), a Ref after `write`/`modify`/`newWithSelf`, and a forced Lazy when something besides the forcer still references it. `crates/pursrt/src/cycle.rs` collects them with Bacon–Rajan trial deletion restricted to the candidates (explicit stacks, side tables with an address hasher), unlinks the edges inside each garbage cycle and frees it through the normal release path. The inc/dec/free paths and the compiler's inline code are unchanged. With `PURSC_STATS`, exit collects and drops the buffer so the counts are real.
