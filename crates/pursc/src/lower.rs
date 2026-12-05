@@ -367,6 +367,110 @@ fn closed_in(a: &Ex, names: &[String]) -> bool {
     fv.iter().all(|v| !names.contains(v))
 }
 
+/// `e` with every local it binds renamed apart (keeping each name as a prefix), so substituting an
+/// expression into it can capture none of that expression's free variables.
+fn freshen(e: &Ex, env: &HashMap<String, String>, n: &mut usize) -> Ex {
+    let fresh = |x: &str, n: &mut usize| { *n += 1; format!("{x}'{n}") };
+    match e {
+        Ex::Var(x) => env.get(x).map_or_else(|| e.clone(), |y| Ex::Var(y.clone())),
+        Ex::App(f, a) => Ex::App(Box::new(freshen(f, env, n)), Box::new(freshen(a, env, n))),
+        Ex::Abs(x, b) => {
+            let y = fresh(x, n);
+            let mut env = env.clone();
+            env.insert(x.clone(), y.clone());
+            Ex::Abs(y, Box::new(freshen(b, &env, n)))
+        }
+        Ex::Let(bs, b) => {
+            let mut env = env.clone();
+            let mut out = Vec::with_capacity(bs.len());
+            for (i, (x, rhs, rec)) in bs.iter().enumerate() {
+                if *rec && (i == 0 || !bs[i - 1].2) {
+                    for (y, _, _) in bs[i..].iter().take_while(|b| b.2) { let z = fresh(y, n); env.insert(y.clone(), z); }
+                }
+                let r = freshen(rhs, &env, n);
+                let y = if *rec { env[x].clone() } else { let z = fresh(x, n); env.insert(x.clone(), z.clone()); z };
+                out.push((y, r, *rec));
+            }
+            Ex::Let(out, Box::new(freshen(b, &env, n)))
+        }
+        Ex::Case(ss, alts) => Ex::Case(ss.iter().map(|x| freshen(x, env, n)).collect(), alts.iter().map(|a| {
+            let mut env = env.clone();
+            let binders = a.binders.iter().map(|b| freshen_binder(b, &mut env, n)).collect();
+            let body = match &a.body {
+                Body::Plain(x) => Body::Plain(freshen(x, &env, n)),
+                Body::Guarded(gs) => Body::Guarded(gs.iter().map(|(g, x)| (freshen(g, &env, n), freshen(x, &env, n))).collect()),
+            };
+            Alt { binders, body }
+        }).collect()),
+        Ex::Rec(fs) => Ex::Rec(fs.iter().map(|(l, x)| (l.clone(), freshen(x, env, n))).collect()),
+        Ex::Arr(es) => Ex::Arr(es.iter().map(|x| freshen(x, env, n)).collect()),
+        Ex::Accessor(l, x) => Ex::Accessor(l.clone(), Box::new(freshen(x, env, n))),
+        Ex::Update(x, fs) => Ex::Update(Box::new(freshen(x, env, n)), fs.iter().map(|(l, y)| (l.clone(), freshen(y, env, n))).collect()),
+        _ => e.clone(),
+    }
+}
+
+fn freshen_binder(b: &Binder, env: &mut HashMap<String, String>, n: &mut usize) -> Binder {
+    match b {
+        Binder::Var(x) => { *n += 1; let y = format!("{x}'{n}"); env.insert(x.clone(), y.clone()); Binder::Var(y) }
+        Binder::Named(x, p) => {
+            *n += 1;
+            let y = format!("{x}'{n}");
+            env.insert(x.clone(), y.clone());
+            Binder::Named(y, Box::new(freshen_binder(p, env, n)))
+        }
+        Binder::Ctor(c, ps) => Binder::Ctor(c.clone(), ps.iter().map(|p| freshen_binder(p, env, n)).collect()),
+        Binder::Rec(fs) => Binder::Rec(fs.iter().map(|(l, p)| (l.clone(), freshen_binder(p, env, n))).collect()),
+        Binder::Arr(ps) => Binder::Arr(ps.iter().map(|p| freshen_binder(p, env, n)).collect()),
+        Binder::Null | Binder::Lit(_) => b.clone(),
+    }
+}
+
+/// Whether `e` mentions an effect token (`$u`, made for `pureE`/`bindE`) or an extra parameter of an
+/// over-applied copy (`$o`), so it may run an effect.
+fn mentions_token(e: &Ex) -> bool {
+    let mut fv = BTreeSet::new();
+    free(e, &mut vec![], &mut fv);
+    fv.iter().any(|v| v.starts_with("$u") || v.starts_with("$o"))
+}
+
+/// Whether copying `a` to every use of `p` in `body` keeps the code small: it is used at most once, or
+/// it is itself small.
+fn copyable(a: &Ex, body: &Ex, p: &str) -> bool {
+    if ast_nodes(a) <= COPY_NODES { return true }
+    let mut fv = 0;
+    count_uses(body, p, &mut fv);
+    fv <= 1
+}
+
+const COPY_NODES: usize = 60;
+
+fn count_uses(e: &Ex, p: &str, n: &mut usize) {
+    match e {
+        Ex::Var(x) => if x == p { *n += 1 },
+        Ex::App(f, a) => { count_uses(f, p, n); count_uses(a, p, n) }
+        Ex::Abs(x, b) => if x != p { count_uses(b, p, n) },
+        Ex::Let(bs, b) => {
+            for (x, rhs, _) in bs { count_uses(rhs, p, n); if x == p { return } }
+            count_uses(b, p, n)
+        }
+        Ex::Case(ss, alts) => {
+            for x in ss { count_uses(x, p, n) }
+            for a in alts {
+                match &a.body {
+                    Body::Plain(x) => count_uses(x, p, n),
+                    Body::Guarded(gs) => for (g, x) in gs { count_uses(g, p, n); count_uses(x, p, n) },
+                }
+            }
+        }
+        Ex::Rec(fs) => for (_, x) in fs { count_uses(x, p, n) },
+        Ex::Arr(es) => for x in es { count_uses(x, p, n) },
+        Ex::Accessor(_, x) => count_uses(x, p, n),
+        Ex::Update(x, fs) => { count_uses(x, p, n); for (_, y) in fs { count_uses(y, p, n) } }
+        _ => {}
+    }
+}
+
 /// Every name bound anywhere inside `e`.
 fn all_binders(e: &Ex, out: &mut Vec<String>) {
     match e {
@@ -627,6 +731,8 @@ struct Lw {
     missing: BTreeSet<String>,
     user_ffi: HashMap<String, (usize, usize, usize)>,
     used_user_libs: BTreeSet<usize>,
+    /// The Effect op (`bindE`, `pureE`) each global checked so far resolves to.
+    binds: HashMap<String, Option<Op>>,
 }
 
 /// Lowers the program whose entry is `main` of the last module (modules come dependencies first).
@@ -654,7 +760,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         specs: HashSet::new(), ho_cache: HashMap::new(), ho_count: HashMap::new(), inlining: vec![], inline_depth: 0, caller_inlined: 0, acyclic: HashMap::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(),
-        user_ffi, used_user_libs: BTreeSet::new(),
+        user_ffi, used_user_libs: BTreeSet::new(), binds: HashMap::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
         let mut tags: HashMap<String, u16> = HashMap::new();
@@ -1059,11 +1165,46 @@ impl Lw {
                         self.inline_depth -= 1;
                         return res;
                     }
+                    if args.len() > ar {
+                        if let Some(k2) = self.ov_spec(k, ar, args.len() - ar) {
+                            return self.resolve(&rebuild(Ex::Global(k2), args));
+                        }
+                    }
                 }
             }
             _ => {}
         }
         Ok(rebuild(Ex::Global(k.to_string()), args))
+    }
+
+    /// A copy of `k` that also takes the `extra` arguments its result is applied to, so a call with more
+    /// arguments than `k` declares (an Effect run with its token, a function returned and applied at once)
+    /// is one direct call and the returned closure is never built.
+    fn ov_spec(&mut self, k: &str, ar: usize, extra: usize) -> Option<String> {
+        let key = format!("{k}$ov{extra}");
+        if self.decls.contains_key(&key) { return Some(key) }
+        let decl = self.decls[k].clone();
+        if ast_nodes(&decl) > 600 { return None }
+        let mut params = vec![];
+        let mut inner = decl;
+        for _ in 0..ar {
+            let Ex::Abs(p, b) = inner else { return None };
+            params.push(p);
+            inner = *b;
+        }
+        let mut os = vec![];
+        for _ in 0..extra {
+            self.ninl += 1;
+            os.push(format!("$o{}", self.ninl));
+        }
+        let body = rebuild(inner, os.iter().map(|o| Ex::Var(o.clone())).collect());
+        let mut e = params.into_iter().chain(os).rev().fold(body, |b, p| Ex::Abs(p, Box::new(b)));
+        if let Some(p) = self.synth_pos(k, &e) { self.pos.insert(key.clone(), p); }
+        let mut lifted = vec![];
+        lift_fields(&key, &mut e, &mut lifted);
+        self.decls.extend(lifted);
+        self.decls.insert(key.clone(), e);
+        Some(key)
     }
 
     /// A copy of `k` with its leading dictionary parameters fixed to known dictionaries.
@@ -1337,53 +1478,143 @@ impl Lw {
     /// bound to fresh names first, so each is evaluated once.
     fn instantiate(&mut self, k: &str, args: &[Ex]) -> Ex {
         let mut e = self.decls[k].clone();
-        let mut names = vec![];
-        all_binders(&e, &mut names);
-        let (mut binds, mut m) = (vec![], HashMap::new());
-        for a in args {
+        let mut ps = vec![];
+        for _ in args {
             let Ex::Abs(p, body) = e else { unreachable!() };
-            let v = match a {
-                Ex::Global(_) | Ex::Raw(_) | Ex::Lit(Lit::Int(_) | Lit::Bool(_)) => a.clone(),
-                Ex::Var(n) if !names.contains(n) => a.clone(),
-                _ => {
-                    self.ninl += 1;
-                    let f = format!("$i{}", self.ninl);
-                    binds.push((f.clone(), a.clone(), false));
-                    Ex::Var(f)
-                }
-            };
-            m.insert(p, v);
+            ps.push(p);
             e = *body;
         }
-        let body = subst(&e, &m);
-        if binds.is_empty() { body } else { Ex::Let(binds, Box::new(body)) }
+        let (e, names) = self.apart(e, args);
+        self.bind_args(ps, args, e, &names, "$i", false)
     }
 
     /// Reduces a lambda applied to arguments that need no evaluation, binding colliding locals to fresh
     /// names so capture cannot occur, returning the body and the arguments the lambda did not take.
     fn beta<'a>(&mut self, e: Ex, args: &'a [Ex]) -> (Ex, &'a [Ex]) {
-        let mut names = vec![];
-        all_binders(&e, &mut names);
-        let (mut binds, mut m, mut k, mut body) = (vec![], HashMap::new(), 0, e);
+        let (mut ps, mut body) = (vec![], e);
         while let Ex::Abs(p, b) = body {
-            let Some(a) = args.get(k) else { body = Ex::Abs(p, b); break };
+            if ps.len() == args.len() { body = Ex::Abs(p, b); break }
+            ps.push(p);
+            body = *b;
+        }
+        let k = ps.len();
+        let (body, names) = self.apart(body, &args[..k]);
+        (self.bind_args(ps, &args[..k], body, &names, "$b", true), &args[k..])
+    }
+
+    /// `body` and the names it binds, renamed apart first when one of them is free in an argument.
+    fn apart(&mut self, body: Ex, args: &[Ex]) -> (Ex, Vec<String>) {
+        let mut names = vec![];
+        all_binders(&body, &mut names);
+        if names.is_empty() || args.iter().all(|a| closed_in(a, &names)) { return (body, names) }
+        let body = freshen(&body, &HashMap::new(), &mut self.ninl);
+        names.clear();
+        all_binders(&body, &mut names);
+        (body, names)
+    }
+
+    /// Substitutes each argument for its parameter in `body` when that costs no work and captures nothing,
+    /// and binds the others to fresh names so each is evaluated once.
+    fn bind_args(&mut self, ps: Vec<String>, args: &[Ex], body: Ex, names: &[String], prefix: &str, any_lit: bool) -> Ex {
+        let (mut binds, mut m) = (vec![], HashMap::new());
+        for (p, a) in ps.into_iter().zip(args) {
+            let (pure_run, runs);
+            let a = if matches!(a, Ex::App(..)) && mentions_token(a) {
+                runs = true;
+                let h = spine(a).0;
+                match &h {
+                    Ex::Global(g) if self.sels.contains_key(g) || self.effect_op(g) == Some(Op::PureE) => { pure_run = self.resolve(a).unwrap_or_else(|_| a.clone()); &pure_run }
+                    _ => a,
+                }
+            } else { runs = false; a };
             let v = match a {
-                Ex::Global(_) | Ex::Raw(_) | Ex::Lit(_) => a.clone(),
+                Ex::Global(_) | Ex::Raw(_) | Ex::Lit(Lit::Int(_) | Lit::Bool(_)) => a.clone(),
+                Ex::Lit(_) if any_lit => a.clone(),
                 Ex::Var(n) if !names.contains(n) => a.clone(),
-                Ex::Abs(..) if closed_in(a, &names) => a.clone(),
+                Ex::Abs(..) if !runs && closed_in(a, names) && copyable(a, &body, &p) => a.clone(),
+                Ex::App(..) if ((self.partial(a) && copyable(a, &body, &p) && !(runs && spine(a).1.iter().any(|x| matches!(x, Ex::Abs(..))))) || (!runs && self.simple_app(a) && self.used_once_by_token(&body, &p))) && closed_in(a, names) => a.clone(),
                 _ => {
                     self.ninl += 1;
-                    let f = format!("$b{}", self.ninl);
+                    let f = format!("{prefix}{}", self.ninl);
                     binds.push((f.clone(), a.clone(), false));
                     Ex::Var(f)
                 }
             };
-            k += 1;
             m.insert(p, v);
-            body = *b;
         }
         let out = if m.is_empty() { body } else { subst(&body, &m) };
-        (if binds.is_empty() { out } else { Ex::Let(binds, Box::new(out)) }, &args[k..])
+        if binds.is_empty() { out } else { Ex::Let(binds, Box::new(out)) }
+    }
+
+    /// A known function applied to fewer arguments than it takes, each a variable, global, literal or
+    /// lambda: copying it to each use costs no work, and a use that supplies the rest becomes a direct call.
+    fn partial(&self, e: &Ex) -> bool { matches!(spine(e).0, Ex::Global(_)) && self.inline(e) && self.cheap_args(e) }
+
+    /// A global applied to arguments that are each a variable, global, literal, lambda or `partial`, and
+    /// to no effect token: an application to a token runs an effect, which must stay where it is.
+    fn simple_app(&self, e: &Ex) -> bool { matches!(spine(e).0, Ex::Global(_)) && self.cheap_args(e) && !mentions_token(e) }
+
+    fn cheap_args(&self, e: &Ex) -> bool {
+        spine(e).1.iter().all(|a| matches!(a, Ex::Var(_) | Ex::Global(_) | Ex::Lit(_) | Ex::Raw(_) | Ex::Abs(..)) || self.partial(a))
+    }
+
+    /// Whether `p` occurs free in `e` exactly once, outside case alternatives and outside every lambda
+    /// except those an effect runs at most once per run: the token lambdas made for `pureE`/`bindE` (`$u`),
+    /// the extra parameters of an over-applied copy (`$o`), and the continuation passed to `bindE`.
+    /// Substituting an effect-building argument there moves its evaluation into the run that consumes it,
+    /// the state hack; pure code keeps its sharing.
+    fn used_once_by_token(&mut self, e: &Ex, p: &str) -> bool {
+        let (mut n, mut bad) = (0, false);
+        self.uses(e, p, &mut n, &mut bad, false);
+        n == 1 && !bad
+    }
+
+    fn effect_op(&mut self, g: &str) -> Option<Op> {
+        if let Some(&b) = self.binds.get(g) { return b }
+        let b = match self.resolve(&Ex::Global(g.to_string())) {
+            Ok(Ex::Global(k)) => match self.kind(&k) { Kind::Fx(Some(Fx::Op(op @ (Op::BindE | Op::PureE)))) => Some(op), _ => None },
+            _ => None,
+        };
+        self.binds.insert(g.to_string(), b);
+        b
+    }
+
+    fn uses(&mut self, e: &Ex, p: &str, n: &mut usize, bad: &mut bool, deep: bool) {
+        if *bad { return }
+        match e {
+            Ex::Var(x) if x == p => { *n += 1; if deep { *bad = true } }
+            Ex::App(..) => {
+                let (h, args) = spine(e);
+                let bind = args.len() >= 2 && matches!(&h, Ex::Global(g) if self.effect_op(g) == Some(Op::BindE));
+                self.uses(&h, p, n, bad, deep);
+                for (i, a) in args.iter().enumerate() {
+                    match a {
+                        Ex::Abs(x, b) if bind && i == 1 => { if x != p { self.uses(b, p, n, bad, deep) } }
+                        _ => self.uses(a, p, n, bad, deep),
+                    }
+                }
+            }
+            Ex::Abs(x, b) => if x != p { self.uses(b, p, n, bad, deep || !(x.starts_with("$u") || x.starts_with("$o"))) },
+            Ex::Let(bs, b) => {
+                if bs.iter().any(|(x, _, _)| x == p) { *bad = true; return }
+                for (_, x, rec) in bs { self.uses(x, p, n, bad, deep || *rec) }
+                self.uses(b, p, n, bad, deep)
+            }
+            Ex::Case(ss, alts) => {
+                for x in ss { self.uses(x, p, n, bad, deep) }
+                for a in alts {
+                    match &a.body {
+                        Body::Plain(x) => self.uses(x, p, n, bad, true),
+                        Body::Guarded(gs) => for (g, x) in gs { self.uses(g, p, n, bad, true); self.uses(x, p, n, bad, true) },
+                    }
+                }
+            }
+            Ex::Rec(fs) => for (_, x) in fs { self.uses(x, p, n, bad, deep) },
+            Ex::Arr(es) => for x in es { self.uses(x, p, n, bad, deep) },
+            Ex::Accessor(_, x) => self.uses(x, p, n, bad, deep),
+            Ex::Update(x, fs) => { self.uses(x, p, n, bad, deep); for (_, y) in fs { self.uses(y, p, n, bad, deep) } }
+            _ => {}
+        }
     }
 
     /// Values that stay inlined at each use: immediates, references to other globals, partial

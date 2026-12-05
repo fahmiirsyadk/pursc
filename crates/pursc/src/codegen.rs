@@ -123,6 +123,10 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         Ok(id)
     }).collect::<Result<Vec<_>>>()?;
 
+    let flag = m.declare_data("pursc_inline_alloc", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define(Box::new([inline_alloc as u8]));
+    m.define_data(flag, &d)?;
     let free_lists = m.declare_data("FREE", Linkage::Import, true, false)?;
     let hints_data = m.declare_data("HINTS", Linkage::Import, true, false)?;
     let mut fctx = FunctionBuilderContext::new();

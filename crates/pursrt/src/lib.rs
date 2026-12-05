@@ -243,6 +243,11 @@ pub unsafe fn stats_from_here() { BASE = (STATS, immortal_cells().len()) }
 pub unsafe fn report_stats() {
     use std::io::Write;
     let Some(mode) = std::env::var_os("PURSC_STATS") else { return };
+    #[cfg(not(test))]
+    if pursc_inline_alloc != 0 {
+        let _ = writeln!(std::io::stderr(), "[pursc] pid={} PURSC_STATS needs a --checked build: this build allocates and frees most cells inline, uncounted", std::process::id());
+        return;
+    }
     cycle::finish();
     let (base, imm0) = BASE;
     let s = [STATS[0] - base[0], STATS[1] - base[1], STATS[2] - base[2]];
@@ -293,6 +298,11 @@ unsafe fn summary(p: *mut u64) -> String {
 
 #[cfg(not(test))]
 extern "C-unwind" { fn pursc_main() -> u64; }
+
+// Set by the compiler: 1 when generated code uses the free lists directly (every build but `--checked`),
+// so the runtime's counters miss most allocations and frees.
+#[cfg(not(test))]
+extern "C" { static pursc_inline_alloc: u8; }
 
 /// Runs the program on a thread with a large stack (deep non-tail recursion is common in FP).
 #[cfg(not(test))]
