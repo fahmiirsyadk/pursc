@@ -18,7 +18,7 @@ mod pkg;
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
-const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--dump-ir] [--time] [--list-missing]";
+const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--debug] [--dump-ir] [--time] [--list-missing]";
 
 fn include_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![];
@@ -38,13 +38,14 @@ fn include_dirs() -> Vec<PathBuf> {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first().filter(|c| cli::COMMANDS.contains(&c.as_str())) { return cli::run(cmd, &args[1..]) }
-    let (mut out, mut input, mut ffi_paths, mut checked, mut dump_ir, mut time, mut list) = (None, None, vec![], false, false, false, false);
+    let (mut out, mut input, mut ffi_paths, mut checked, mut dump_ir, mut time, mut list, mut debug) = (None, None, vec![], false, false, false, false, false);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-o" => out = Some(it.next().context(USAGE)?.clone()),
             "--ffi" => ffi_paths.push(PathBuf::from(it.next().context(USAGE)?)),
             "--checked" => checked = true,
+            "--debug" => debug = true,
             "--dump-ir" => dump_ir = true,
             "--time" => time = true,
             "--list-missing" => list = true,
@@ -106,13 +107,14 @@ fn main() -> Result<()> {
         Some(p) => PathBuf::from(p),
         None => std::env::current_exe()?.with_file_name("libpursrt.a"),
     };
-    let link_flags: &[&str] = if cfg!(target_os = "macos") {
-        &["-o", &out, "-Wl,-dead_strip"]
+    let mut link_flags: Vec<&str> = if cfg!(target_os = "macos") {
+        vec!["-o", &out, "-Wl,-dead_strip"]
     } else {
-        &["-o", &out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
+        vec!["-o", &out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
     };
+    if debug { link_flags.retain(|f| *f != "-s"); }
     let status = Command::new(&cc)
-        .arg(&obj_path).args(&user_inputs).arg(&runtime).args(link_flags).args(&extra_flags)
+        .arg(&obj_path).args(&user_inputs).arg(&runtime).args(&link_flags).args(&extra_flags)
         .status().context("running the system linker (cc)")?;
     std::fs::remove_file(&obj_path)?;
     for uo in temp_objs { let _ = std::fs::remove_file(uo); }

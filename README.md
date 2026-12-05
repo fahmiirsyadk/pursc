@@ -31,9 +31,9 @@ target/release/pursc init hello && cd hello
 | `pursc build [-o dir]` | Compile every `src/` module with `main` into `bin/` (or `-o dir`) |
 | `pursc run [-- args]` | Build and run `Main` |
 | `pursc test [-- args]` | Build and run `Test.Main` |
-| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--ffi`, `--checked`, `--time`, `--list-missing`) |
+| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--ffi`, `--checked`, `--debug` keeps symbols, `--time`, `--list-missing`) |
 
-**Environment variables:** `PURSC_HOME` (cache directory), `PURSC_PURS` (custom `purs` binary), `PURSC_STATS=1|2` (exit allocation/leak stats with `--checked`), and HTTP tuning (`PURSC_WORKERS`, `PURSC_HOST`, `PURSC_MAX_BODY`, `PURSC_FETCH_TIMEOUT_MS`).
+**Environment variables:** `PURSC_HOME` (cache directory), `PURSC_PURS` (custom `purs` binary), `PURSC_STATS=1|2` (exit allocation/leak stats with `--checked`), `PURSC_STACK_SIZE` (program thread stack, e.g. `64m`; default 1 GiB, retried smaller when the system refuses it), and HTTP tuning (`PURSC_WORKERS`, `PURSC_HOST`, `PURSC_MAX_BODY`, `PURSC_FETCH_TIMEOUT_MS`).
 
 ## Custom Native FFI
 

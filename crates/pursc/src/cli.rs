@@ -7,7 +7,7 @@ use std::{collections::HashSet, fs, path::{Path, PathBuf}, process::Command};
 
 pub const COMMANDS: [&str; 6] = ["init", "install", "build", "run", "test", "check"];
 
-const USAGE: &str = "usage: pursc <init [dir]|install|build|check|run|test> [--release] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [dir]|install|build|check|run|test> [--release] [--debug] [-o <dir>] [-- args]";
 
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let dir = std::env::current_dir()?;
@@ -23,7 +23,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         };
         return init(&target);
     }
-    let (out, rest) = parse(args)?;
+    let (out, debug, rest) = parse(args)?;
     match cmd {
         "install" => {
             let m = manifest::load(&dir)?;
@@ -40,14 +40,14 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             let out_dir = p.compile(false)?;
             let mains = with_main(&dir, &dir.join("src"), &out_dir)?;
             let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
-            link(&out_dir, &out.unwrap_or_else(|| dir.join("bin")), &mains, ffi)
+            link(&out_dir, &out.unwrap_or_else(|| dir.join("bin")), &mains, ffi, debug)
         }
         "run" => {
             let p = Project::open(&dir)?;
             let out_dir = p.compile(false)?;
             let bin = out.unwrap_or_else(|| dir.join("bin"));
             let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
-            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.run_main), ffi)?;
+            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.run_main), ffi, debug)?;
             exec(&bin.join(&p.manifest.run_main), &rest)
         }
         "test" => {
@@ -55,25 +55,27 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             let out_dir = p.compile(true)?;
             let bin = out.unwrap_or_else(|| dir.join("bin"));
             let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
-            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.test_main), ffi)?;
+            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.test_main), ffi, debug)?;
             exec(&bin.join(&p.manifest.test_main), &rest)
         }
         _ => bail!(USAGE),
     }
 }
 
-/// `--release` is accepted and changes nothing yet. Arguments after `--` go to the program.
-fn parse(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>)> {
-    let (mut out, mut it) = (None, args.iter());
+/// `--release` is accepted and changes nothing yet; `--debug` keeps symbols in the binaries. Arguments after `--`
+/// go to the program.
+fn parse(args: &[String]) -> Result<(Option<PathBuf>, bool, Vec<String>)> {
+    let (mut out, mut debug, mut it) = (None, false, args.iter());
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--release" => {}
+            "--debug" => debug = true,
             "-o" => out = Some(PathBuf::from(it.next().context(USAGE)?)),
-            "--" => return Ok((out, it.cloned().collect())),
+            "--" => return Ok((out, debug, it.cloned().collect())),
             _ => bail!("unknown argument {arg}\n{USAGE}"),
         }
     }
-    Ok((out, vec![]))
+    Ok((out, debug, vec![]))
 }
 
 fn exec(exe: &Path, args: &[String]) -> Result<()> {
@@ -107,7 +109,7 @@ impl Project {
 }
 
 /// One binary per module, each built by this same executable from the module's CoreFn.
-fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>) -> Result<()> {
+fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>, debug: bool) -> Result<()> {
     ensure!(!modules.is_empty(), "no module with a main in src/");
     fs::create_dir_all(bin)?;
     let exe = std::env::current_exe()?;
@@ -115,6 +117,7 @@ fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>) -> Resul
         let mut cmd = Command::new(&exe);
         cmd.arg(out.join(&m).join("corefn.json")).arg("-o").arg(bin.join(&m));
         if let Some(f) = ffi { cmd.arg("--ffi").arg(f); }
+        if debug { cmd.arg("--debug"); }
         let status = cmd.status()?;
         ensure!(status.success(), "linking {m} failed");
         eprintln!("pursc: built {}", bin.join(&m).display());

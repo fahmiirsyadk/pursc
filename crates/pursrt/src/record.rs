@@ -31,7 +31,10 @@ pub unsafe extern "C-unwind" fn rt_record_has(name: u64, r: u64, table: u64) -> 
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_record_get(name: u64, r: u64, table: u64) -> u64 {
-    let v = field(r, label(name, table).expect("record label"));
+    let found = label(name, table).and_then(|l| pairs(r as *mut u64).chunks_exact(2).find(|c| c[0] == l).map(|c| c[1]));
+    let Some(v) = found else {
+        crate::string::throw(&format!("Record.Unsafe.unsafeGet: no field {}", String::from_utf8_lossy(&utf8(name))))
+    };
     inc(v);
     v
 }

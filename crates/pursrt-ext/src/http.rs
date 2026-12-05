@@ -94,7 +94,10 @@ unsafe fn serve(f: u64, asynchronous: bool) {
         eprintln!("[pursc] start async work after serve, not before: workers fork from the program's thread");
         std::process::exit(1)
     }
-    let mut listeners = (0..n).map(|_| listener(host, port, n > 1)).collect::<io::Result<Vec<_>>>().expect("binding the port");
+    let mut listeners = match (0..n).map(|_| listener(host, port, n > 1)).collect::<io::Result<Vec<_>>>() {
+        Ok(l) => l,
+        Err(e) => crate::throw(&format!("serve: cannot listen on {host}:{port}: {e}")),
+    };
     let parent = std::process::id() as i32;
     let mut me = 0;
     for i in 1..n {

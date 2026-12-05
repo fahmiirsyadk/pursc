@@ -230,13 +230,14 @@ The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load 
 
 ## Cycle collector
 
-Reference counting frees a cell when its count reaches zero, so a cell in a reference cycle is never freed by the ordinary release path. A cycle needs a store of a pointer into an existing cell, and the runtime buffers the stored-into cell at the three stores that can close one ([cycle.rs](../crates/pursrt/src/cycle.rs)):
+Reference counting frees a cell when its count reaches zero, so a cell in a reference cycle is never freed by the ordinary release path. A cycle needs a store of a pointer into an existing cell, and the runtime buffers the stored-into cell at the stores that can close one ([cycle.rs](../crates/pursrt/src/cycle.rs)):
 
 - the box of a recursive value, once `Pursc.Rt.boxFilled` runs after the box is filled (`box_filled` in [lower.rs](../crates/pursc/src/lower.rs)),
 - a Lazy after `rt_lazy_force` stores its value, when the Lazy's count is above one (`cycle::forced`),
-- a Ref after `rt_ref_write` or `rt_ref_new_with_self` stores its value.
+- a Ref after `rt_ref_write` or `rt_ref_new_with_self` stores its value,
+- an ST array's wrapper (`STW`) after a poke, push, unshift or splice stores a cell, and an ST object's wrapper (`STO`) after a poke stores one. The wrapper is buffered rather than its buffer or object, which growing or copying replaces.
 
-A buffered cell holds one counted reference, and a Ref is buffered once at a time. Before tracing and after each collection, a purge releases the candidates that only the buffer holds, in buffering order.
+A buffered cell holds one counted reference, and a Ref or ST wrapper is buffered once at a time. Storing an immediate evicts a buffered Ref, whose one slot then holds no cell; an ST wrapper stays buffered, since its other slots may still close a cycle. Before tracing and after each collection, a purge releases the candidates that only the buffer holds, in buffering order.
 
 Collection is Bacon and Rajan trial deletion restricted to the candidates. Marking walks the candidates' subgraph from each one and subtracts internal edges from a trial count; scanning turns nodes with a positive count black and adds their children back. The white set left over is garbage. Each white cell gets one extra hold if it is not a candidate, the edges between white cells are unlinked (the slot is set to unit and the target's count drops), and each white cell is then released once, so the normal release path frees it and its non-white children. The traversal uses explicit stacks, and its side tables use an address hasher.
 
@@ -249,7 +250,6 @@ The ordinary increment, decrement and release paths, and the inline code the com
 - **Fields are untyped.** A constructor field holds a tagged word, so an Int in a field is untagged on each load. RBTree still takes about 1.9x purust's wall time: most of its instructions are in `balance`'s pattern tests, which are inlined four times into `ins`.
 - **Workers share nothing.** Each worker is single-threaded with its own heap, so any state a handler keeps lives in one process. A shared-state design comes next if a server needs one.
 - **Aff gaps.** `onComplete` is not implemented (nothing reachable reads it), so reachable use is a compile error. Async work started before `serve` with more than one worker is refused, because the event loop would be shared across the fork.
-- **Cycles through ST arrays and objects leak.** The collector buffers only Ref writes, recursive-value boxes and shared forced Lazies, so a cycle closed by an ST array or object write is not freed.
 - **Caught exceptions release their frames' cells, with gaps.** `throwException` unwinds with a Rust panic. A call site in generated code that holds owned references is a `try_call` whose exceptional edge goes to a cleanup pad: the pad releases the owned set and calls `_Unwind_Resume`. The pads are described by a per-function LSDA in the `.eh_frame` that pursc writes (`crates/pursc/src/eh.rs`), and `pursc_personality` (`crates/pursrt/src/unwind.rs`) installs them. Rust runtime frames release their cells through `aff::Own` guards where a callback can throw (array map, bind, scan, zipWith, uncons and sort order, object folds, the record builder, `catchException`, `Data.Lazy.force`, which also puts the thunk back so a later force reruns it). Runtime callback paths that are not guarded yet (JSON, regex, date, string, number, nullable, and parts of Aff and the I/O foreigns) can still leak on a throw. `Aff`'s error channel does not unwind. The `--checked` build reports what is left as live at exit with the caught-throw count beside it. In the corpus, `lists`, `refs` and `aff` report no live cells.
-- **Records by name.** `Record.Unsafe` looks names up in a table of the program's labels, which the compiler writes at the end of lowering, so a name the program never uses cannot be added to a record.
+- **Records by name.** `Record.Unsafe` looks names up in the table of the program's labels that the compiler writes at the end of lowering, then in the labels made at run time: setting a name the program never mentions makes a new label, and `unsafeGet` of a field the record lacks throws a catchable `Error` (JavaScript returns `undefined`).
 - **Cranelift only.** An LLVM release mode is planned.

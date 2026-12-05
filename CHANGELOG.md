@@ -7,6 +7,16 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.21: production fixes (stack size, out-of-memory, catchable errors, ST cycles, --debug)
+
+- **Stack.** The program thread's 1 GiB stack can be set with `PURSC_STACK_SIZE` (bytes, or with a `k`/`m`/`g` suffix). When the system refuses the reservation (strict `ulimit -v`, `vm.overcommit_memory=2`), the runtime warns and retries with a quarter of the size, down to 8 MiB, instead of panicking. Under `ulimit -v 600000` a program now starts on a 256 MiB stack.
+- **Out of memory.** A failed bump-chunk or large-cell allocation aborts through `handle_alloc_error` instead of writing through a null pointer.
+- **Catchable errors.** `serve` on a port it cannot bind throws an `Error` (`serve: cannot listen on 127.0.0.1:8080: Address already in use`) instead of panicking; `Record.Unsafe.unsafeGet` of a field the record lacks throws instead of panicking.
+- **Cycles through ST arrays and objects.** A poke, push, unshift or splice that stores a cell into an `STArray`, and a poke into an `STObject`, buffer the wrapper (`STW`/`STO`) for the cycle collector. A wrapper is buffered once at a time, like a Ref; an immediate write still evicts only a Ref. Two new `CycleTests` cases (an array and an object holding themselves, 100,000 each) went from 400,000 live cells at exit to 0.
+- **`--debug`** keeps symbols in the binary (`pursc <corefn> --debug`, and `pursc build/run/test --debug`).
+- **Docs.** ARCHITECTURE drops the ST-cycle gap and says how `Record.Unsafe` handles unknown names; README lists `PURSC_STACK_SIZE` and `--debug`.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (17/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass. All 44 corpus packages match 4.20.
+
 ## 4.20: cold rotation arms outlined, allocation joins no longer copied into every leaf
 
 - **Outlining.** After reference counting, a large function that cannot throw has its heavy non-recursive arms (at least 12 nodes, every path through a `DropSpec` or two allocations, no self call, no jump out, at most 12 free variables) moved into `f$coldN` functions that it tail-calls. Codegen marks the branches into them cold. In RBTree this moves `balance`'s rotation clauses out of `ins` and leaves the non-rotating paths and their in-place reuse inline; `ins`'s frame drops from 2,688 to 64 bytes and its hot path has no spill reloads.

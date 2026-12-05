@@ -3,6 +3,9 @@ module CycleTests where
 import Prelude
 
 import Control.Lazy (fix)
+import Control.Monad.ST as ST
+import Data.Array.ST as STA
+import Data.Array.ST (STArray)
 import Data.Either (either)
 import Data.Foldable (sum)
 import Data.Lazy (defer, force)
@@ -12,6 +15,8 @@ import Effect.Aff (Aff, runAff_)
 import Effect.Console (log)
 import Effect.Ref as Ref
 import Effect.Ref (Ref)
+import Foreign.Object.ST as STO
+import Foreign.Object.ST (STObject)
 
 iterations :: Int
 iterations = 100000
@@ -33,6 +38,26 @@ knot i = do
   Knot v _ <- Ref.read r
   pure v
 
+newtype Cell h = Cell (STArray h (Cell h))
+
+-- An ST array that holds an element pointing back at the array, by push and by poke.
+arrayKnot :: Int -> Int
+arrayKnot i = ST.run do
+  arr <- STA.new
+  _ <- STA.push (Cell arr) arr
+  _ <- STA.poke 0 (Cell arr) arr
+  n <- STA.length arr
+  pure (i + n)
+
+newtype Slot h = Slot (STObject h (Slot h))
+
+-- An ST object that holds a value pointing back at the object.
+objectKnot :: Int -> Int
+objectKnot i = ST.run do
+  o <- STO.new
+  _ <- STO.poke "self" (Slot o) o
+  pure (i + 1)
+
 -- `fix` over functions in Aff, run to completion without waiting for anything.
 affFix :: Int -> Aff Int
 affFix n = fix (\go k -> if k <= 0 then pure 0 else (_ + 1) <$> go (k - 1)) n
@@ -50,5 +75,5 @@ main = do
     let n = iterations - j
     k <- knot n
     a <- affRound n
-    Ref.modify_ (\x -> (x + lists n + lazyFix n + k + a) `mod` 1000003) acc
+    Ref.modify_ (\x -> (x + lists n + lazyFix n + k + a + arrayKnot n + objectKnot n) `mod` 1000003) acc
   Ref.read acc >>= show >>> log

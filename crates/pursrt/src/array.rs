@@ -639,7 +639,13 @@ unsafe fn append(w: u64, xs: &[u64]) -> u64 {
     let n = len(s);
     for (i, &x) in xs.iter().enumerate() { inc(x); *s.add(3 + n + i) = x }
     *s.add(1) = (n + xs.len()) as u64;
+    stored(w, xs);
     imm((n + xs.len()) as i64)
+}
+
+/// The wrapper `w` now holds `xs`: buffers it for the cycle collector when one of them is a cell.
+unsafe fn stored(w: u64, xs: &[u64]) {
+    if let Some(&x) = xs.iter().find(|&&x| x & 1 == 0) { crate::cycle::candidate(w, x) }
 }
 
 #[no_mangle]
@@ -673,6 +679,7 @@ pub unsafe extern "C-unwind" fn rt_st_arr_poke(i: u64, a: u64, w: u64) -> u64 {
         Some(k) => {
             let old = std::mem::replace(&mut slots(s)[k], borrowed(a));
             dec(old);
+            crate::cycle::candidate(w, a);
             TRUE
         }
         None => FALSE,
@@ -714,6 +721,7 @@ pub unsafe extern "C-unwind" fn rt_st_arr_unshift_all(as_: u64, w: u64) -> u64 {
     std::ptr::copy(s.add(3), s.add(3 + xs.len()), n);
     for (i, &x) in xs.iter().enumerate() { inc(x); *s.add(3 + i) = x }
     *s.add(1) = (n + xs.len()) as u64;
+    stored(w, xs);
     imm((n + xs.len()) as i64)
 }
 
@@ -734,6 +742,7 @@ pub unsafe extern "C-unwind" fn rt_st_arr_splice(i: u64, count: u64, bs: u64, w:
     for &b in ins { inc(b); *t.add(3 + k) = b; k += 1 }
     for &x in &tail { *t.add(3 + k) = x; k += 1 }
     *t.add(1) = k as u64;
+    stored(w, ins);
     own(&removed)
 }
 
@@ -819,5 +828,6 @@ pub unsafe extern "C-unwind" fn rt_st_arr_poke_partial(i: u64, a: u64, w: u64) -
     let slot = &mut slots(cell(w))[(i as i64 >> 1) as usize];
     let old = std::mem::replace(slot, borrowed(a));
     dec(old);
+    crate::cycle::candidate(w, a);
     UNIT
 }

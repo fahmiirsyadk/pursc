@@ -397,6 +397,7 @@ pub unsafe extern "C-unwind" fn rt_obj_st_peek(just: u64, nothing: u64, k: u64, 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_obj_st_poke(k: u64, v: u64, sto: u64, _: u64) -> u64 {
     upsert(writable(sto, true), k, v);
+    crate::cycle::candidate(sto, v);
     inc(sto);
     sto
 }

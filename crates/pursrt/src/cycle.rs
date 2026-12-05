@@ -162,15 +162,18 @@ unsafe fn tracked(v: u64) -> bool { v & 1 == 0 && v != 0 && !immortal(v as *mut 
 
 unsafe fn is_ref(c: u64) -> bool { tag(c as *mut u64) == REF }
 
+/// Cells written to again and again (a Ref, an ST array or object wrapper) are buffered at most once.
+unsafe fn once(c: u64) -> bool { matches!(tag(c as *mut u64), REF | STW | STO) }
+
 unsafe fn buffer(cell: u64) -> bool {
-    if is_ref(cell) && !refs().insert(cell) { return false }
+    if once(cell) && !refs().insert(cell) { return false }
     inc(cell);
     YOUNG.push(cell);
     true
 }
 
 unsafe fn unbuffer(c: u64) {
-    if is_ref(c) { refs().remove(&c); }
+    if once(c) { refs().remove(&c); }
 }
 
 unsafe fn remove_from_buf(buf: &mut Vec<u64>, cell: u64) -> bool {

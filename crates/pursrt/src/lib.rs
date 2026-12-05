@@ -110,10 +110,16 @@ unsafe fn get(n: usize) -> *mut u64 {
         return p;
     }
     STATS[0] += 1;
-    if n >= CLASSES { return alloc(layout(n)) as *mut u64 }
+    if n >= CLASSES {
+        let p = alloc(layout(n));
+        if p.is_null() { std::alloc::handle_alloc_error(layout(n)) }
+        return p as *mut u64;
+    }
     let bytes = 8 * (n.max(1) + 1);
     if (BUMP.1 as usize) - (BUMP.0 as usize) < bytes {
-        let chunk = alloc(Layout::from_size_align_unchecked(BUMP_CHUNK, 8));
+        let l = Layout::from_size_align_unchecked(BUMP_CHUNK, 8);
+        let chunk = alloc(l);
+        if chunk.is_null() { std::alloc::handle_alloc_error(l) }
         BUMP = (chunk, chunk.add(BUMP_CHUNK));
     }
     let p = BUMP.0;
@@ -304,13 +310,38 @@ extern "C-unwind" { fn pursc_main() -> u64; }
 #[cfg(not(test))]
 extern "C" { static pursc_inline_alloc: u8; }
 
-/// Runs the program on a thread with a large stack (deep non-tail recursion is common in FP).
+#[cfg(not(test))]
+const MIN_STACK: usize = 8 << 20;
+
+/// A stack size in bytes, with an optional `k`, `m` or `g` suffix.
+#[cfg(not(test))]
+fn stack_size(s: &str) -> Option<usize> {
+    let s = s.trim().to_ascii_lowercase();
+    let (n, shift) = match s.strip_suffix(['k', 'm', 'g']) {
+        Some(n) => (n, match s.as_bytes()[s.len() - 1] { b'k' => 10, b'm' => 20, _ => 30 }),
+        None => (s.as_str(), 0),
+    };
+    n.trim().parse::<usize>().ok().and_then(|n| n.checked_shl(shift)).filter(|&n| n >= 64 << 10)
+}
+
+/// Runs the program on a thread with a large stack (deep non-tail recursion is common in FP): 1 GiB unless
+/// `PURSC_STACK_SIZE` says otherwise, and smaller when the system refuses to reserve that much.
 #[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     if std::env::var_os("PURSC_STATS").is_some_and(|v| v == "2") { unsafe { LIVE = Some(HashSet::new()) } }
-    let t = std::thread::Builder::new().stack_size(1 << 30).spawn(|| unsafe { pursc_main(); aff::drive() });
-    t.expect("spawn main thread").join().expect("main thread");
+    let mut size = std::env::var("PURSC_STACK_SIZE").ok().and_then(|s| stack_size(&s)).unwrap_or(1 << 30);
+    let t = loop {
+        match std::thread::Builder::new().stack_size(size).spawn(|| unsafe { pursc_main(); aff::drive() }) {
+            Ok(t) => break t,
+            Err(e) if size > MIN_STACK => {
+                eprintln!("[pursc] cannot reserve a {} MiB stack ({e}); trying {} MiB", size >> 20, (size / 4).max(MIN_STACK) >> 20);
+                size = (size / 4).max(MIN_STACK);
+            }
+            Err(e) => { eprintln!("[pursc] cannot start the program thread: {e}"); std::process::exit(1) }
+        }
+    };
+    t.join().expect("main thread");
     unsafe { report_stats() };
     0
 }
