@@ -140,10 +140,12 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let lp = b.create_block();
+        let mut const_ints = HashMap::new();
+        collect_const_ints(&f.body, &mut const_ints);
         let mut cg = Cg {
             b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
             rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
-            joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, resume, pads: HashMap::new(), pending: vec![],
+            joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, const_ints, resume, pads: HashMap::new(), pending: vec![],
         };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
@@ -222,6 +224,27 @@ struct Cg<'a, 'p> {
     free: Option<GlobalValue>,
     hints: GlobalValue,
     cond: Option<(V, Value)>,
+    const_ints: HashMap<V, i64>,
+}
+
+fn collect_const_ints(t: &T, out: &mut HashMap<V, i64>) {
+    match t {
+        T::Let(v, Rhs::Int(n), b) => {
+            out.insert(*v, *n);
+            collect_const_ints(b, out);
+        }
+        T::Let(_, Rhs::Block(bt), b) => {
+            collect_const_ints(bt, out);
+            collect_const_ints(b, out);
+        }
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_const_ints(b, out),
+        T::Tail(Rhs::Block(bt)) => collect_const_ints(bt, out),
+        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => {
+            collect_const_ints(a, out);
+            collect_const_ints(b, out);
+        }
+        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+    }
 }
 
 const F: MemFlagsData = MemFlagsData::trusted();
@@ -276,12 +299,13 @@ impl Cg<'_, '_> {
     /// the pads branch from is filled, so that switching blocks is legal.
     fn flush_pads(&mut self) {
         for (pad, cl) in std::mem::take(&mut self.pending) {
+            self.b.set_cold_block(pad);
             self.b.switch_to_block(pad);
             let exn = self.b.block_params(pad)[0];
             for o in &cl {
                 match o {
                     Owned::Ref(v) => { let x = self.nat(*v); self.dec(x) }
-                    Owned::Token(t) => { let x = self.nat(*t); self.rt(FREE_RAW, &[x]); }
+                    Owned::Token(t) => { let x = self.nat(*t); self.free_tok(x, *t); }
                 }
             }
             let resume = self.m.declare_func_in_func(self.resume, self.b.func);
@@ -320,6 +344,7 @@ impl Cg<'_, '_> {
         self.if_ptr(x, |s| {
             let rc = s.b.ins().load(I32, F, x, 0);
             let (bf, bd, done) = (s.b.create_block(), s.b.create_block(), s.b.create_block());
+            s.b.set_cold_block(bf);
             let one = s.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
             s.b.ins().brif(one, bf, &[], bd, &[]);
             s.b.switch_to_block(bf);
@@ -359,7 +384,7 @@ impl Cg<'_, '_> {
             }
             T::Drop(v, body) => {
                 let x = self.nat(*v);
-                if self.rc.tokens.contains(v) { self.rt(FREE_RAW, &[x]); } else if !self.rc.scalar.contains(v) { self.dec(x); }
+                if self.rc.tokens.contains(v) { self.free_tok(x, *v); } else if !self.rc.scalar.contains(v) { self.dec(x); }
                 self.t(body, k);
             }
             T::Ret(v) => {
@@ -445,6 +470,7 @@ impl Cg<'_, '_> {
         let slot = self.b.ins().iadd_imm_s(base, 8 * n as i64);
         let head = self.b.ins().load(I64, F, slot, 0);
         let (hit, miss, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(miss);
         self.b.append_block_param(done, I64);
         self.b.ins().brif(head, hit, &[], miss, &[]);
         self.b.switch_to_block(hit);
@@ -470,11 +496,35 @@ impl Cg<'_, '_> {
         self.b.ins().store(F, x, slot, 0);
     }
 
+    /// Returns a nullable reuse token to its free list inline when possible.
+    fn free_tok(&mut self, x: Value, t: V) {
+        if let (Some(_), Some(&nf)) = (self.free, self.rc.tok_nf.get(&t).filter(|&&n| n < 16)) {
+            let (bf, done) = (self.b.create_block(), self.b.create_block());
+            self.b.ins().brif(x, bf, &[], done, &[]);
+            self.b.switch_to_block(bf);
+            self.free_cell(x, nf);
+            self.b.ins().jump(done, &[]);
+            self.b.switch_to_block(done);
+        } else {
+            self.rt(FREE_RAW, &[x]);
+        }
+    }
+
+    fn known_rec_offset(&self, r: V, label: i64) -> Option<i32> {
+        let &sid = self.rc.rec_shape.get(&r)?;
+        let idx = self.rc.rec_shapes[sid].binary_search(&label).ok()?;
+        Some(16 * (idx as i32 + 1))
+    }
+
     /// Address of the value of field `label` in record `r`. The slot where this label was last found
     /// (`HINTS`, indexed by label) is probed first; otherwise the label pairs are scanned and the hint is
     /// updated. A missing label traps, which the typed source cannot produce.
     fn field_slot(&mut self, r: Value, label: i64) -> Value {
         let (probe, head, next, fail, hit, scanned, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(head);
+        self.b.set_cold_block(next);
+        self.b.set_cold_block(fail);
+        self.b.set_cold_block(scanned);
         self.b.append_block_param(head, I64);
         self.b.append_block_param(hit, I64);
         self.b.append_block_param(done, I64);
@@ -581,14 +631,20 @@ impl Cg<'_, '_> {
             }
             Rhs::Select(x, k) => {
                 let xv = self.get(*x);
-                let s = self.field_slot(xv, *k);
-                let v = self.b.ins().load(I64, F, s, 0);
-                self.inc(v);
+                let v = match self.known_rec_offset(*x, *k) {
+                    Some(off) => self.b.ins().load(I64, F, xv, off),
+                    None => {
+                        let s = self.field_slot(xv, *k);
+                        self.b.ins().load(I64, F, s, 0)
+                    }
+                };
+                if !self.rc.rec_scalar.contains(k) { self.inc(v); }
                 (v, false)
             }
             Rhs::Copy(x) => {
                 let xv = self.get(*x);
                 let (unique, shared, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.set_cold_block(shared);
                 self.b.append_block_param(done, I64);
                 let rc = self.b.ins().load(I32, F, xv, 0);
                 let one = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
@@ -603,28 +659,55 @@ impl Cg<'_, '_> {
             }
             Rhs::Set(r, k, v) => {
                 let (rv, vv) = (self.get(*r), self.get(*v));
-                let s = self.field_slot(rv, *k);
-                let old = self.b.ins().load(I64, F, s, 0);
-                self.b.ins().store(F, vv, s, 0);
-                self.dec(old);
+                if let Some(off) = self.known_rec_offset(*r, *k) {
+                    if !self.rc.rec_scalar.contains(k) {
+                        let old = self.b.ins().load(I64, F, rv, off);
+                        self.b.ins().store(F, vv, rv, off);
+                        self.dec(old);
+                    } else {
+                        self.b.ins().store(F, vv, rv, off);
+                    }
+                } else {
+                    let s = self.field_slot(rv, *k);
+                    if !self.rc.rec_scalar.contains(k) {
+                        let old = self.b.ins().load(I64, F, s, 0);
+                        self.b.ins().store(F, vv, s, 0);
+                        self.dec(old);
+                    } else {
+                        self.b.ins().store(F, vv, s, 0);
+                    }
+                }
                 (rv, false)
             }
             Rhs::AllocAt(tok, tag, a) => {
                 let tv = self.get(*tok);
+                let origin = self.rc.tok_origin.get(tok).copied();
                 let (reuse, fresh, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.set_cold_block(fresh);
                 self.b.append_block_param(done, I64);
                 self.b.ins().brif(tv, reuse, &[], fresh, &[]);
                 self.b.switch_to_block(reuse);
-                let hdr = self.b.ins().iconst(I64, 1 | (*tag as i64) << 32 | (a.len() as i64) << 48);
-                self.b.ins().store(F, hdr, tv, 0);
+                if origin.is_none_or(|(_, orig_tag)| orig_tag != *tag) {
+                    let hdr = self.b.ins().iconst(I64, 1 | (*tag as i64) << 32 | (a.len() as i64) << 48);
+                    self.b.ins().store(F, hdr, tv, 0);
+                }
+                for (i, arg) in a.iter().enumerate() {
+                    let unchanged = origin.is_some_and(|(orig_cell, _)| {
+                        self.rc.field_src.get(arg) == Some(&(orig_cell, i as u16))
+                    });
+                    if !unchanged {
+                        let x = self.get(*arg);
+                        self.b.ins().store(F, x, tv, 8 + 8 * i as i32);
+                    }
+                }
                 self.b.ins().jump(done, &[tv.into()]);
                 self.b.switch_to_block(fresh);
-                let p = self.alloc(*tag, a.len());
+                let (t, nv) = (self.b.ins().iconst(I64, *tag as i64), self.b.ins().iconst(I64, a.len() as i64));
+                let p = self.rt(ALLOC, &[t, nv]);
+                self.store_fields(p, a);
                 self.b.ins().jump(done, &[p.into()]);
                 self.b.switch_to_block(done);
-                let p = self.b.block_params(done)[0];
-                self.store_fields(p, a);
-                (p, false)
+                (self.b.block_params(done)[0], false)
             }
             Rhs::Field(x, i, _) => { let xv = self.get(*x); (self.b.ins().load(I64, F, xv, 8 + 8 * *i as i32), false) }
             Rhs::Block(t) => {
@@ -637,6 +720,7 @@ impl Cg<'_, '_> {
             Rhs::DropSpec { x, nf, kept, reuse, mask } => {
                 let xv = self.get(*x);
                 let (uniq, shared, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.set_cold_block(shared);
                 self.b.append_block_param(done, I64);
                 let rc = self.b.ins().load(I32, F, xv, 0);
                 let one = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
@@ -659,7 +743,7 @@ impl Cg<'_, '_> {
             }
             Rhs::FreeToken(t) => {
                 let tv = self.nat(*t);
-                self.rt(FREE_RAW, &[tv]);
+                self.free_tok(tv, *t);
                 (self.b.ins().iconst(I64, UNIT), false)
             }
             Rhs::Print(x) => {
@@ -722,6 +806,36 @@ impl Cg<'_, '_> {
                 (self.wrap32(n), true)
             }
             Op::Div | Op::Mod => {
+                if let Some(&d) = self.const_ints.get(&a[1]).filter(|&&d| d >= 1 && d <= i32::MAX as i64) {
+                    let x = self.rw(a[0]);
+                    if d == 1 {
+                        return (if matches!(op, Op::Mod) { self.b.ins().iconst(I64, 0) } else { x }, true);
+                    }
+                    if (d as u64).is_power_of_two() {
+                        let n = if matches!(op, Op::Mod) {
+                            self.b.ins().band_imm_s(x, d - 1)
+                        } else {
+                            let q = self.b.ins().sshr_imm_s(x, d.trailing_zeros() as i64);
+                            self.wrap32(q)
+                        };
+                        return (n, true);
+                    }
+                    let m = (((1u128 << 64) + (d as u128) - 1) / (d as u128)) as i64;
+                    let mv = self.b.ins().iconst(I64, m);
+                    let q0 = self.b.ins().smulhi(x, mv);
+                    let dv = self.b.ins().iconst(I64, d);
+                    let qd = self.b.ins().imul(q0, dv);
+                    let rem = self.b.ins().isub(x, qd);
+                    let adj = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, rem, d);
+                    if matches!(op, Op::Mod) {
+                        let z = self.b.ins().iconst(I64, 0);
+                        return (self.b.ins().select(adj, z, rem), true);
+                    } else {
+                        let q1 = self.b.ins().iadd_imm_s(q0, 1);
+                        let q = self.b.ins().select(adj, q1, q0);
+                        return (self.wrap32(q), true);
+                    }
+                }
                 let (x, b) = (self.rw(a[0]), self.rw(a[1]));
                 let zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
                 let one = self.b.ins().iconst(I64, 1);
@@ -804,6 +918,41 @@ impl Cg<'_, '_> {
                 let n = self.b.ins().load(I64, F, x[0], 8);
                 let n = self.b.ins().ishl_imm_s(n, 1);
                 self.b.ins().bor_imm_s(n, 1)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn const_euclidean_div_mod_matches_reference() {
+        let ref_euclid = |x: i32, d: i32| -> (i32, i32) {
+            let x = x as i64;
+            let d = d as i64;
+            let mut r = x % d;
+            if r < 0 { r += d.abs(); }
+            let q = (x - r) / d;
+            (q as i32, r as i32)
+        };
+        let fast_euclid = |x: i32, d: i32| -> (i32, i32) {
+            let x = x as i64;
+            let d64 = d as i64;
+            if d64 == 1 { return (x as i32, 0); }
+            if (d64 as u64).is_power_of_two() {
+                let r = x & (d64 - 1);
+                let q = x >> d64.trailing_zeros();
+                return (q as i32, r as i32);
+            }
+            let m = (((1u128 << 64) + (d64 as u128) - 1) / (d64 as u128)) as i64;
+            let q0 = ((x as i128 * m as i128) >> 64) as i64;
+            let rem = x.wrapping_sub(q0.wrapping_mul(d64));
+            if rem >= d64 { ((q0 + 1) as i32, 0) } else { (q0 as i32, rem as i32) }
+        };
+        for d in [1, 2, 3, 4, 5, 7, 8, 10, 1000003, 1000000007, i32::MAX] {
+            let xs = [i32::MIN, i32::MIN + 1, (-d).saturating_sub(1), -d, (-d).saturating_add(1), -1, 0, 1, d - 1, d, d.saturating_add(1), i32::MAX - 1, i32::MAX];
+            for x in xs {
+                assert_eq!(fast_euclid(x, d), ref_euclid(x, d), "mismatch for x={x}, d={d}");
             }
         }
     }

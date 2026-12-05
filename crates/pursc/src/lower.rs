@@ -121,6 +121,7 @@ pub struct Program {
     pub missing: BTreeSet<String>,
     pub user_exts: Vec<UserExt>,
     pub user_libs: Vec<UserLib>,
+    pub box_label: Option<i64>,
 }
 
 pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
@@ -150,7 +151,7 @@ fn box_filled() -> Op {
 enum G { Fn(usize, usize), Ctor(u16, u16), Fx(Fx), Alias(Ex), Const(Ex), Caf(Ex), Busy }
 
 /// Clauses a `case` may take per clause as decision-tree nodes before it falls back to testing clause by clause.
-const TREE_NODES: usize = 16;
+const TREE_NODES: usize = 48;
 
 /// Nodes a small function may have, counted by `leaf`, to be inlined at its saturated calls.
 const INLINE_NODES: i32 = 120;
@@ -452,6 +453,69 @@ fn ekey(e: &Ex) -> Option<String> {
     }
 }
 
+fn ast_nodes(e: &Ex) -> usize {
+    match e {
+        Ex::App(f, a) => 1 + ast_nodes(f) + ast_nodes(a),
+        Ex::Abs(_, b) | Ex::Accessor(_, b) => 1 + ast_nodes(b),
+        Ex::Let(bs, b) => 1 + bs.iter().map(|(_, x, _)| ast_nodes(x)).sum::<usize>() + ast_nodes(b),
+        Ex::Case(ss, alts) => 1 + ss.iter().map(ast_nodes).sum::<usize>() + alts.iter().map(|a| match &a.body {
+            Body::Plain(x) => ast_nodes(x),
+            Body::Guarded(gs) => gs.iter().map(|(g, x)| ast_nodes(g) + ast_nodes(x)).sum(),
+        }).sum::<usize>(),
+        Ex::Rec(fs) => 1 + fs.iter().map(|(_, x)| ast_nodes(x)).sum::<usize>(),
+        Ex::Arr(es) => 1 + es.iter().map(ast_nodes).sum::<usize>(),
+        Ex::Update(x, fs) => 1 + ast_nodes(x) + fs.iter().map(|(_, y)| ast_nodes(y)).sum::<usize>(),
+        _ => 1,
+    }
+}
+
+fn param_called(e: &Ex, name: &str) -> bool {
+    match e {
+        Ex::App(f, a) => matches!(&**f, Ex::Var(v) if v == name) || param_called(f, name) || param_called(a, name),
+        Ex::Abs(p, b) => p != name && param_called(b, name),
+        Ex::Accessor(_, x) => param_called(x, name),
+        Ex::Let(bs, b) => {
+            let rec_shadow = bs.iter().any(|(n, _, r)| *r && n == name);
+            if rec_shadow { return false }
+            let mut shadowed = false;
+            for (n, x, _) in bs {
+                if param_called(x, name) { return true }
+                if n == name { shadowed = true; break }
+            }
+            !shadowed && param_called(b, name)
+        }
+        Ex::Case(ss, alts) => ss.iter().any(|s| param_called(s, name)) || alts.iter().any(|a| {
+            let mut names = vec![];
+            for b in &a.binders { binder_names(b, &mut names); }
+            if names.iter().any(|n| n == name) { return false }
+            match &a.body {
+                Body::Plain(x) => param_called(x, name),
+                Body::Guarded(gs) => gs.iter().any(|(g, x)| param_called(g, name) || param_called(x, name)),
+            }
+        }),
+        Ex::Rec(fs) => fs.iter().any(|(_, x)| param_called(x, name)),
+        Ex::Arr(es) => es.iter().any(|x| param_called(x, name)),
+        Ex::Update(x, fs) => param_called(x, name) || fs.iter().any(|(_, y)| param_called(y, name)),
+        _ => false,
+    }
+}
+
+fn has_rec_let(e: &Ex) -> bool {
+    match e {
+        Ex::App(f, a) => has_rec_let(f) || has_rec_let(a),
+        Ex::Abs(_, x) | Ex::Accessor(_, x) => has_rec_let(x),
+        Ex::Let(bs, body) => bs.iter().any(|(_, x, rec)| *rec || has_rec_let(x)) || has_rec_let(body),
+        Ex::Case(ss, alts) => ss.iter().any(has_rec_let) || alts.iter().any(|a| match &a.body {
+            Body::Plain(x) => has_rec_let(x),
+            Body::Guarded(gs) => gs.iter().any(|(g, x)| has_rec_let(g) || has_rec_let(x)),
+        }),
+        Ex::Rec(fs) => fs.iter().any(|(_, x)| has_rec_let(x)),
+        Ex::Arr(es) => es.iter().any(has_rec_let),
+        Ex::Update(x, fs) => has_rec_let(x) || fs.iter().any(|(_, y)| has_rec_let(y)),
+        _ => false,
+    }
+}
+
 /// The label of a class method selector `\d -> case d of v -> v.label`.
 fn selector(e: &Ex) -> Option<String> {
     let Ex::Abs(d, body) = e else { return None };
@@ -481,6 +545,12 @@ struct Lw {
     foreigns: HashSet<String>,
     sels: HashMap<String, String>,
     specs: HashSet<String>,
+    ho_cache: HashMap<(String, Vec<(usize, String)>), String>,
+    ho_count: HashMap<String, usize>,
+    inlining: Vec<String>,
+    inline_depth: usize,
+    caller_inlined: usize,
+    acyclic: HashMap<String, Option<bool>>,
     g: HashMap<String, G>,
     small: HashMap<String, Option<bool>>,
     labels: HashMap<String, i64>,
@@ -531,7 +601,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     }
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), foreigns: HashSet::new(), sels: HashMap::new(),
-        specs: HashSet::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
+        specs: HashSet::new(), ho_cache: HashMap::new(), ho_count: HashMap::new(), inlining: vec![], inline_depth: 0, caller_inlined: 0, acyclic: HashMap::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(),
         user_ffi, used_user_libs: BTreeSet::new(),
@@ -570,7 +640,17 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     }
     let main = format!("{}.main", mods.last().ok_or_else(|| anyhow!("no modules"))?.name);
     if !lw.decls.contains_key(&main) { bail!("{main} is not defined") }
+    for _ in 0..2 {
+        let keys: Vec<String> = lw.decls.keys().cloned().collect();
+        for k in keys {
+            if k == main { continue }
+            let e = lw.decls[&k].clone();
+            let e2 = lw.expand_arity(&e);
+            lw.decls.insert(k, e2);
+        }
+    }
     let mut b = vec![];
+    lw.caller_inlined = 0;
     lw.run(&Ex::Global(main), &Env::new(), &mut b).map_err(|err| anyhow!("in main: {err}"))?;
     let mut inits = vec![];
     loop {
@@ -579,6 +659,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         let Some(G::Caf(e)) = lw.g.get(&k).cloned() else { bail!("{k} is not a top-level constant") };
         let mut cb = vec![];
         lw.cur_caf = Some(inits.len());
+        lw.caller_inlined = 0;
         let v = lw.val(&e, &Env::new(), &mut cb).map_err(|err| anyhow!("in {k}: {err}"))?;
         lw.cur_caf = None;
         lw.bind(&mut cb, Rhs::SetGlobal(inits.len(), v));
@@ -610,7 +691,8 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         lw.statics[t] = Static::Cell(REC, ws);
     }
     let user_libs = lw.used_user_libs.iter().map(|&li| user_libs_all[li].clone()).collect();
-    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, user_exts, user_libs })
+    let box_label = lw.labels.get(BOX).copied();
+    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, user_exts, user_libs, box_label })
 }
 
 impl Lw {
@@ -635,6 +717,7 @@ impl Lw {
     /// Lowers the bodies of top-level functions referenced so far.
     fn drain(&mut self) -> Result<()> {
         while let Some((k, i)) = self.work.pop() {
+            self.caller_inlined = 0;
             let e = self.decls[&k].clone();
             let (mut env, mut params, mut b) = (Env::new(), vec![], &e);
             while let Ex::Abs(a, x) = b { let v = self.fresh(); env.insert(a.clone(), Local::Val(v)); params.push(v); b = x; }
@@ -653,23 +736,43 @@ impl Lw {
         gs.iter().filter_map(|g| self.pos.get(g).copied()).max()
     }
 
+    fn is_pure_dict(&self, e: &Ex) -> bool {
+        match e {
+            Ex::Global(k) => !matches!(self.kind(k), Kind::Fx(_)),
+            Ex::App(f, a) => self.is_pure_dict(f) && self.is_pure_dict(a),
+            Ex::Accessor(_, x) => self.is_pure_dict(x),
+            _ => false,
+        }
+    }
+
     /// Substitutes a leading chain of closed, non-recursive `let`s into their body. In a specialized
     /// declaration these bind methods of known dictionaries (`compare3 = compare ordInt`), so the body
     /// becomes a lambda again. Other closed bindings become declarations of their own, so they are evaluated once.
     fn float(&mut self, e: Ex, owner: &str) -> Ex {
         let Ex::Let(bs, body) = e else { return e };
         let (mut keep, mut m) = (vec![], HashMap::new());
-        for (n, x, rec) in bs {
-            let x = subst(&x, &m);
-            if rec || !closed(&x) { keep.push((n, x, rec)); continue }
-            if dict_expr(&x) || matches!(x, Ex::Abs(..) | Ex::Lit(_) | Ex::Ctor(..) | Ex::Raw(_)) {
-                m.insert(n, x);
+        for (i, (n, x, rec)) in bs.iter().enumerate() {
+            let x = subst(x, &m);
+            if *rec || !closed(&x) { keep.push((n.clone(), x, *rec)); continue }
+            if matches!(x, Ex::Abs(..) | Ex::Lit(_) | Ex::Ctor(..) | Ex::Raw(_)) {
+                m.insert(n.clone(), x);
+                continue;
+            }
+            let mut fv = BTreeSet::new();
+            for (_, rx, _) in &bs[i + 1..] { free(rx, &mut vec![], &mut fv); }
+            free(&body, &mut vec![], &mut fv);
+            if !fv.contains(n) {
+                keep.push((n.clone(), x, false));
+                continue;
+            }
+            if dict_expr(&x) && self.is_pure_dict(&x) {
+                m.insert(n.clone(), x);
             } else {
                 self.nfloat += 1;
                 let key = format!("$float{}", self.nfloat);
                 if let Some(p) = self.synth_pos(owner, &x) { self.pos.insert(key.clone(), p); }
                 self.decls.insert(key.clone(), x);
-                m.insert(n, Ex::Global(key));
+                m.insert(n.clone(), Ex::Global(key));
             }
         }
         let body = self.float(subst(&body, &m), owner);
@@ -833,9 +936,24 @@ impl Lw {
                     let ds = args[..nd].iter().map(|a| self.resolve(a)).collect::<Result<Vec<_>>>()?;
                     if let Some(k2) = self.spec(k, &ds) { return self.resolve(&rebuild(Ex::Global(k2), args[nd..].to_vec())) }
                 }
-                if args.len() >= ar && self.small(k)? {
-                    let body = self.instantiate(k, &args[..ar]);
-                    return self.resolve(&rebuild(body, args[ar..].to_vec()));
+                if args.len() >= ar {
+                    if let Some((k2, new_args)) = self.ho_spec(k, ar, &args)? {
+                        return self.resolve(&rebuild(Ex::Global(k2), new_args));
+                    }
+                    if self.small(k)? {
+                        let body = self.instantiate(k, &args[..ar]);
+                        return self.resolve(&rebuild(body, args[ar..].to_vec()));
+                    }
+                    if self.small_wrapper(k) {
+                        self.caller_inlined += ast_nodes(&self.decls[k]);
+                        let body = self.instantiate(k, &args[..ar]);
+                        self.inline_depth += 1;
+                        self.inlining.push(k.to_string());
+                        let res = self.resolve(&rebuild(body, args[ar..].to_vec()));
+                        self.inlining.pop();
+                        self.inline_depth -= 1;
+                        return res;
+                    }
                 }
             }
             _ => {}
@@ -859,13 +977,203 @@ impl Lw {
         }
         let e = subst(&e, &m);
         if let Some(p) = self.synth_pos(k, &e) { self.pos.insert(key.clone(), p); }
-        let mut e = self.float(e, &key);
+        let e = self.float(e, &key);
+        let mut e = self.expand_arity(&e);
         let mut lifted = vec![];
         lift_fields(&key, &mut e, &mut lifted);
         self.decls.extend(lifted);
         self.decls.insert(key.clone(), e);
         self.specs.insert(key.clone());
         Some(key)
+    }
+
+    fn is_pure_eta_arg(&self, e: &Ex) -> bool {
+        match e {
+            Ex::Lit(_) | Ex::Raw(_) | Ex::Var(_) | Ex::Abs(..) | Ex::Ctor(..) => true,
+            Ex::Global(k) => !matches!(self.kind(k), Kind::Val),
+            Ex::App(..) => dict_expr(e),
+            _ => false,
+        }
+    }
+
+    fn expand_arity(&mut self, e: &Ex) -> Ex {
+        let mut outer = vec![];
+        let mut cur = e;
+        while let Ex::Abs(p, b) = cur {
+            outer.push(p.clone());
+            cur = b;
+        }
+        let expanded = match cur {
+            Ex::Let(bs, body) if bs.iter().all(|(_, x, _)| matches!(x, Ex::Abs(..))) => {
+                let (h, args) = spine(body);
+                let Ex::Var(g) = &h else { return e.clone() };
+                let Some((_, g_expr, _)) = bs.iter().find(|(n, _, _)| n == g) else { return e.clone() };
+                let g_ar = arity(g_expr);
+                if g_ar <= args.len() || !args.iter().all(|a| self.is_pure_eta_arg(a)) {
+                    return e.clone();
+                }
+                let missing = g_ar - args.len();
+                let mut eta = vec![];
+                let mut app_body = (**body).clone();
+                for _ in 0..missing {
+                    self.ninl += 1;
+                    let name = format!("$eta{}", self.ninl);
+                    app_body = Ex::App(Box::new(app_body), Box::new(Ex::Var(name.clone())));
+                    eta.push(name);
+                }
+                outer.extend(eta);
+                Ex::Let(bs.clone(), Box::new(app_body))
+            }
+            _ => {
+                let (h, args) = spine(cur);
+                let Ex::Global(g) = &h else { return e.clone() };
+                if outer.is_empty() {
+                    return e.clone();
+                }
+                let Kind::Fn(ar) = self.kind(g) else { return e.clone() };
+                if ar <= args.len() || !args.iter().all(|a| self.is_pure_eta_arg(a)) {
+                    return e.clone();
+                }
+                let missing = ar - args.len();
+                let mut eta = vec![];
+                let mut app_body = cur.clone();
+                for _ in 0..missing {
+                    self.ninl += 1;
+                    let name = format!("$eta{}", self.ninl);
+                    app_body = Ex::App(Box::new(app_body), Box::new(Ex::Var(name.clone())));
+                    eta.push(name);
+                }
+                outer.extend(eta);
+                app_body
+            }
+        };
+        outer.into_iter().rev().fold(expanded, |b, p| Ex::Abs(p, Box::new(b)))
+    }
+
+    fn is_ho_fn(&self, e: &Ex) -> bool {
+        if matches!(e, Ex::Abs(..)) {
+            return true;
+        }
+        let (h, pargs) = spine(e);
+        let Ex::Global(g) = &h else { return false };
+        let ok_head = match self.kind(g) {
+            Kind::Fn(ar) => pargs.len() < ar,
+            Kind::Ctor(nf) => nf > 0 && pargs.len() < nf as usize,
+            Kind::Fx(Some(Fx::Op(op))) => pargs.len() < op.arity(),
+            _ => false,
+        };
+        ok_head && pargs.iter().all(|a| self.is_pure_eta_arg(a))
+    }
+
+    fn ho_spec(&mut self, k: &str, ar: usize, args: &[Ex]) -> Result<Option<(String, Vec<Ex>)>> {
+        if k.contains("$ho") || k.ends_with(".main") || self.sels.contains_key(k) {
+            return Ok(None);
+        }
+        if self.ho_count.get(k).copied().unwrap_or(0) >= 16 {
+            return Ok(None);
+        }
+        let decl = self.decls[k].clone();
+        if ast_nodes(&decl) > 600 {
+            return Ok(None);
+        }
+        let mut params = Vec::with_capacity(ar);
+        let mut inner = &decl;
+        for _ in 0..ar {
+            let Ex::Abs(p, b) = inner else { return Ok(None) };
+            params.push(p.clone());
+            inner = b;
+        }
+        let mut spec_idx = vec![];
+        let mut spec_exprs = vec![];
+        let mut spec_keys = vec![];
+        for i in 0..ar {
+            if !param_called(inner, &params[i]) {
+                continue;
+            }
+            let a = match &args[i] {
+                Ex::Global(_) | Ex::App(..) | Ex::Accessor(..) => self.resolve(&args[i])?,
+                other => other.clone(),
+            };
+            if !closed(&a) || !self.is_ho_fn(&a) {
+                continue;
+            }
+            let key_str = format!("{a:?}");
+            if key_str.len() > 2000 {
+                continue;
+            }
+            spec_idx.push(i);
+            spec_exprs.push(a);
+            spec_keys.push((i, key_str));
+        }
+        if spec_idx.is_empty() {
+            return Ok(None);
+        }
+        let cache_key = (k.to_string(), spec_keys);
+        let k2 = if let Some(existing) = self.ho_cache.get(&cache_key) {
+            existing.clone()
+        } else {
+            let n = self.ho_count.entry(k.to_string()).or_default();
+            *n += 1;
+            let id = *n;
+            let key = format!("{k}$ho{id}");
+            let mut m = HashMap::new();
+            for (&i, a) in spec_idx.iter().zip(spec_exprs) {
+                m.insert(params[i].clone(), a);
+            }
+            let mut body = subst(inner, &m);
+            for j in (0..ar).rev() {
+                if !spec_idx.contains(&j) {
+                    body = Ex::Abs(params[j].clone(), Box::new(body));
+                }
+            }
+            if let Some(p) = self.synth_pos(k, &body) { self.pos.insert(key.clone(), p); }
+            let body = self.float(body, &key);
+            let mut body = self.expand_arity(&body);
+            let mut lifted = vec![];
+            lift_fields(&key, &mut body, &mut lifted);
+            self.decls.extend(lifted);
+            self.decls.insert(key.clone(), body);
+            self.ho_cache.insert(cache_key, key.clone());
+            key
+        };
+        let mut new_args = vec![];
+        for (i, a) in args[..ar].iter().enumerate() {
+            if !spec_idx.contains(&i) {
+                new_args.push(a.clone());
+            }
+        }
+        new_args.extend(args[ar..].iter().cloned());
+        Ok(Some((k2, new_args)))
+    }
+
+    fn is_acyclic(&mut self, k: &str) -> bool {
+        if let Some(res) = self.acyclic.get(k) {
+            return res.unwrap_or(false);
+        }
+        let Some(e) = self.decls.get(k).cloned() else { return true };
+        self.acyclic.insert(k.to_string(), None);
+        let mut gs = vec![];
+        globals(&e, &mut gs);
+        let mut ok = true;
+        for g in gs {
+            if matches!(self.kind(&g), Kind::Fn(_) | Kind::Val) && !self.is_acyclic(&g) {
+                ok = false;
+                break;
+            }
+        }
+        self.acyclic.insert(k.to_string(), Some(ok));
+        ok
+    }
+
+    fn small_wrapper(&mut self, k: &str) -> bool {
+        if k.starts_with("Effect.") || k.starts_with("Control.Monad.ST.") || self.sels.contains_key(k) || self.inlining.iter().any(|s| s == k) {
+            return false;
+        }
+        if self.caller_inlined >= 1000 { return false }
+        let limit = if self.inline_depth == 0 && self.running.is_empty() { 180 } else if self.inline_depth < 3 { 45 } else { return false };
+        let Some(e) = self.decls.get(k) else { return false };
+        if ast_nodes(e) > limit || has_rec_let(e) { return false }
+        self.is_acyclic(k)
     }
 
     /// Small functions that call no other top-level function are inlined at saturated calls.
@@ -941,24 +1249,31 @@ impl Lw {
         if binds.is_empty() { body } else { Ex::Let(binds, Box::new(body)) }
     }
 
-    /// Reduces a lambda applied to arguments that need no evaluation and cannot be captured, returning the
-    /// body and the arguments the lambda did not take.
+    /// Reduces a lambda applied to arguments that need no evaluation, binding colliding locals to fresh
+    /// names so capture cannot occur, returning the body and the arguments the lambda did not take.
     fn beta<'a>(&mut self, e: Ex, args: &'a [Ex]) -> (Ex, &'a [Ex]) {
         let mut names = vec![];
         all_binders(&e, &mut names);
-        let (mut m, mut k, mut body) = (HashMap::new(), 0, e);
+        let (mut binds, mut m, mut k, mut body) = (vec![], HashMap::new(), 0, e);
         while let Ex::Abs(p, b) = body {
-            let plain = |a: &Ex| match a {
-                Ex::Global(_) | Ex::Raw(_) | Ex::Lit(_) => true,
-                Ex::Var(n) => !names.contains(n),
-                _ => false,
+            let Some(a) = args.get(k) else { body = Ex::Abs(p, b); break };
+            let v = match a {
+                Ex::Global(_) | Ex::Raw(_) | Ex::Lit(_) => a.clone(),
+                Ex::Var(n) if !names.contains(n) => a.clone(),
+                Ex::Var(_) => {
+                    self.ninl += 1;
+                    let f = format!("$b{}", self.ninl);
+                    binds.push((f.clone(), a.clone(), false));
+                    Ex::Var(f)
+                }
+                _ => { body = Ex::Abs(p, b); break }
             };
-            let Some(a) = args.get(k).filter(|a| plain(a)) else { body = Ex::Abs(p, b); break };
             k += 1;
-            m.insert(p, a.clone());
+            m.insert(p, v);
             body = *b;
         }
-        (if m.is_empty() { body } else { subst(&body, &m) }, &args[k..])
+        let out = if m.is_empty() { body } else { subst(&body, &m) };
+        (if binds.is_empty() { out } else { Ex::Let(binds, Box::new(out)) }, &args[k..])
     }
 
     /// Values that stay inlined at each use: immediates, references to other globals, partial
@@ -1016,11 +1331,12 @@ impl Lw {
             Ex::Lit(Lit::Other(t)) => bail!("{t} values are not supported yet"),
             Ex::Raw(n) => return Ok(SVal::Imm(*n)),
             Ex::Rec(fs) => {
-                let mut ws = vec![];
+                let mut pairs: Vec<(i64, SVal)> = Vec::with_capacity(fs.len());
                 for (l, x) in fs {
-                    ws.push(SVal::Imm(self.label(l)));
-                    ws.push(self.constant(x)?);
+                    pairs.push((self.label(l), self.constant(x)?));
                 }
+                pairs.sort_by_key(|&(k, _)| k);
+                let ws = pairs.into_iter().flat_map(|(k, v)| [SVal::Imm(k), v]).collect();
                 self.statics.push(Static::Cell(REC, ws));
                 return Ok(SVal::Ref(self.statics.len() - 1));
             }
@@ -1084,11 +1400,15 @@ impl Lw {
             }
             Ex::Abs(x, body) => self.closure(x, body, env, b),
             Ex::Rec(fs) => {
-                let mut vs = vec![];
+                let mut pairs: Vec<(i64, V)> = Vec::with_capacity(fs.len());
                 for (l, x) in fs {
-                    let k = self.label(l);
+                    pairs.push((self.label(l), self.val(x, env, b)?));
+                }
+                pairs.sort_by_key(|&(k, _)| k);
+                let mut vs = Vec::with_capacity(pairs.len() * 2);
+                for (k, v) in pairs {
                     vs.push(self.bind(b, Rhs::Imm(k)));
-                    vs.push(self.val(x, env, b)?);
+                    vs.push(v);
                 }
                 Ok(self.bind(b, Rhs::Alloc(REC, vs)))
             }

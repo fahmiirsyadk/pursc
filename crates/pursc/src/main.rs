@@ -8,6 +8,7 @@ mod eh;
 mod corefn;
 mod foreign;
 mod lower;
+mod opt;
 mod rc;
 mod repr;
 mod cli;
@@ -64,6 +65,7 @@ fn main() -> Result<()> {
         for f in &prog.missing { println!("{f}") }
         return Ok(());
     }
+    let prog = opt::optimize(prog);
     let repr = repr::analyze(&prog);
     let mut rc = rc::Rc::new(prog.nvars, repr, &prog.funcs);
     let prog = lower::Program { funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(), ..prog };

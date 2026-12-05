@@ -452,6 +452,7 @@ mod tests {
 
     #[test]
     fn json_roundtrip_and_compare() {
+        let _g = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let raw = r#"{"b":[null,true,false,-0,1.5,"a\nb\"\\","\u0001\uD83D\uDE00\uD800"],"a":{"k":2},"a":{"k":3}}"#;
             let v = parse_raw(raw).unwrap();

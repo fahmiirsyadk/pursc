@@ -423,6 +423,7 @@ mod tests {
 
     #[test]
     fn st_object_lifecycle_and_counts() {
+        let _g = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let sto = rt_obj_st_new(UNIT);
             let k1 = new_str(&[b"alpha"]);

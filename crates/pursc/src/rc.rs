@@ -43,13 +43,54 @@ impl Ctx {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owned { Ref(V), Token(V) }
 
-pub struct Rc { joins: HashMap<Jn, S>, lets: HashMap<V, S>, pub scalar: HashSet<V>, pub raw: HashSet<V>, pub ret_raw: Vec<bool>, pub tokens: HashSet<V>, nv: V, fields: HashSet<(u16, u16, u16)>, sig: Vec<Vec<bool>>, /// Per function, the owned references at each call site that can unwind, by the variable the call binds.
-pub cleanups: Vec<HashMap<V, Vec<Owned>>>, cur: usize }
+pub struct Rc {
+    joins: HashMap<Jn, S>,
+    lets: HashMap<V, S>,
+    pub scalar: HashSet<V>,
+    pub raw: HashSet<V>,
+    pub ret_raw: Vec<bool>,
+    pub rec_scalar: HashSet<i64>,
+    pub rec_shapes: Vec<Vec<i64>>,
+    pub rec_shape: HashMap<V, usize>,
+    pub tokens: HashSet<V>,
+    pub tok_nf: HashMap<V, u16>,
+    /// Reuse token -> `(original_cell_var, original_tag)`.
+    pub tok_origin: HashMap<V, (V, u16)>,
+    /// Variable bound by `Rhs::Field(cell, slot, _)` -> `(cell, slot)`.
+    pub field_src: HashMap<V, (V, u16)>,
+    nv: V,
+    fields: HashSet<(u16, u16, u16)>,
+    sig: Vec<Vec<bool>>,
+    can_throw: Vec<bool>,
+    /// Per function, the owned references at each call site that can unwind, by the variable the call binds.
+    pub cleanups: Vec<HashMap<V, Vec<Owned>>>,
+    cur: usize,
+}
 
 impl Rc {
     pub fn new(nvars: V, repr: Repr, funcs: &[Func]) -> Self {
         let sig = funcs.iter().map(|f| f.params.iter().enumerate().map(|(k, _)| f.closure && k > 0).collect()).collect();
-        let mut rc = Rc { joins: HashMap::new(), lets: HashMap::new(), scalar: repr.vars, raw: repr.raw, ret_raw: repr.ret_raw, tokens: HashSet::new(), nv: nvars, fields: repr.fields, sig, cleanups: vec![HashMap::new(); funcs.len()], cur: 0 };
+        let can_throw = compute_can_throw(funcs);
+        let mut rc = Rc {
+            joins: HashMap::new(),
+            lets: HashMap::new(),
+            scalar: repr.vars,
+            raw: repr.raw,
+            ret_raw: repr.ret_raw,
+            rec_scalar: repr.rec_scalar,
+            rec_shapes: repr.rec_shapes,
+            rec_shape: repr.rec_shape,
+            tokens: HashSet::new(),
+            tok_nf: HashMap::new(),
+            tok_origin: HashMap::new(),
+            field_src: HashMap::new(),
+            nv: nvars,
+            fields: repr.fields,
+            sig,
+            can_throw,
+            cleanups: vec![HashMap::new(); funcs.len()],
+            cur: 0,
+        };
         rc.signatures(funcs);
         rc
     }
@@ -117,6 +158,7 @@ impl Rc {
 
     pub fn func(&mut self, i: usize, f: Func) -> Func {
         self.lets.clear();
+        collect_field_src(&f.body, &mut self.field_src);
         let owned: S = f.params.iter().copied().zip(&self.sig[i]).filter(|(_, o)| **o).map(|(p, _)| p).collect();
         let entry: Vec<Owned> = owned.iter().filter(|v| self.own(**v)).map(|v| Owned::Ref(*v)).collect();
         let body = self.rc(f.body, owned, Ctx::default());
@@ -146,7 +188,7 @@ impl Rc {
                 let r = match r {
                     Rhs::Block(inner) => Rhs::Block(Box::new(self.cl(*inner, entry, map, joins))),
                     r => {
-                        if may_unwind(&r) { map.insert(x, sorted(o.clone())); }
+                        if self.may_unwind(&r) { map.insert(x, sorted(o.clone())); }
                         r
                     }
                 };
@@ -173,13 +215,13 @@ impl Rc {
                 let entry = consume(&mut o, &cons);
                 match r {
                     Rhs::Block(inner) => T::Tail(Rhs::Block(Box::new(self.cl(*inner, entry, map, joins)))),
-                    r if may_unwind(&r) && !o.is_empty() && !matches!(r, Rhs::Call(g, _) if g == self.cur) => {
+                    r if self.may_unwind(&r) && !o.is_empty() && !matches!(r, Rhs::Call(g, _) if g == self.cur) => {
                         let x = self.fresh();
                         map.insert(x, sorted(o));
                         T::Let(x, r, Box::new(T::Ret(x)))
                     }
                     r => {
-                        debug_assert!(o.is_empty() || matches!(r, Rhs::Call(g, _) if g == self.cur) || !may_unwind(&r), "owned references across a self tail call");
+                        debug_assert!(o.is_empty() || matches!(r, Rhs::Call(g, _) if g == self.cur) || !self.may_unwind(&r), "owned references across a self tail call");
                         T::Tail(r)
                     }
                 }
@@ -274,7 +316,7 @@ impl Rc {
     }
 
     /// Drops `x`. Borrowed fields of `x` still needed after `live` become owned (returned).
-    fn drop_var(&mut self, x: V, live: &S, ctx: &mut Ctx, tok: Option<V>, wraps: &mut Vec<Wrap>) -> Vec<V> {
+    fn drop_var(&mut self, x: V, live: &S, ctx: &mut Ctx, tok: Option<V>, mut body: Option<&mut T>, wraps: &mut Vec<Wrap>) -> Vec<V> {
         let needed = ctx.needed(live);
         let kept: Vec<(V, u16)> = ctx.fields.remove(&x).unwrap_or_default().into_iter().filter(|(f, _)| needed.contains(f)).collect();
         debug_assert!({ let mut ix: Vec<u16> = kept.iter().map(|k| k.1).collect(); ix.sort_unstable(); ix.windows(2).all(|w| w[0] != w[1]) });
@@ -292,7 +334,13 @@ impl Rc {
         }
         let mut owned = vec![];
         for (f, _) in kept {
-            if live.contains(&f) { owned.push(f) } else { owned.extend(self.drop_var(f, live, ctx, None, wraps)) }
+            if live.contains(&f) {
+                owned.push(f);
+            } else if let Some(b) = body.as_deref_mut() {
+                owned.extend(self.drop_reusing(f, live, ctx, b, wraps));
+            } else {
+                owned.extend(self.drop_var(f, live, ctx, None, None, wraps));
+            }
         }
         owned
     }
@@ -300,11 +348,17 @@ impl Rc {
     /// Like `drop_var`, but a matched cell donates its memory to a same-sized allocation in `body`.
     fn drop_reusing(&mut self, x: V, live: &S, ctx: &mut Ctx, body: &mut T, wraps: &mut Vec<Wrap>) -> Vec<V> {
         let mut tok = None;
-        if let Some(&(_, nf)) = ctx.cells.get(&x) {
+        if let Some(&(orig_tag, nf)) = ctx.cells.get(&x) {
             let t = self.fresh();
-            if assign(body, t, nf) { self.tokens.insert(t); tok = Some(t); self.forget(body); }
+            if assign(body, t, nf) {
+                self.tokens.insert(t);
+                self.tok_nf.insert(t, nf);
+                self.tok_origin.insert(t, (x, orig_tag));
+                tok = Some(t);
+                self.forget(body);
+            }
         }
-        let mut owned = self.drop_var(x, live, ctx, tok, wraps);
+        let mut owned = self.drop_var(x, live, ctx, tok, Some(body), wraps);
         owned.extend(tok);
         owned
     }
@@ -369,7 +423,7 @@ impl Rc {
             T::Ret(x) => {
                 let live = S::from([x]);
                 let mut wraps = vec![];
-                for d in owned.iter().filter(|d| **d != x).copied().collect::<Vec<_>>() { self.drop_var(d, &live, &mut ctx, None, &mut wraps); }
+                for d in owned.iter().filter(|d| **d != x).copied().collect::<Vec<_>>() { self.drop_var(d, &live, &mut ctx, None, None, &mut wraps); }
                 let out = wraps.into_iter().rev().fold(T::Ret(x), |k, w| w(k));
                 if owned.contains(&x) { out } else { T::Dup(x, bx(out)) }
             }
@@ -384,9 +438,16 @@ impl Rc {
                 let mut wraps = vec![];
                 let mut now_owned = owned.clone();
                 for d in owned.iter().filter(|d| !live.contains(d)).copied().collect::<Vec<_>>() {
-                    let tok = (Some(d) == reuse).then(|| { let t = self.fresh(); self.tokens.insert(t); t });
+                    let tok = (Some(d) == reuse).then(|| {
+                        let t = self.fresh();
+                        let (orig_tag, nf) = ctx.cells[&d];
+                        self.tokens.insert(t);
+                        self.tok_nf.insert(t, nf);
+                        self.tok_origin.insert(t, (d, orig_tag));
+                        t
+                    });
                     if let (Some(t), Rhs::Alloc(tag, a)) = (tok, &mut r) { r = Rhs::AllocAt(t, *tag, std::mem::take(a)); }
-                    now_owned.extend(self.drop_var(d, &live, &mut ctx, tok, &mut wraps));
+                    now_owned.extend(self.drop_var(d, &live, &mut ctx, tok, None, &mut wraps));
                 }
                 let pre = Self::dups(&cons, &S::new(), &now_owned);
                 let out = wraps.into_iter().rev().fold(T::Tail(r), |k, w| w(k));
@@ -423,7 +484,7 @@ impl Rc {
             T::Jump(j) => {
                 let lj = self.joins[&j].clone();
                 let mut wraps = vec![];
-                for d in owned.difference(&lj).copied().collect::<Vec<_>>() { self.drop_var(d, &lj, &mut ctx, None, &mut wraps); }
+                for d in owned.difference(&lj).copied().collect::<Vec<_>>() { self.drop_var(d, &lj, &mut ctx, None, None, &mut wraps); }
                 wraps.into_iter().rev().fold(T::Jump(j), |k, w| w(k))
             }
             T::Fail => T::Fail,
@@ -431,15 +492,82 @@ impl Rc {
         }
     }
 
-    fn branch(&mut self, t: T, owned: &S, mut ctx: Ctx) -> T {
+    fn branch(&mut self, mut t: T, owned: &S, mut ctx: Ctx) -> T {
         let live = self.fv(&t);
         let mut keep: S = owned.intersection(&live).copied().collect();
         let mut wraps = vec![];
         for d in owned.difference(&live).copied().collect::<Vec<_>>() {
-            keep.extend(self.drop_var(d, &live, &mut ctx, None, &mut wraps));
+            keep.extend(self.drop_reusing(d, &live, &mut ctx, &mut t, &mut wraps));
         }
         let out = self.rc(t, keep, ctx);
         wraps.into_iter().rev().fold(out, |k, w| w(k))
+    }
+    /// Whether a call-site operation can unwind: it runs PureScript code (a call that can throw, an application, a
+    /// callback in an array or serve op) or a foreign that may throw. Every other op is inline or a plain runtime helper.
+    fn may_unwind(&self, r: &Rhs) -> bool {
+        match r {
+            Rhs::Call(g, _) => self.can_throw[*g],
+            Rhs::Apply(..) => true,
+            Rhs::Prim(op, _) => matches!(op, Op::ArrMap | Op::ArrBind | Op::ShowArr | Op::ArrEq | Op::ArrOrd | Op::Serve | Op::Ext(_) | Op::UserExt(..)),
+            _ => false,
+        }
+    }
+}
+
+fn collect_field_src(t: &T, out: &mut HashMap<V, (V, u16)>) {
+    match t {
+        T::Let(v, Rhs::Field(x, slot, Some(_)), b) => {
+            out.insert(*v, (*x, *slot));
+            collect_field_src(b, out);
+        }
+        T::Let(_, Rhs::Block(bt), b) => {
+            collect_field_src(bt, out);
+            collect_field_src(b, out);
+        }
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_field_src(b, out),
+        T::Tail(Rhs::Block(bt)) => collect_field_src(bt, out),
+        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => {
+            collect_field_src(a, out);
+            collect_field_src(b, out);
+        }
+        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+    }
+}
+
+fn compute_can_throw(funcs: &[Func]) -> Vec<bool> {
+    fn scan(t: &T, calls: &mut Vec<usize>) -> bool {
+        match t {
+            T::Fail => true,
+            T::Let(_, r, b) => scan_rhs(r, calls) | scan(b, calls),
+            T::Tail(r) => scan_rhs(r, calls),
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => scan(b, calls),
+            T::If(_, a, b) | T::IsCtor(_, _, _, a, b) | T::Join(_, a, b) => scan(a, calls) | scan(b, calls),
+            T::Ret(_) | T::Jump(_) => false,
+        }
+    }
+    fn scan_rhs(r: &Rhs, calls: &mut Vec<usize>) -> bool {
+        match r {
+            Rhs::Call(g, _) => { calls.push(*g); false }
+            Rhs::Apply(..) => true,
+            Rhs::Prim(op, _) => matches!(op, Op::ArrMap | Op::ArrBind | Op::ShowArr | Op::ArrEq | Op::ArrOrd | Op::Serve | Op::Ext(_) | Op::UserExt(..)),
+            Rhs::Block(b) => scan(b, calls),
+            _ => false,
+        }
+    }
+    let mut can = vec![false; funcs.len()];
+    let mut calls = vec![vec![]; funcs.len()];
+    for (i, f) in funcs.iter().enumerate() {
+        can[i] = scan(&f.body, &mut calls[i]);
+    }
+    loop {
+        let mut changed = false;
+        for i in 0..funcs.len() {
+            if !can[i] && calls[i].iter().any(|&g| can[g]) {
+                can[i] = true;
+                changed = true;
+            }
+        }
+        if !changed { return can }
     }
 }
 
@@ -447,16 +575,6 @@ impl Rc {
 fn sorted(mut o: Vec<Owned>) -> Vec<Owned> {
     o.sort();
     o
-}
-
-/// Whether a call-site operation can unwind: it runs PureScript code (a call, an application, a callback in an array
-/// or serve op) or a foreign that may throw. Every other op is inline or a plain runtime helper.
-fn may_unwind(r: &Rhs) -> bool {
-    match r {
-        Rhs::Call(..) | Rhs::Apply(..) => true,
-        Rhs::Prim(op, _) => matches!(op, Op::ArrMap | Op::ArrBind | Op::ShowArr | Op::ArrEq | Op::ArrOrd | Op::Serve | Op::Ext(_) | Op::UserExt(..)),
-        _ => false,
-    }
 }
 
 /// Whether the result of `r` is a new owned reference (before the scalar and raw filter).
@@ -479,20 +597,39 @@ fn take(o: &mut Vec<Owned>, v: V) -> Option<Owned> {
 }
 
 fn assign(t: &mut T, tok: V, nf: u16) -> bool {
+    let mut live_jumps = HashSet::new();
+    assign_ex(t, tok, nf, &mut live_jumps)
+}
+
+fn assign_ex(t: &mut T, tok: V, nf: u16, live_jumps: &mut HashSet<Jn>) -> bool {
     match t {
-        T::Let(_, r, b) => match assign_rhs(r, tok, nf) { Some(true) => true, _ => assign(b, tok, nf) },
-        T::Tail(r) => assign_rhs(r, tok, nf) == Some(true),
-        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) => { let x = assign(a, tok, nf); assign(b, tok, nf) || x }
-        T::Cell(_, _, _, b) => assign(b, tok, nf),
-        T::Join(_, _, m) => assign(m, tok, nf),
+        T::Let(_, r, b) => match assign_rhs(r, tok, nf, live_jumps) {
+            Some(true) => true,
+            _ => assign_ex(b, tok, nf, live_jumps),
+        },
+        T::Tail(r) => assign_rhs(r, tok, nf, live_jumps) == Some(true),
+        T::If(_, a, b) | T::IsCtor(_, _, _, a, b) => {
+            let x = assign_ex(a, tok, nf, live_jumps);
+            assign_ex(b, tok, nf, live_jumps) || x
+        }
+        T::Cell(_, _, _, b) => assign_ex(b, tok, nf, live_jumps),
+        T::Jump(j) => {
+            live_jumps.insert(*j);
+            false
+        }
+        T::Join(j, jb, m) => {
+            let cm = assign_ex(m, tok, nf, live_jumps);
+            let cj = if live_jumps.remove(j) { assign_ex(jb, tok, nf, live_jumps) } else { false };
+            cm || cj
+        }
         _ => false,
     }
 }
 
-fn assign_rhs(r: &mut Rhs, tok: V, nf: u16) -> Option<bool> {
+fn assign_rhs(r: &mut Rhs, tok: V, nf: u16, live_jumps: &mut HashSet<Jn>) -> Option<bool> {
     match r {
         Rhs::Alloc(tag, a) if a.len() == nf as usize => { *r = Rhs::AllocAt(tok, *tag, std::mem::take(a)); Some(true) }
-        Rhs::Block(t) => Some(assign(t, tok, nf)),
+        Rhs::Block(t) => Some(assign_ex(t, tok, nf, live_jumps)),
         _ => None,
     }
 }
@@ -620,12 +757,16 @@ mod tests {
     fn call_var(lets: &[(V, Rhs)]) -> V { lets.iter().find(|(_, r)| matches!(r, Rhs::Call(..))).expect("call").0 }
 
     /// `h` borrows its argument and `g` consumes it. Both are recursive, so lowering keeps them as calls instead of
-    /// inlining them into their callers.
+    /// inlining them into their callers, and each has a non-exhaustive `Case` so `can_throw` treats them as unwinding.
     fn callees() -> Vec<(&'static str, Ex)> {
+        let unwind = |body| Ex::Case(
+            vec![Ex::Lit(Lit::Int(0))],
+            vec![crate::corefn::Alt { binders: vec![crate::corefn::Binder::Lit(Lit::Int(0))], body: crate::corefn::Body::Plain(body) }],
+        );
         vec![
             ("Pair", Ex::Ctor("Pair".into(), "Pair".into(), 2)),
-            ("h", lam("n", bind("r", call("h", var("n")), pair(var("r"), var("r"))))),
-            ("g", lam("a", bind("r", call("g", var("a")), pair(var("r"), var("a"))))),
+            ("h", lam("n", bind("r", call("h", var("n")), unwind(pair(var("r"), var("r")))))),
+            ("g", lam("a", bind("r", call("g", var("a")), unwind(pair(var("r"), var("a")))))),
         ]
     }
 
@@ -653,8 +794,12 @@ mod tests {
 
     #[test]
     fn borrowed_parameter_never_appears() {
-        // f = \x -> let r = h 0 in let s = h x in Pair r s, where h borrows its argument.
-        let f = lam("x", bind("r", call("h", Ex::Lit(Lit::Int(0))), bind("s", call("h", var("x")), pair(var("r"), var("s")))));
+        // f = \x -> let r = h 0 in let s = h x in case 0 of 0 -> Pair r s; _ -> f x, where h borrows its argument.
+        let body = bind("r", call("h", Ex::Lit(Lit::Int(0))), bind("s", call("h", var("x")), pair(var("r"), var("s"))));
+        let f = lam("x", Ex::Case(vec![Ex::Lit(Lit::Int(0))], vec![
+            crate::corefn::Alt { binders: vec![crate::corefn::Binder::Lit(Lit::Int(0))], body: crate::corefn::Body::Plain(body) },
+            crate::corefn::Alt { binders: vec![crate::corefn::Binder::Null], body: crate::corefn::Body::Plain(call("f", var("x"))) },
+        ]));
         let mut decls = callees();
         decls.push(("f", f));
         let (funcs, rc) = counted(with_main(decls, lam("u", call("f", Ex::Lit(Lit::Int(0))))));
@@ -683,5 +828,18 @@ mod tests {
         let (m, lets) = main_lets(&funcs);
         let (p, r) = (pair_var(&lets), call_var(&lets));
         assert_eq!(rc.cleanups[m].get(&r), Some(&vec![Owned::Ref(p)]));
+    }
+
+    #[test]
+    fn pure_recursive_call_needs_no_cleanup() {
+        let decls = vec![
+            ("Pair", Ex::Ctor("Pair".into(), "Pair".into(), 2)),
+            ("h", lam("n", bind("r", call("h", var("n")), pair(var("r"), var("r"))))),
+        ];
+        let main = lam("u", bind("p", pair(Ex::Lit(Lit::Int(1)), Ex::Lit(Lit::Int(2))), bind("r", call("h", Ex::Lit(Lit::Int(0))), pair(var("r"), var("p")))));
+        let (funcs, rc) = counted(with_main(decls, main));
+        let (m, lets) = main_lets(&funcs);
+        let r = call_var(&lets);
+        assert_eq!(rc.cleanups[m].get(&r).map(Vec::as_slice).unwrap_or_default(), &[] as &[Owned]);
     }
 }

@@ -1,9 +1,13 @@
-//! Cycle collector. Reference counting frees every cell but one in a reference cycle, and a cycle needs a store of a
-//! pointer into an existing cell. Those stores buffer the cell as a candidate: a recursive box once it is filled, a Lazy
-//! once it is forced, a Ref once it is written. `collect` runs trial deletion from the candidates (Bacon and Rajan, 2001)
-//! and frees the garbage cycles among them. The ordinary increments and decrements do not change.
+//! Generational targeted cycle collector. Reference counting frees every cell but one in a reference cycle, and a
+//! cycle needs a store of a pointer into an existing cell. Those stores buffer the cell as a candidate: a recursive box
+//! once it is filled, a Lazy once it is forced (when shared), and a Ref once it is written with a tracked pointer.
+//!
+//! Candidates start in `YOUNG`. Minor collections trace only `YOUNG` using reusable flat tables and promote survivors
+//! into `OLD`, so long-lived `Ref`s and their subgraphs are not re-traced on every minor collection. Major collections
+//! trace `YOUNG + OLD` when `OLD` grows or accumulates promotions, and at exit under `PURSC_STATS`. Writing an
+//! immediate into a buffered `Ref` evicts it immediately.
 use super::*;
-use std::collections::{HashMap as StdMap, HashSet as StdSet};
+use std::collections::HashSet as StdSet;
 use std::hash::{BuildHasherDefault, Hasher};
 
 /// Cell addresses are 8-aligned and distinct, so one multiply spreads them well enough.
@@ -14,31 +18,140 @@ impl Hasher for AddrHasher {
     fn write(&mut self, _: &[u8]) { unreachable!() }
     fn write_u64(&mut self, v: u64) { self.0 = (v >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
 }
-type HashMap<K, V> = StdMap<K, V, BuildHasherDefault<AddrHasher>>;
 type HashSet<K> = StdSet<K, BuildHasherDefault<AddrHasher>>;
 
 const GRAY: u8 = 0;
 const BLACK: u8 = 1;
 const WHITE: u8 = 2;
 const MIN_ADDED: usize = 1024;
+const MIN_MAJOR: usize = 4096;
 
-/// Candidates. Each holds one counted reference, the buffer's own. A box is filled and a Lazy forced only once, so
-/// only a Ref can be buffered again while it is buffered; `REFS` keeps it from appearing twice.
-static mut CANDIDATES: Vec<u64> = Vec::new();
-static mut REFS: Option<HashSet<u64>> = None;
-/// Candidates added since the last purge and the last collection, and the counts at which the next ones run. A purge
-/// costs the buffer's length, so it waits for as many stores. A collection wastes the live cells it traces, so it waits
-/// for four stores per live cell the last one traced; garbage it traced was work it had to do.
-static mut SINCE_PURGE: usize = 0;
-static mut SINCE_COLLECT: usize = 0;
-static mut PURGE_AT: usize = MIN_ADDED;
-static mut COLLECT_AT: usize = MIN_ADDED;
-
-struct Node {
+#[derive(Clone, Copy)]
+struct Entry {
+    key: u64,
+    epoch: u32,
     trial: i64,
     color: u8,
     root: bool,
 }
+
+impl Default for Entry {
+    fn default() -> Self { Self { key: 0, epoch: 0, trial: 0, color: 0, root: false } }
+}
+
+/// Reusable open-addressed table keyed by 8-aligned cell address, cleared in O(1) via epoch increment.
+struct FlatTable {
+    entries: Vec<Entry>,
+    epoch: u32,
+    len: usize,
+}
+
+impl FlatTable {
+    const fn new() -> Self { Self { entries: Vec::new(), epoch: 1, len: 0 } }
+
+    #[inline(always)]
+    fn hash(k: u64) -> usize {
+        let h = (k >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        (h ^ (h >> 32)) as usize
+    }
+
+    fn clear(&mut self) {
+        if self.epoch == u32::MAX {
+            for e in &mut self.entries { e.epoch = 0; }
+            self.epoch = 1;
+        } else {
+            self.epoch += 1;
+        }
+        self.len = 0;
+    }
+
+    fn ensure_cap(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.resize(256, Entry::default());
+            return;
+        }
+        if (self.len + 1) * 10 >= self.entries.len() * 6 {
+            let new_cap = self.entries.len() * 2;
+            let mut next = vec![Entry::default(); new_cap];
+            let mask = new_cap - 1;
+            let ep = self.epoch;
+            for e in &self.entries {
+                if e.epoch != ep { continue }
+                let mut i = Self::hash(e.key) & mask;
+                while next[i].epoch == ep { i = (i + 1) & mask; }
+                next[i] = *e;
+            }
+            self.entries = next;
+        }
+    }
+
+    #[inline(always)]
+    fn get(&self, key: u64) -> Option<&Entry> {
+        if self.entries.is_empty() { return None }
+        let mask = self.entries.len() - 1;
+        let ep = self.epoch;
+        let mut i = Self::hash(key) & mask;
+        loop {
+            let e = &self.entries[i];
+            if e.epoch != ep { return None }
+            if e.key == key { return Some(e) }
+            i = (i + 1) & mask;
+        }
+    }
+
+    #[inline(always)]
+    fn get_mut(&mut self, key: u64) -> Option<&mut Entry> {
+        if self.entries.is_empty() { return None }
+        let mask = self.entries.len() - 1;
+        let ep = self.epoch;
+        let mut i = Self::hash(key) & mask;
+        loop {
+            if self.entries[i].epoch != ep { return None }
+            if self.entries[i].key == key { return Some(&mut self.entries[i]) }
+            i = (i + 1) & mask;
+        }
+    }
+
+    #[inline(always)]
+    fn get_or_insert(&mut self, key: u64, init: impl FnOnce() -> (i64, u8, bool)) -> &mut Entry {
+        self.ensure_cap();
+        let mask = self.entries.len() - 1;
+        let ep = self.epoch;
+        let mut i = Self::hash(key) & mask;
+        loop {
+            if self.entries[i].epoch != ep {
+                let (trial, color, root) = init();
+                self.entries[i] = Entry { key, epoch: ep, trial, color, root };
+                self.len += 1;
+                return &mut self.entries[i];
+            }
+            if self.entries[i].key == key {
+                return &mut self.entries[i];
+            }
+            i = (i + 1) & mask;
+        }
+    }
+}
+
+/// Generational candidate buffers. Each cell holds one counted reference, the buffer's own.
+static mut YOUNG: Vec<u64> = Vec::new();
+static mut OLD: Vec<u64> = Vec::new();
+static mut REFS: Option<HashSet<u64>> = None;
+
+/// Reusable scratch state for trial deletion so collections perform zero heap allocations in steady state.
+static mut TABLE: FlatTable = FlatTable::new();
+static mut ROOTS: Vec<u64> = Vec::new();
+static mut GRAY_Q: Vec<u64> = Vec::new();
+static mut SCAN_Q: Vec<u64> = Vec::new();
+static mut WHITE_V: Vec<u64> = Vec::new();
+static mut BLACK_STACK: Vec<u64> = Vec::new();
+
+static mut SINCE_PURGE: usize = 0;
+static mut SINCE_MINOR: usize = 0;
+static mut PURGE_AT: usize = MIN_ADDED;
+static mut MINOR_AT: usize = MIN_ADDED;
+static mut MAJOR_AT: usize = MIN_MAJOR;
+static mut PROMOTIONS: usize = 0;
 
 unsafe fn refs() -> &'static mut HashSet<u64> { REFS.get_or_insert_with(HashSet::default) }
 
@@ -52,7 +165,7 @@ unsafe fn is_ref(c: u64) -> bool { tag(c as *mut u64) == REF }
 unsafe fn buffer(cell: u64) -> bool {
     if is_ref(cell) && !refs().insert(cell) { return false }
     inc(cell);
-    CANDIDATES.push(cell);
+    YOUNG.push(cell);
     true
 }
 
@@ -60,33 +173,55 @@ unsafe fn unbuffer(c: u64) {
     if is_ref(c) { refs().remove(&c); }
 }
 
-/// `cell` now holds `stored`: a store that may close a cycle.
-pub(crate) unsafe fn candidate(cell: u64, stored: u64) {
-    if !tracked(stored) || !tracked(cell) || !buffer(cell) { return }
-    SINCE_PURGE += 1;
-    SINCE_COLLECT += 1;
-    if SINCE_COLLECT >= COLLECT_AT {
-        collect();
-    } else if SINCE_PURGE >= PURGE_AT {
-        purge();
+unsafe fn remove_from_buf(buf: &mut Vec<u64>, cell: u64) -> bool {
+    if let Some(pos) = buf.iter().position(|&c| c == cell) {
+        buf.swap_remove(pos);
+        true
+    } else {
+        false
     }
 }
 
-/// Releases the candidates that only the buffer holds, in buffering order, so that a chain of them, each held by the
-/// one buffered before it, goes in one pass.
-unsafe fn purge() {
+/// `cell` now holds `stored`: a store that may close a cycle. Overwriting a buffered `Ref` with an immediate
+/// evicts it immediately so it neither holds an extra reference nor triggers future tracing.
+pub(crate) unsafe fn candidate(cell: u64, stored: u64) {
+    if !tracked(cell) { return }
+    if !tracked(stored) {
+        if is_ref(cell) && refs().remove(&cell) {
+            let _ = remove_from_buf(&mut YOUNG, cell) || remove_from_buf(&mut OLD, cell);
+            dec(cell);
+        }
+        return;
+    }
+    if !buffer(cell) { return }
+    SINCE_PURGE += 1;
+    SINCE_MINOR += 1;
+    if SINCE_MINOR >= MINOR_AT {
+        minor_collect();
+    } else if SINCE_PURGE >= PURGE_AT {
+        purge_young();
+    }
+}
+
+/// Releases candidates in `buf` that only the buffer holds, in buffering order, returning the number kept.
+unsafe fn purge_buf(buf: &mut Vec<u64>) -> usize {
     let mut kept = 0;
-    for i in 0..CANDIDATES.len() {
-        let c = CANDIDATES[i];
+    for i in 0..buf.len() {
+        let c = buf[i];
         if rc(c) == 1 {
             unbuffer(c);
             dec(c);
         } else {
-            CANDIDATES[kept] = c;
+            buf[kept] = c;
             kept += 1;
         }
     }
-    CANDIDATES.truncate(kept);
+    buf.truncate(kept);
+    kept
+}
+
+unsafe fn purge_young() {
+    let kept = purge_buf(&mut YOUNG);
     SINCE_PURGE = 0;
     PURGE_AT = MIN_ADDED.max(kept);
 }
@@ -105,78 +240,79 @@ pub unsafe extern "C-unwind" fn rt_cycle_candidate(cell: u64) -> u64 {
 }
 
 /// Marks the subgraph of `s` black: its children are counted again, since trial deletion took them away.
-unsafe fn scan_black(s: u64, nodes: &mut HashMap<u64, Node>) {
-    nodes.get_mut(&s).unwrap().color = BLACK;
-    let mut stack = vec![s];
-    while let Some(p) = stack.pop() {
+unsafe fn scan_black(s: u64) {
+    TABLE.get_mut(s).unwrap().color = BLACK;
+    BLACK_STACK.clear();
+    BLACK_STACK.push(s);
+    while let Some(p) = BLACK_STACK.pop() {
         let q = p as *mut u64;
         for i in children(q) {
             let c = *q.add(i);
             if !tracked(c) { continue }
-            let n = nodes.get_mut(&c).unwrap();
+            let n = TABLE.get_mut(c).unwrap();
             n.trial += 1;
             if n.color != BLACK {
                 n.color = BLACK;
-                stack.push(c);
+                BLACK_STACK.push(c);
             }
         }
     }
 }
 
-/// Frees every garbage cycle among the candidates, and the cells only they reach.
-pub(crate) unsafe fn collect() {
-    purge();
-    SINCE_COLLECT = 0;
-    if CANDIDATES.is_empty() {
-        COLLECT_AT = MIN_ADDED;
-        return;
-    }
-    let roots = CANDIDATES.clone();
-    let mut nodes: HashMap<u64, Node> = HashMap::default();
-    let mut gray = Vec::new();
-    for &r in &roots {
-        nodes.entry(r).or_insert_with(|| {
-            gray.push(r);
-            Node { trial: rc(r), color: GRAY, root: true }
+/// Runs Bacon–Rajan trial deletion over `ROOTS`, freeing all white cycles and returning `(traced_live)`.
+unsafe fn trial_delete(include_old: bool) -> usize {
+    TABLE.clear();
+    GRAY_Q.clear();
+    for &r in &ROOTS {
+        TABLE.get_or_insert(r, || {
+            GRAY_Q.push(r);
+            (rc(r), GRAY, true)
         }).trial -= 1;
     }
-    while let Some(p) = gray.pop() {
+    while let Some(p) = GRAY_Q.pop() {
         let q = p as *mut u64;
         for i in children(q) {
             let c = *q.add(i);
             if !tracked(c) { continue }
-            nodes.entry(c).or_insert_with(|| {
-                gray.push(c);
-                Node { trial: rc(c), color: GRAY, root: false }
+            TABLE.get_or_insert(c, || {
+                GRAY_Q.push(c);
+                (rc(c), GRAY, false)
             }).trial -= 1;
         }
     }
 
-    let mut scan = roots.clone();
-    while let Some(s) = scan.pop() {
+    SCAN_Q.clear();
+    SCAN_Q.extend_from_slice(&ROOTS);
+    while let Some(s) = SCAN_Q.pop() {
         let (trial, color) = {
-            let n = &nodes[&s];
+            let n = TABLE.get(s).unwrap();
             (n.trial, n.color)
         };
         if color != GRAY { continue }
         if trial > 0 {
-            scan_black(s, &mut nodes);
+            scan_black(s);
         } else {
-            nodes.get_mut(&s).unwrap().color = WHITE;
+            TABLE.get_mut(s).unwrap().color = WHITE;
             let q = s as *mut u64;
             for i in children(q) {
                 let c = *q.add(i);
-                if tracked(c) { scan.push(c) }
+                if tracked(c) { SCAN_Q.push(c); }
             }
         }
     }
 
-    let white: Vec<u64> = nodes.iter().filter(|(_, n)| n.color == WHITE).map(|(p, _)| *p).collect();
-    let is_white = |c: u64| tracked(c) && nodes.get(&c).is_some_and(|n| n.color == WHITE);
-    for &w in &white {
-        if !nodes[&w].root { *(w as *mut u32) += 1 }
+    WHITE_V.clear();
+    let ep = TABLE.epoch;
+    for e in &TABLE.entries {
+        if e.epoch == ep && e.color == WHITE {
+            WHITE_V.push(e.key);
+        }
     }
-    for &w in &white {
+    let is_white = |c: u64| tracked(c) && TABLE.get(c).is_some_and(|n| n.color == WHITE);
+    for &w in &WHITE_V {
+        if !TABLE.get(w).unwrap().root { *(w as *mut u32) += 1 }
+    }
+    for &w in &WHITE_V {
         let q = w as *mut u64;
         for i in children(q) {
             let c = *q.add(i);
@@ -186,32 +322,87 @@ pub(crate) unsafe fn collect() {
             }
         }
     }
-    CANDIDATES.retain(|&c| !is_white(c));
-    for &w in &white { unbuffer(w); }
-    for &w in &white {
+    YOUNG.retain(|&c| !is_white(c));
+    if include_old {
+        OLD.retain(|&c| !is_white(c));
+    }
+    for i in 0..WHITE_V.len() {
+        unbuffer(WHITE_V[i]);
+    }
+    for i in 0..WHITE_V.len() {
+        let w = WHITE_V[i];
         debug_assert_eq!(rc(w), 1);
         dec(w);
     }
-    let live = nodes.len() - white.len();
-    drop(nodes);
-    purge();
-    COLLECT_AT = MIN_ADDED.max(4 * live);
+    TABLE.len - WHITE_V.len()
+}
+
+/// Collects only `YOUNG`, promoting surviving roots into `OLD`. Triggers a major collection when `OLD` grows.
+pub(crate) unsafe fn minor_collect() {
+    purge_young();
+    SINCE_MINOR = 0;
+    if YOUNG.is_empty() {
+        MINOR_AT = MIN_ADDED;
+        return;
+    }
+    ROOTS.clear();
+    ROOTS.extend_from_slice(&YOUNG);
+    let live = trial_delete(false);
+    purge_young();
+    let promoted = YOUNG.len();
+    OLD.append(&mut YOUNG);
+    PURGE_AT = MIN_ADDED;
+    MINOR_AT = MIN_ADDED.max(4 * live);
+    if promoted > 0 {
+        PROMOTIONS += 1;
+    }
+    if !OLD.is_empty() && (OLD.len() >= MAJOR_AT || PROMOTIONS >= 8) {
+        major_collect();
+    }
+}
+
+/// Collects across both `OLD` and `YOUNG`.
+pub(crate) unsafe fn major_collect() {
+    purge_buf(&mut OLD);
+    purge_young();
+    SINCE_MINOR = 0;
+    if OLD.is_empty() && YOUNG.is_empty() {
+        MINOR_AT = MIN_ADDED;
+        MAJOR_AT = MIN_MAJOR;
+        PROMOTIONS = 0;
+        return;
+    }
+    ROOTS.clear();
+    ROOTS.extend_from_slice(&OLD);
+    ROOTS.extend_from_slice(&YOUNG);
+    let _live = trial_delete(true);
+    OLD.append(&mut YOUNG);
+    let old_kept = purge_buf(&mut OLD);
+    PURGE_AT = MIN_ADDED;
+    MINOR_AT = MIN_ADDED;
+    MAJOR_AT = MIN_MAJOR.max(2 * old_kept);
+    PROMOTIONS = 0;
 }
 
 /// Exit with `PURSC_STATS`: collects, then releases the buffer's references, so that the statistics count what is
 /// really live.
 pub(crate) unsafe fn finish() {
-    collect();
-    for c in std::mem::take(&mut CANDIDATES) { dec(c) }
+    major_collect();
+    for c in std::mem::take(&mut YOUNG) { dec(c); }
+    for c in std::mem::take(&mut OLD) { dec(c); }
     refs().clear();
+    TABLE.clear();
+    SINCE_PURGE = 0;
+    SINCE_MINOR = 0;
+    PURGE_AT = MIN_ADDED;
+    MINOR_AT = MIN_ADDED;
+    MAJOR_AT = MIN_MAJOR;
+    PROMOTIONS = 0;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static LOCK: Mutex<()> = Mutex::new(());
 
     unsafe fn pair() -> u64 {
         let p = rt_alloc(REC, 2);
@@ -231,10 +422,13 @@ mod tests {
         FREED_HERE.with(|c| c.get()) - before
     }
 
+    unsafe fn buffered_total() -> usize { YOUNG.len() + OLD.len() }
+
     #[test]
     fn two_cell_cycle_is_freed() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
+            finish();
             let a = pair();
             let b = pair();
             link(a, 1, b);
@@ -242,35 +436,37 @@ mod tests {
             dec(a);
             dec(b);
             buffer(a);
-            assert_eq!(freed_by(|| collect()), 2);
-            assert!(CANDIDATES.is_empty());
+            assert_eq!(freed_by(|| minor_collect()), 2);
+            assert_eq!(buffered_total(), 0);
         }
     }
 
     #[test]
     fn cycle_with_external_reference_survives() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
+            finish();
             let a = pair();
             let b = pair();
             link(a, 1, b);
             link(b, 1, a);
             dec(b);
             buffer(a);
-            assert_eq!(freed_by(|| collect()), 0);
+            assert_eq!(freed_by(|| minor_collect()), 0);
             assert_eq!(rc(a), 3);
             assert_eq!(rc(b), 1);
-            assert_eq!(CANDIDATES.len(), 1);
+            assert_eq!(buffered_total(), 1);
             dec(a);
             assert_eq!(freed_by(|| finish()), 2);
-            assert!(CANDIDATES.is_empty());
+            assert_eq!(buffered_total(), 0);
         }
     }
 
     #[test]
     fn cycle_holding_a_non_cycle_child_frees_the_child() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
+            finish();
             let a = pair();
             let b = pair();
             let c = pair();
@@ -281,8 +477,81 @@ mod tests {
             dec(b);
             dec(c);
             buffer(a);
-            assert_eq!(freed_by(|| collect()), 3);
-            assert!(CANDIDATES.is_empty());
+            assert_eq!(freed_by(|| minor_collect()), 3);
+            assert_eq!(buffered_total(), 0);
+        }
+    }
+
+    #[test]
+    fn young_collection_promotes_live_to_old_and_collects_young_cycle() {
+        let _g = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            finish();
+            let old_r = rt_alloc(REF, 1) as u64;
+            let child = pair();
+            * (old_r as *mut u64).add(1) = child;
+            candidate(old_r, child);
+            // Survives minor_collect -> promoted to OLD.
+            assert_eq!(freed_by(|| minor_collect()), 0);
+            assert_eq!(YOUNG.len(), 0);
+            assert_eq!(OLD.len(), 1);
+
+            // Now a garbage cycle in YOUNG is collected without freeing OLD.
+            let a = pair();
+            let b = pair();
+            link(a, 1, b);
+            link(b, 1, a);
+            dec(a);
+            dec(b);
+            buffer(a);
+            assert_eq!(freed_by(|| minor_collect()), 2);
+            assert_eq!(OLD.len(), 1);
+
+            dec(old_r);
+            assert_eq!(freed_by(|| finish()), 2);
+            assert_eq!(buffered_total(), 0);
+        }
+    }
+
+    #[test]
+    fn old_cycle_is_collected_on_major_and_finish() {
+        let _g = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            finish();
+            let a = pair();
+            let b = pair();
+            link(a, 1, b);
+            link(b, 1, a);
+            dec(b);
+            buffer(a);
+            assert_eq!(freed_by(|| minor_collect()), 0);
+            assert_eq!(OLD.len(), 1);
+            dec(a);
+            // Minor collect no longer touches OLD, major_collect frees it.
+            assert_eq!(freed_by(|| minor_collect()), 0);
+            assert_eq!(freed_by(|| major_collect()), 2);
+            assert_eq!(buffered_total(), 0);
+        }
+    }
+
+    #[test]
+    fn ref_overwritten_with_immediate_is_evicted() {
+        let _g = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            finish();
+            let r = rt_alloc(REF, 1) as u64;
+            let child = pair();
+            *(r as *mut u64).add(1) = child;
+            candidate(r, child);
+            assert_eq!(buffered_total(), 1);
+            assert_eq!(rc(r), 2);
+            // Overwrite with UNIT -> evicted immediately.
+            *(r as *mut u64).add(1) = UNIT;
+            assert_eq!(freed_by(|| dec(child)), 1);
+            candidate(r, UNIT);
+            assert_eq!(buffered_total(), 0);
+            assert_eq!(rc(r), 1);
+            assert_eq!(freed_by(|| dec(r)), 1);
         }
     }
 }

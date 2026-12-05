@@ -40,6 +40,8 @@ static mut PENDING: Vec<*mut u64> = Vec::new();
 static mut STATS: [u64; 3] = [0; 3]; // system allocations, cells allocated, cells freed (runtime paths only)
 #[cfg(test)]
 thread_local! { static FREED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) } }
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// STATS and immortal cells when this process became a serving worker, which it reports relative to.
 static mut BASE: ([u64; 3], usize) = ([0; 3], 0);
 /// Heap cells made immortal as values of top-level constants.
@@ -155,7 +157,12 @@ pub unsafe extern "C-unwind" fn rt_alloc(tag: u64, n: u64) -> *mut u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_free(p: *mut u64) -> u64 { PENDING.push(p); drain(); 0 }
+pub unsafe extern "C-unwind" fn rt_free(p: *mut u64) -> u64 {
+    release_children(p);
+    put(p);
+    if !PENDING.is_empty() { drain(); }
+    0
+}
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_free_raw(p: *mut u64) -> u64 { if !p.is_null() { put(p) } 0 }
