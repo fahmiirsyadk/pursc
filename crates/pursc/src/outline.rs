@@ -1,7 +1,7 @@
 //! Post-RC cold-branch outlining: moves heavy non-recursive error/rebalance arms
 //! (such as RBTree/Map rotation clauses) out into separate `$cold` functions so the
 //! hot path stays compact and register-resident.
-use crate::lower::{bx, Func, Jn, Program, Rhs, T, V};
+use crate::ir::{bx, Func, Jn, Program, Rhs, T, V};
 use crate::rc::Rc;
 use std::collections::{BTreeSet, HashMap, HashSet};
 

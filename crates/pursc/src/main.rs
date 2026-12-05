@@ -7,6 +7,7 @@ mod codegen;
 mod eh;
 mod corefn;
 mod foreign;
+mod ir;
 mod lower;
 mod opt;
 mod outline;
@@ -71,7 +72,7 @@ fn main() -> Result<()> {
     let prog = opt::optimize(prog);
     let repr = repr::analyze(&prog);
     let mut rc = rc::Rc::new(prog.nvars, repr, &prog.funcs);
-    let mut prog = lower::Program { funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(), ..prog };
+    let mut prog = ir::Program { funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(), ..prog };
     trmc::run(&mut prog, &mut rc);
     outline::run(&mut prog, &mut rc);
     if dump_ir {

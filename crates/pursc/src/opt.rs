@@ -4,7 +4,7 @@
 //! - Fuses `OrdInt` followed by `IsCtor` into direct integer comparisons (`Lt`/`Eq`/`Gt`).
 //! - Performs path-sensitive constant folding, branch/constructor pruning, and constructor-field / record-select CSE.
 //! - Removes dead pure bindings.
-use crate::lower::*;
+use crate::ir::*;
 use std::collections::{HashMap, HashSet};
 
 const TINY_JOIN_NODES: usize = 6;

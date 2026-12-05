@@ -4,7 +4,7 @@
 flowchart LR
   A[.purs] -->|purs 0.15| B[corefn.json for Main and every import]
   B --> C[corefn.rs: load and parse]
-  C --> D[lower.rs: reachable code only, resolve dictionaries, foreigns, ANF]
+  C --> D[lower/: reachable code only, resolve dictionaries, foreigns, ANF]
   D --> E[rc.rs: Perceus reference counting]
   E --> F[codegen.rs: Cranelift object]
   F -->|cc, --gc-sections, -s| G[native binary]
@@ -16,11 +16,12 @@ flowchart LR
 | Crate / file | Job |
 |---|---|
 | [pursc/src/corefn.rs](../crates/pursc/src/corefn.rs) | Loads `output/<Module>/corefn.json` for Main and its imports, dependencies first. Turns JSON into an AST with module-qualified names and erases newtypes. |
-| [pursc/src/lower.rs](../crates/pursc/src/lower.rs) | Turns the AST into Native IR. Details below. |
+| [pursc/src/ir.rs](../crates/pursc/src/ir.rs) | The Native IR that every later pass reads and rewrites: terms, primitive ops with what each one does (arity, allocation, unwinding), static data. |
+| [pursc/src/lower/](../crates/pursc/src/lower/) | Turns the AST into Native IR. Details below. `mod.rs` drives it and does ANF and calls, `specialize.rs` resolves dictionaries, specializes and inlines, `pattern.rs` compiles pattern matching, and `expr.rs` holds the expression utilities they share. |
 | [pursc/src/repr.rs](../crates/pursc/src/repr.rs) | Representation analysis: which values are always immediates, and which are always Ints. |
 | [pursc/src/rc.rs](../crates/pursc/src/rc.rs) | Inserts every reference count increment and decrement at compile time, and infers which parameters are borrowed. |
 | [pursc/src/codegen.rs](../crates/pursc/src/codegen.rs) | Emits a Cranelift object. Allocation, refcounting and record access are inline machine code. |
-| [pursc/src/foreign/](../crates/pursc/src/foreign/) | The foreign imports, one file per area: `core` (Booleans, coercions, shims), `number`, `string`, `array`, `effect`, `aff` (Aff, exceptions, `Partial`), `object` (`Foreign.Object`), `json` (`argonaut-core`), `node`, `buffer`, `fs`, `http`. `mod.rs` chains them in `lookup`, and each runtime import is an `Ext` entry in its area: name, symbol, arity, whether it also takes the labels of the records it reads. |
+| [pursc/src/foreign/](../crates/pursc/src/foreign/) | The foreign imports, one file per area: `core` (Booleans, coercions, shims), `number`, `string`, `array`, `effect`, `aff` (Aff, exceptions, `Partial`), `object` (`Foreign.Object`), `json` (`argonaut-core`), `node`, `buffer`, `fs`, `http`. `mod.rs` chains them in `lookup`, and each runtime import is a `Foreign` entry in its area: name, symbol and arity, plus what the call passes after the arguments (record labels, the program's label table), the argument it consumes, and whether it reads records the compiler cannot see. |
 | [crates/registry.rs](../crates/registry.rs) | Every heap tag and every record label whose number the runtime reads, shared by all three crates through `include!`, with compile-time checks that no tag or label repeats. |
 | [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, entry point and a 1 GB-stack main thread. |
 | [pursrt/src/string.rs](../crates/pursrt/src/string.rs), [array.rs](../crates/pursrt/src/array.rs), [number.rs](../crates/pursrt/src/number.rs), [effect.rs](../crates/pursrt/src/effect.rs), [aff.rs](../crates/pursrt/src/aff.rs), [date.rs](../crates/pursrt/src/date.rs), [object.rs](../crates/pursrt/src/object.rs), [json.rs](../crates/pursrt/src/json.rs) | The language's own foreigns: Latin-1 (`STR`) / UTF-16 (`WSTR`) strings, arrays, Int and Number, `Effect` with console output, `Aff` with its fiber run loop, event loop and timers, `Data.Date`/`Data.DateTime` calendar arithmetic, `Foreign.Object` (`OBJ`/`STO`), and `argonaut-core` JSON. |
@@ -49,7 +50,7 @@ Projects can also supply their own `.c`, `.o`, or `.a` FFI libraries through `pa
 
 ## Lowering
 
-What `lower.rs` does, in order:
+What `lower/` does, in order:
 
 1. **Lowers only what `main` reaches.** Prelude is about 2 MB of CoreFn, but unused declarations and foreigns cost nothing and are never checked.
 2. **Removes type class overhead when the instance is known.** That covers most code.
@@ -232,7 +233,7 @@ The same `Server.purs` also runs on Node through a small `HTTP.js`, so the load 
 
 Reference counting frees a cell when its count reaches zero, so a cell in a reference cycle is never freed by the ordinary release path. A cycle needs a store of a pointer into an existing cell, and the runtime buffers the stored-into cell at the stores that can close one ([cycle.rs](../crates/pursrt/src/cycle.rs)):
 
-- the box of a recursive value, once `Pursc.Rt.boxFilled` runs after the box is filled (`box_filled` in [lower.rs](../crates/pursc/src/lower.rs)),
+- the box of a recursive value, once `Pursc.Rt.boxFilled` runs after the box is filled (`box_filled` in [lower/mod.rs](../crates/pursc/src/lower/mod.rs)),
 - a Lazy after `rt_lazy_force` stores its value, when the Lazy's count is above one (`cycle::forced`),
 - a Ref after `rt_ref_write` or `rt_ref_new_with_self` stores its value,
 - an ST array's wrapper (`STW`) after a poke, push, unshift or splice stores a cell, and an ST object's wrapper (`STO`) after a poke stores one. The wrapper is buffered rather than its buffer or object, which growing or copying replaces.

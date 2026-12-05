@@ -1,5 +1,5 @@
 //! Foreign imports of Prelude and the other packages pursc supports. Each area has a file: `foreign` maps its
-//! imports to primitive ops, and `EXT` lists the ones that runtime functions implement. `lookup` chains the
+//! imports to primitive ops, and `EXT` lists the ones that runtime functions implement, one `Foreign` each. `lookup` chains the
 //! areas, and `shim` covers the imports that are plain functions in a curried world.
 pub mod aff;
 pub mod array;
@@ -21,28 +21,44 @@ pub mod regex;
 pub mod string;
 
 use crate::corefn::Ex;
-use crate::lower::Op;
+use crate::ir::Op;
 
-/// A runtime import: foreign name, runtime symbol, arity, and whether the runtime also takes the labels of the
-/// request and response records after its arguments (see `http::SERVE_LABELS`).
-pub type Ext = (&'static str, &'static str, usize, bool);
-
-/// The labels an import takes after its arguments, one per label: the request and response labels of a flagged import
-/// (`http::SERVE_LABELS`), or the fields of the date record it reads (`date::RECORD_LABELS`).
-pub fn labels(i: usize) -> &'static [&'static str] {
-    let e = ext(i);
-    if e.3 { &http::SERVE_LABELS } else if date::READS_RECORD.contains(&e.0) { date::RECORD_LABELS } else { &[] }
+/// A runtime import: the foreign's name, the runtime symbol that implements it, and its arity, with what the call
+/// passes after the arguments and what the compiler must know about the symbol.
+#[derive(Clone, Copy, Debug)]
+pub struct Foreign {
+    pub name: &'static str,
+    pub sym: &'static str,
+    pub arity: usize,
+    /// Labels passed after the arguments, one immediate each: the record fields the runtime reads or builds.
+    pub labels: &'static [&'static str],
+    /// Takes the program's label table after its arguments and labels, to look a label up by name.
+    pub table: bool,
+    /// The argument it consumes (a record the runtime may update in place).
+    pub consumes: Option<usize>,
+    /// Reads or builds records whose labels the compiler cannot see, so record fields may not be scalar-replaced.
+    pub opaque_record: bool,
 }
 
-const AREAS: &[&[Ext]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, json::EXT, lazy::EXT, number::EXT, object::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
+pub const fn rt(name: &'static str, sym: &'static str, arity: usize) -> Foreign {
+    Foreign { name, sym, arity, labels: &[], table: false, consumes: None, opaque_record: false }
+}
 
-/// The record argument an import consumes, if it does (see `record::CONSUMES`).
-pub fn consumed(i: usize) -> Option<usize> { record::CONSUMES.iter().find(|c| c.0 == ext(i).0).map(|c| c.1) }
+impl Foreign {
+    pub const fn labels(self, labels: &'static [&'static str]) -> Self { Foreign { labels, ..self } }
+    pub const fn table(self) -> Self { Foreign { table: true, ..self } }
+    pub const fn consumes(self, arg: usize) -> Self { Foreign { consumes: Some(arg), ..self } }
+    pub const fn opaque_record(self) -> Self { Foreign { opaque_record: true, ..self } }
+    /// The parameters of the runtime symbol: the arguments, the labels, then the label table.
+    pub fn runtime_arity(&self) -> usize { self.arity + self.labels.len() + usize::from(self.table) }
+}
+
+const AREAS: &[&[Foreign]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, json::EXT, lazy::EXT, number::EXT, object::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
 
 /// Every runtime import, in the order of the runtime's declarations. `Op::Ext` indexes this list.
-pub fn exts() -> impl Iterator<Item = &'static Ext> { AREAS.iter().flat_map(|a| a.iter()) }
+pub fn exts() -> impl Iterator<Item = &'static Foreign> { AREAS.iter().flat_map(|a| a.iter()) }
 
-pub fn ext(i: usize) -> &'static Ext { exts().nth(i).expect("runtime import") }
+pub fn ext(i: usize) -> &'static Foreign { exts().nth(i).expect("runtime import") }
 
 /// What a foreign import compiles to.
 #[derive(Clone, Copy, Debug)]
@@ -50,7 +66,7 @@ pub enum Fx { Imm(i64), Op(Op) }
 
 /// The foreign imports pursc implements. Any other foreign is a compile error when reachable.
 pub fn lookup(k: &str) -> Option<Fx> {
-    if let Some(i) = exts().position(|e| e.0 == k) { return Some(Fx::Op(Op::Ext(i))) }
+    if let Some(i) = exts().position(|e| e.name == k) { return Some(Fx::Op(Op::Ext(i))) }
     core::foreign(k).or_else(|| number::foreign(k)).or_else(|| string::foreign(k)).or_else(|| array::foreign(k)).or_else(|| effect::foreign(k)).or_else(|| http::foreign(k)).or_else(|| json::foreign(k))
 }
 
@@ -68,7 +84,7 @@ mod tests {
     fn no_duplicate_foreign_names() {
         let mut seen = HashSet::new();
         for e in exts() {
-            assert!(seen.insert(e.0), "duplicate foreign entry {}", e.0);
+            assert!(seen.insert(e.name), "duplicate foreign entry {}", e.name);
         }
     }
 }

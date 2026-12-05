@@ -1,9 +1,9 @@
 //! Char and strings. A Char is a code unit, an Int immediate. Strings are JavaScript strings of UTF-16 units, held
 //! one-byte or two-byte by the runtime (pursrt/src/string.rs). Eq, Ord and Show of Char and String, the
 //! Data.String.CodeUnits, CodePoints, Common and Unsafe modules, and the Char foreigns of Bounded and Enum.
-use super::{Ext, Fx};
+use super::{rt, Foreign, Fx};
 use crate::corefn::Ex;
-use crate::lower::{imm, Op};
+use crate::ir::{imm, Op};
 
 pub fn foreign(k: &str) -> Option<Fx> {
     Some(Fx::Op(match k {
@@ -19,42 +19,42 @@ pub fn foreign(k: &str) -> Option<Fx> {
     }))
 }
 
-pub const EXT: &[Ext] = &[
-    ("Data.Show.showCharImpl", "rt_show_char", 1, false),
-    ("Data.Show.Generic.intercalate", "rt_intercalate", 2, false),
-    ("Data.Enum.fromCharCode", "rt_char_from_code", 1, false),
-    ("Data.String.CodeUnits.singleton", "rt_str_singleton", 1, false),
-    ("Data.String.CodeUnits.fromCharArray", "rt_str_from_chars", 1, false),
-    ("Data.String.CodeUnits.toCharArray", "rt_str_to_chars", 1, false),
-    ("Data.String.CodeUnits.length", "rt_str_length", 1, false),
-    ("Data.String.CodeUnits.countPrefix", "rt_str_count_prefix", 2, false),
-    ("Data.String.CodeUnits._charAt", "rt_str_char_at", 4, false),
-    ("Data.String.CodeUnits._toChar", "rt_str_to_char", 3, false),
-    ("Data.String.CodeUnits._indexOf", "rt_str_index_of", 4, false),
-    ("Data.String.CodeUnits._indexOfStartingAt", "rt_str_index_of_from", 5, false),
-    ("Data.String.CodeUnits._lastIndexOf", "rt_str_last_index_of", 4, false),
-    ("Data.String.CodeUnits._lastIndexOfStartingAt", "rt_str_last_index_of_from", 5, false),
-    ("Data.String.CodeUnits.take", "rt_str_take", 2, false),
-    ("Data.String.CodeUnits.drop", "rt_str_drop", 2, false),
-    ("Data.String.CodeUnits.slice", "rt_str_slice", 3, false),
-    ("Data.String.CodeUnits.splitAt", "rt_str_split_at", 2, false),
-    ("Data.String.Unsafe.charAt", "rt_str_unsafe_char_at", 2, false),
-    ("Data.String.Unsafe.char", "rt_str_unsafe_char", 1, false),
-    ("Data.String.CodePoints._singleton", "rt_str_from_code_point", 2, false),
-    ("Data.String.CodePoints._fromCodePointArray", "rt_str_from_code_points", 2, false),
-    ("Data.String.CodePoints._toCodePointArray", "rt_str_to_code_points", 3, false),
-    ("Data.String.CodePoints._codePointAt", "rt_str_code_point_at", 6, false),
-    ("Data.String.CodePoints._take", "rt_str_take_code_points", 3, false),
-    ("Data.String.CodePoints._unsafeCodePointAt0", "rt_str_code_point_at0", 2, false),
-    ("Data.String.CodePoints._countPrefix", "rt_str_count_code_points", 4, false),
-    ("Data.String.Common._localeCompare", "rt_locale_compare", 5, false),
-    ("Data.String.Common.replace", "rt_str_replace", 3, false),
-    ("Data.String.Common.replaceAll", "rt_str_replace_all", 3, false),
-    ("Data.String.Common.split", "rt_str_split", 2, false),
-    ("Data.String.Common.toLower", "rt_str_to_lower", 1, false),
-    ("Data.String.Common.toUpper", "rt_str_to_upper", 1, false),
-    ("Data.String.Common.trim", "rt_str_trim", 1, false),
-    ("Data.String.Common.joinWith", "rt_str_join_with", 2, false),
+pub const EXT: &[Foreign] = &[
+    rt("Data.Show.showCharImpl", "rt_show_char", 1),
+    rt("Data.Show.Generic.intercalate", "rt_intercalate", 2),
+    rt("Data.Enum.fromCharCode", "rt_char_from_code", 1),
+    rt("Data.String.CodeUnits.singleton", "rt_str_singleton", 1),
+    rt("Data.String.CodeUnits.fromCharArray", "rt_str_from_chars", 1),
+    rt("Data.String.CodeUnits.toCharArray", "rt_str_to_chars", 1),
+    rt("Data.String.CodeUnits.length", "rt_str_length", 1),
+    rt("Data.String.CodeUnits.countPrefix", "rt_str_count_prefix", 2),
+    rt("Data.String.CodeUnits._charAt", "rt_str_char_at", 4),
+    rt("Data.String.CodeUnits._toChar", "rt_str_to_char", 3),
+    rt("Data.String.CodeUnits._indexOf", "rt_str_index_of", 4),
+    rt("Data.String.CodeUnits._indexOfStartingAt", "rt_str_index_of_from", 5),
+    rt("Data.String.CodeUnits._lastIndexOf", "rt_str_last_index_of", 4),
+    rt("Data.String.CodeUnits._lastIndexOfStartingAt", "rt_str_last_index_of_from", 5),
+    rt("Data.String.CodeUnits.take", "rt_str_take", 2),
+    rt("Data.String.CodeUnits.drop", "rt_str_drop", 2),
+    rt("Data.String.CodeUnits.slice", "rt_str_slice", 3),
+    rt("Data.String.CodeUnits.splitAt", "rt_str_split_at", 2),
+    rt("Data.String.Unsafe.charAt", "rt_str_unsafe_char_at", 2),
+    rt("Data.String.Unsafe.char", "rt_str_unsafe_char", 1),
+    rt("Data.String.CodePoints._singleton", "rt_str_from_code_point", 2),
+    rt("Data.String.CodePoints._fromCodePointArray", "rt_str_from_code_points", 2),
+    rt("Data.String.CodePoints._toCodePointArray", "rt_str_to_code_points", 3),
+    rt("Data.String.CodePoints._codePointAt", "rt_str_code_point_at", 6),
+    rt("Data.String.CodePoints._take", "rt_str_take_code_points", 3),
+    rt("Data.String.CodePoints._unsafeCodePointAt0", "rt_str_code_point_at0", 2),
+    rt("Data.String.CodePoints._countPrefix", "rt_str_count_code_points", 4),
+    rt("Data.String.Common._localeCompare", "rt_locale_compare", 5),
+    rt("Data.String.Common.replace", "rt_str_replace", 3),
+    rt("Data.String.Common.replaceAll", "rt_str_replace_all", 3),
+    rt("Data.String.Common.split", "rt_str_split", 2),
+    rt("Data.String.Common.toLower", "rt_str_to_lower", 1),
+    rt("Data.String.Common.toUpper", "rt_str_to_upper", 1),
+    rt("Data.String.Common.trim", "rt_str_trim", 1),
+    rt("Data.String.Common.joinWith", "rt_str_join_with", 2),
 ];
 
 /// `toCharCode` is the identity on a Char, which is already its code unit.

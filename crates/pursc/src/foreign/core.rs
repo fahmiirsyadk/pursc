@@ -1,7 +1,7 @@
 //! Booleans, unit, and the coercions and uncurried wrappers that are identities once curried.
 use super::Fx;
 use crate::corefn::Ex;
-use crate::lower::{Op, UNIT};
+use crate::ir::{Op, UNIT};
 
 pub fn foreign(k: &str) -> Option<Fx> {
     Some(Fx::Op(match k {

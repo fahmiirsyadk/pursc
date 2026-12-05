@@ -7,6 +7,14 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.25a: one table per fact (moves only)
+
+- **IR.** The Native IR types and the primitive ops move from `lower.rs` to `ir.rs`. What an op does is answered there once: `arity`, `allocates`, and the new `may_unwind`, which replaces the two identical op lists in `rc.rs` (call-site unwinding and `can_throw`).
+- **Foreign imports.** A runtime import is a `Foreign` struct built with `rt(name, sym, arity)` and modifiers (`.labels(..)`, `.table()`, `.consumes(i)`, `.opaque_record()`) on its own line in its area. That replaces the `(name, sym, arity, bool)` tuple and the name lists `date::READS_RECORD`, `record::LABELED` and `record::CONSUMES`, and repr's check for symbols named `rt_record_*`/`rt_builder_*`. The symbol's parameter count is `Foreign::runtime_arity`, in one place.
+- **Runtime table.** codegen's directly called runtime functions are declared with a `runtime!` macro that generates both the `(symbol, arity)` list and each index const, replacing 27 hand-numbered consts.
+- **Lowering split.** `lower.rs` (2,598 lines) becomes `lower/`: `mod.rs` (driver, ANF, calls), `specialize.rs` (dictionary resolution, specialization, inlining), `pattern.rs` (the match compiler) and `expr.rs` (expression utilities). No logic changed.
+- **Measured.** The object files of all 40 bench and example programs (normal and `--checked`) are byte-identical to 4.24's. `-D warnings` build, `cargo test --workspace` (17/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass.
+
 ## 4.24: a message on stack overflow
 
 - **Cause.** The runtime defines `main` itself, so Rust's runtime setup, which installs the guard-page handler, never runs: running off the program thread's stack was a bare `Segmentation fault`.

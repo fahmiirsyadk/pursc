@@ -1,7 +1,7 @@
 //! Representation analysis: which values are always immediates (Int, Boolean, nullary constructors), so
 //! reference counting can skip them, which are always Ints, so codegen can keep them untagged, and which
 //! records have a single monomorphic sorted layout or scalar-only fields.
-use crate::lower::*;
+use crate::ir::*;
 use std::collections::{HashMap, HashSet};
 
 /// Scalar variables, Int variables, constructor fields as (tag, arity, index), per function whether
@@ -353,11 +353,11 @@ impl Graph {
                             Op::UserExt(..) => self.disable_rec_scalar = true,
                             Op::Ext(i) => {
                                 let ext = crate::foreign::ext(*i);
-                                if ext.1.starts_with("rt_record_") || ext.1.starts_with("rt_builder_") {
+                                if ext.opaque_record {
                                     self.disable_rec_scalar = true;
                                 }
-                                if !crate::foreign::labels(*i).is_empty() && a.len() > ext.2 {
-                                    for arg in &a[ext.2..] {
+                                if !ext.labels.is_empty() && a.len() > ext.arity {
+                                    for arg in &a[ext.arity..] {
                                         if let Some(&k) = self.imm_vals.get(arg) {
                                             self.pointer_src(Key::RecFld(k));
                                         } else {

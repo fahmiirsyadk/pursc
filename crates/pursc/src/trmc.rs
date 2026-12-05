@@ -5,7 +5,7 @@
 //! `f` itself allocates the first cell and calls the copy once, so the recursion runs in constant stack. When an
 //! exception unwinds out of the copy, `f`'s frame owns the first cell and releases the chain built so far, whose
 //! open hole holds an immediate.
-use crate::lower::{bx, Func, Op, Program, Rhs, T, V, UNIT};
+use crate::ir::{bx, Func, Op, Program, Rhs, T, V, UNIT};
 use crate::rc::{Owned, Rc};
 use std::collections::{HashMap, HashSet};
 

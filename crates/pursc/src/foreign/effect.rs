@@ -2,39 +2,39 @@
 //! returns an effect takes `unit` as one more argument: applied to its other arguments it is a closure, and the
 //! runtime op runs when that closure is applied to `unit`. The uncurried wrappers and the shims over these ops are
 //! expressions, so they are lowered like any other function.
-use super::{Ext, Fx};
+use super::{rt, Foreign, Fx};
 use crate::corefn::Ex;
-use crate::lower::{Op, UNIT};
+use crate::ir::{Op, UNIT};
 
-pub const EXT: &[Ext] = &[
-    ("Test.Utils.throwErr", "rt_test_throw_err", 1, false),
-    ("Effect.foreachE", "rt_foreach_e", 3, false),
-    ("Control.Monad.ST.Internal.foreach", "rt_foreach_e", 3, false),
-    ("Effect.Ref._new", "rt_ref_new", 2, false),
-    ("Control.Monad.ST.Internal.new", "rt_ref_new", 2, false),
-    ("Effect.Ref.newWithSelf", "rt_ref_new_with_self", 2, false),
-    ("Effect.Ref.read", "rt_ref_read", 2, false),
-    ("Control.Monad.ST.Internal.read", "rt_ref_read", 2, false),
-    ("Effect.Ref.write", "rt_ref_write", 3, false),
-    ("Control.Monad.ST.Internal.write", "rt_st_write", 3, false),
-    ("Effect.Console.error", "rt_console_error", 2, false),
-    ("Effect.Console.warn", "rt_console_error", 2, false),
-    ("Effect.Console.info", "rt_console_info", 2, false),
-    ("Effect.Console.debug", "rt_console_info", 2, false),
-    ("Effect.Console.time", "rt_console_time", 2, false),
-    ("Effect.Console.timeLog", "rt_console_time_log", 2, false),
-    ("Effect.Console.timeEnd", "rt_console_time_end", 2, false),
-    ("Effect.Console.clear", "rt_console_clear", 1, false),
-    ("Effect.Console.group", "rt_console_group", 2, false),
-    ("Effect.Console.groupCollapsed", "rt_console_group", 2, false),
-    ("Effect.Console.groupEnd", "rt_console_group_end", 1, false),
-    ("Effect.Exception.throwException", "rt_throw_exception", 2, false),
-    ("Effect.Exception.catchException", "rt_catch_exception", 3, false),
-    ("Effect.Exception.name", "rt_exception_name", 1, false),
-    ("Effect.Exception.showErrorImpl", "rt_show_error", 1, false),
-    ("Effect.Exception.stackImpl", "rt_exception_stack", 3, false),
-    ("Test.Assert.assertImpl", "rt_assert", 3, false),
-    ("Test.Assert.checkThrows", "rt_check_throws", 2, false),
+pub const EXT: &[Foreign] = &[
+    rt("Test.Utils.throwErr", "rt_test_throw_err", 1),
+    rt("Effect.foreachE", "rt_foreach_e", 3),
+    rt("Control.Monad.ST.Internal.foreach", "rt_foreach_e", 3),
+    rt("Effect.Ref._new", "rt_ref_new", 2),
+    rt("Control.Monad.ST.Internal.new", "rt_ref_new", 2),
+    rt("Effect.Ref.newWithSelf", "rt_ref_new_with_self", 2),
+    rt("Effect.Ref.read", "rt_ref_read", 2),
+    rt("Control.Monad.ST.Internal.read", "rt_ref_read", 2),
+    rt("Effect.Ref.write", "rt_ref_write", 3),
+    rt("Control.Monad.ST.Internal.write", "rt_st_write", 3),
+    rt("Effect.Console.error", "rt_console_error", 2),
+    rt("Effect.Console.warn", "rt_console_error", 2),
+    rt("Effect.Console.info", "rt_console_info", 2),
+    rt("Effect.Console.debug", "rt_console_info", 2),
+    rt("Effect.Console.time", "rt_console_time", 2),
+    rt("Effect.Console.timeLog", "rt_console_time_log", 2),
+    rt("Effect.Console.timeEnd", "rt_console_time_end", 2),
+    rt("Effect.Console.clear", "rt_console_clear", 1),
+    rt("Effect.Console.group", "rt_console_group", 2),
+    rt("Effect.Console.groupCollapsed", "rt_console_group", 2),
+    rt("Effect.Console.groupEnd", "rt_console_group_end", 1),
+    rt("Effect.Exception.throwException", "rt_throw_exception", 2),
+    rt("Effect.Exception.catchException", "rt_catch_exception", 3),
+    rt("Effect.Exception.name", "rt_exception_name", 1),
+    rt("Effect.Exception.showErrorImpl", "rt_show_error", 1),
+    rt("Effect.Exception.stackImpl", "rt_exception_stack", 3),
+    rt("Test.Assert.assertImpl", "rt_assert", 3),
+    rt("Test.Assert.checkThrows", "rt_check_throws", 2),
 ];
 
 pub fn foreign(k: &str) -> Option<Fx> {

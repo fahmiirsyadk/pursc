@@ -7,7 +7,7 @@
 //!   over without touching their counts; only a shared parent pays.
 //! - Reuse: a dying unique cell becomes the memory of the next same-sized allocation.
 use crate::foreign;
-use crate::lower::*;
+use crate::ir::*;
 use crate::repr::Repr;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -291,7 +291,7 @@ impl Rc {
             Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Global(_) => (vec![], vec![]),
             Rhs::SetGlobal(_, v) => (vec![*v], vec![]),
             Rhs::Prim(Op::SAppend, a) => (vec![a[0]], vec![a[1]]),
-            Rhs::Prim(Op::Ext(i), a) => match foreign::consumed(*i) {
+            Rhs::Prim(Op::Ext(i), a) => match foreign::ext(*i).consumes {
                 Some(k) => (vec![a[k]], a.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, x)| *x).collect()),
                 None => (vec![], a.clone()),
             },
@@ -514,7 +514,7 @@ impl Rc {
         match r {
             Rhs::Call(g, _) => self.can_throw[*g],
             Rhs::Apply(..) => true,
-            Rhs::Prim(op, _) => matches!(op, Op::ArrMap | Op::ArrBind | Op::ShowArr | Op::ArrEq | Op::ArrOrd | Op::Serve | Op::Ext(_) | Op::UserExt(..)),
+            Rhs::Prim(op, _) => op.may_unwind(),
             _ => false,
         }
     }
@@ -555,7 +555,7 @@ fn compute_can_throw(funcs: &[Func]) -> Vec<bool> {
         match r {
             Rhs::Call(g, _) => { calls.push(*g); false }
             Rhs::Apply(..) => true,
-            Rhs::Prim(op, _) => matches!(op, Op::ArrMap | Op::ArrBind | Op::ShowArr | Op::ArrEq | Op::ArrOrd | Op::Serve | Op::Ext(_) | Op::UserExt(..)),
+            Rhs::Prim(op, _) => op.may_unwind(),
             Rhs::Block(b) => scan(b, calls),
             _ => false,
         }
@@ -645,6 +645,7 @@ mod tests {
     use super::*;
     use crate::corefn::{Ex, Lit, Module};
     use crate::repr;
+    use crate::lower::lower;
 
     fn collect_defs(t: &T, defs: &mut Vec<V>) {
         match t {

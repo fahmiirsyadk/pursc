@@ -5,7 +5,7 @@
 //! `[rc:u32 | tag:u16 | nfields:u16][field0]...`.
 use crate::eh;
 use crate::foreign;
-use crate::lower::*;
+use crate::ir::*;
 use crate::rc::{Owned, Rc};
 use anyhow::{anyhow, Result};
 use cranelift_codegen::MachExceptionHandler;
@@ -16,40 +16,49 @@ use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, L
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::{HashMap, HashSet};
 
-const RUNTIME: [(&str, usize); 27] = [
-    ("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print", 1), ("rt_apply", 2), ("rt_copy", 1),
-    ("rt_immortal", 1), ("rt_str_append", 2), ("rt_str_eq", 2), ("rt_str_cmp", 2), ("rt_show_int", 1), ("rt_show_str", 1),
-    ("rt_pure_e", 1), ("rt_bind_e", 2), ("rt_until_e", 1), ("rt_while_e", 2), ("rt_for_e", 3), ("rt_log_e", 1),
-    ("rt_arr_map", 2), ("rt_arr_bind", 2), ("rt_arr_concat", 2), ("rt_show_arr", 2), ("rt_arr_eq", 3), ("rt_arr_ord", 3),
-    ("rt_serve", 2 + foreign::http::SERVE_LABELS.len()), ("rt_pattern_fail", 0), ("rt_cycle_store", 2),
-];
-const ALLOC: usize = 0;
-const FREE: usize = 1;
-const FREE_RAW: usize = 2;
-const PRINT: usize = 3;
-const APPLY: usize = 4;
-const COPY: usize = 5;
-const IMMORTAL: usize = 6;
-const STR_APPEND: usize = 7;
-const STR_EQ: usize = 8;
-const STR_CMP: usize = 9;
-const SHOW_INT: usize = 10;
-const SHOW_STR: usize = 11;
-const PURE_E: usize = 12;
-const BIND_E: usize = 13;
-const UNTIL_E: usize = 14;
-const WHILE_E: usize = 15;
-const FOR_E: usize = 16;
-const LOG_E: usize = 17;
-const ARR_MAP: usize = 18;
-const ARR_BIND: usize = 19;
-const ARR_CONCAT: usize = 20;
-const SHOW_ARR: usize = 21;
-const ARR_EQ: usize = 22;
-const ARR_ORD: usize = 23;
-const SERVE: usize = 24;
-const PATTERN_FAIL: usize = 25;
-const CANDIDATE: usize = 26;
+/// Declares the runtime functions that generated code calls directly: `RUNTIME` lists each symbol with its arity, and
+/// each name is a const holding the symbol's index in `RUNTIME` (which is also its index in the declared functions).
+macro_rules! runtime {
+    ($($name:ident = $sym:literal, $arity:expr;)*) => {
+        const RUNTIME: &[(&str, usize)] = &[$(($sym, $arity)),*];
+        runtime!(@index 0usize; $($name)*);
+    };
+    (@index $i:expr; $name:ident $($rest:ident)*) => {
+        const $name: usize = $i;
+        runtime!(@index $i + 1; $($rest)*);
+    };
+    (@index $i:expr;) => {};
+}
+
+runtime! {
+    ALLOC = "rt_alloc", 2;
+    FREE = "rt_free", 1;
+    FREE_RAW = "rt_free_raw", 1;
+    PRINT = "rt_print", 1;
+    APPLY = "rt_apply", 2;
+    COPY = "rt_copy", 1;
+    IMMORTAL = "rt_immortal", 1;
+    STR_APPEND = "rt_str_append", 2;
+    STR_EQ = "rt_str_eq", 2;
+    STR_CMP = "rt_str_cmp", 2;
+    SHOW_INT = "rt_show_int", 1;
+    SHOW_STR = "rt_show_str", 1;
+    PURE_E = "rt_pure_e", 1;
+    BIND_E = "rt_bind_e", 2;
+    UNTIL_E = "rt_until_e", 1;
+    WHILE_E = "rt_while_e", 2;
+    FOR_E = "rt_for_e", 3;
+    LOG_E = "rt_log_e", 1;
+    ARR_MAP = "rt_arr_map", 2;
+    ARR_BIND = "rt_arr_bind", 2;
+    ARR_CONCAT = "rt_arr_concat", 2;
+    SHOW_ARR = "rt_show_arr", 2;
+    ARR_EQ = "rt_arr_eq", 3;
+    ARR_ORD = "rt_arr_ord", 3;
+    SERVE = "rt_serve", 2 + foreign::http::SERVE_LABELS.len();
+    PATTERN_FAIL = "rt_pattern_fail", 0;
+    CANDIDATE = "rt_cycle_store", 2;
+}
 /// Entries of the record slot hints (see `field_slot`).
 const HINTS: usize = 4096;
 /// Reference count of static cells (see the runtime): high enough that it never comes down to 1.
@@ -76,7 +85,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     let names = RUNTIME
         .iter()
         .copied()
-        .chain(foreign::exts().enumerate().map(|(i, e)| (e.1, e.2 + foreign::labels(i).len() + usize::from(foreign::record::LABELED.contains(&e.0)))))
+        .chain(foreign::exts().map(|e| (e.sym, e.runtime_arity())))
         .chain(p.user_exts.iter().map(|u| (u.symbol.as_str(), u.arity)));
     let rt = names.map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, a))).collect::<Result<Vec<_>, _>>()?;
     let fns = p.funcs.iter().map(|f| {
@@ -927,13 +936,13 @@ impl Cg<'_, '_> {
                 self.b.ins().store(F, v, c, 8 + 8 * i as i32);
                 (self.b.ins().iconst(I64, UNIT), false)
             }
-            Op::Ext(i) if foreign::ext(i).1 == "rt_ref_read" => {
+            Op::Ext(i) if foreign::ext(i).sym == "rt_ref_read" => {
                 let r = self.get(a[0]);
                 let v = self.b.ins().load(I64, F, r, 8);
                 self.inc(v);
                 (v, false)
             }
-            Op::Ext(i) if foreign::ext(i).1 == "rt_ref_write" => {
+            Op::Ext(i) if foreign::ext(i).sym == "rt_ref_write" => {
                 let (v, r) = (self.get(a[0]), self.get(a[1]));
                 let scalar = self.scalar(a[0]);
                 if !scalar { self.inc(v); }

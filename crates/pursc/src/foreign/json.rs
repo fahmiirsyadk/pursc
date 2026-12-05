@@ -1,15 +1,15 @@
 //! `Data.Argonaut.Core` and `Data.Argonaut.Parser` (`argonaut-core` 7.0.0), represented natively using
 //! `NULLISH` for null, `Boolean`, boxed `Number`, `String`, `Array`, and `Foreign.Object` (`OBJ`).
-use super::{Ext, Fx};
+use super::{rt, Foreign, Fx};
 use crate::corefn::Ex;
-use crate::lower::imm;
+use crate::ir::imm;
 
-pub const EXT: &[Ext] = &[
-    ("Data.Argonaut.Core.stringify", "rt_json_stringify", 1, false),
-    ("Data.Argonaut.Core.stringifyWithIndent", "rt_json_stringify_indent", 2, false),
-    ("Data.Argonaut.Core._caseJson", "rt_json_case", 7, false),
-    ("Data.Argonaut.Core._compare", "rt_json_compare", 5, false),
-    ("Data.Argonaut.Parser._jsonParser", "rt_json_parse", 3, false),
+pub const EXT: &[Foreign] = &[
+    rt("Data.Argonaut.Core.stringify", "rt_json_stringify", 1),
+    rt("Data.Argonaut.Core.stringifyWithIndent", "rt_json_stringify_indent", 2),
+    rt("Data.Argonaut.Core._caseJson", "rt_json_case", 7),
+    rt("Data.Argonaut.Core._compare", "rt_json_compare", 5),
+    rt("Data.Argonaut.Parser._jsonParser", "rt_json_parse", 3),
 ];
 
 pub fn foreign(k: &str) -> Option<Fx> {
