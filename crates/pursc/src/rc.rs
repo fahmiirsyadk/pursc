@@ -49,6 +49,9 @@ pub struct Rc {
     pub scalar: HashSet<V>,
     pub raw: HashSet<V>,
     pub ret_raw: Vec<bool>,
+    pub num_raw: HashSet<V>,
+    pub ret_num: Vec<bool>,
+    pub num_statics: HashMap<usize, i64>,
     pub rec_scalar: HashSet<i64>,
     pub rec_shapes: Vec<Vec<i64>>,
     pub rec_shape: HashMap<V, usize>,
@@ -77,6 +80,9 @@ impl Rc {
             scalar: repr.vars,
             raw: repr.raw,
             ret_raw: repr.ret_raw,
+            num_raw: repr.num_raw,
+            ret_num: repr.ret_num,
+            num_statics: repr.num_statics,
             rec_scalar: repr.rec_scalar,
             rec_shapes: repr.rec_shapes,
             rec_shape: repr.rec_shape,
@@ -581,7 +587,7 @@ fn sorted(mut o: Vec<Owned>) -> Vec<Owned> {
 fn owned_result(r: &Rhs) -> bool {
     match r {
         Rhs::Imm(_) | Rhs::Int(_) | Rhs::Field(..) | Rhs::Static(_) | Rhs::Global(_) | Rhs::SetGlobal(..) | Rhs::Print(_) | Rhs::FreeToken(_) | Rhs::DropSpec { .. } => false,
-        Rhs::Prim(op, _) => op.allocates(),
+        Rhs::Prim(op, _) => op.allocates() || op.yields_num(),
         _ => true,
     }
 }

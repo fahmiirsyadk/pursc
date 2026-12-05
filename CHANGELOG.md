@@ -7,6 +7,13 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.15: unboxed Number
+
+- **Inline Number ops.** `numAdd`, `numSub`, `numMul`, `numDiv`, Number `==` (literal patterns included), the four Number comparisons and `Data.Int.toNumber` are now prim ops (`NumAdd`…`IntToNum`), compiled to Cranelift float instructions instead of runtime calls that each allocated a NUM cell. Comparisons use ordered `fcmp`, so NaN compares false as in JS. Math functions, `ordNumberImpl` and `show` stay runtime calls.
+- **Raw f64 values.** `repr.rs` groups variables that a value flows between (call arguments with parameters, returns, block results) with a union-find. A group holds raw f64 bits when it contains a Number op result or Number literal, nothing else flows into it, and none of its variables is used except as a Number operand, a known-call argument, a return, or a dup/drop. Any other use boxes the group at its definitions, so codegen never boxes or unboxes at a use, and ownership is unchanged. Raw Numbers are scalars to `rc.rs`, and a boxed Number op result is owned, as the runtime call's was. inc/dec/free are unchanged.
+- **NumBench** (400×400 Mandelbrot, `examples/bench`, in `bench-suite.sh`): 1,359 ms → 118 ms, median of 9 interleaved with 4.14; cells allocated 50,519,266 → 1. Node takes 0.28 s.
+- **Measured.** `-D warnings` build, `cargo test --workspace`, `scripts/test.sh`, `scripts/server-test.sh` pass. All 45 corpus rows match 4.14. bench-suite: Fib 0.04 s, ListOps 0.13, MapBench 0.34, RBTree 0.65, Records 0.22, NumBench 0.11, all matching Node with no leaks; the five old benches are within noise of 4.14 (median of 9: Fib 52/49 ms, ListOps 132/123, MapBench 283/291, RBTree 623/624, Records 214/212).
+
 ## 4.14: startup order follows calls and closures, no argument-free specializations
 
 Fixes three corpus regressions from adf6854 (optimizer pipeline), which CI did not catch because it does not run the corpus.

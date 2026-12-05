@@ -18,6 +18,7 @@ pub type Jn = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge, Max, Min, And, Or, Not, OrdInt, SAppend, SEq, OrdStr, ShowInt, ShowStr,
+    NumAdd, NumSub, NumMul, NumDiv, NumEq, NumLt, NumLe, NumGt, NumGe, IntToNum,
     PureE, BindE, UntilE, WhileE, ForE, Log,
     ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen, Serve,
     /// An entry of `foreign::exts()`.
@@ -31,9 +32,21 @@ impl Op {
     pub fn allocates(self) -> bool {
         matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::Serve | Op::Ext(_) | Op::UserExt(..))
     }
+    /// A Number op, its operands are Numbers (boxed, or raw f64 bits when num-raw).
+    pub fn num_op(self) -> bool {
+        matches!(self, Op::NumAdd | Op::NumSub | Op::NumMul | Op::NumDiv | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe)
+    }
+    /// A Number comparison: a Boolean result.
+    pub fn num_cmp(self) -> bool {
+        matches!(self, Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe)
+    }
+    /// Yields a Number: raw f64 bits when its dest is num-raw, else a new boxed cell.
+    pub fn yields_num(self) -> bool {
+        matches!(self, Op::NumAdd | Op::NumSub | Op::NumMul | Op::NumDiv | Op::IntToNum)
+    }
     fn arity(self) -> usize {
         match self {
-            Op::Not | Op::ShowInt | Op::ShowStr | Op::PureE | Op::UntilE | Op::Log | Op::ALen => 1,
+            Op::Not | Op::IntToNum | Op::ShowInt | Op::ShowStr | Op::PureE | Op::UntilE | Op::Log | Op::ALen => 1,
             Op::ForE | Op::ArrEq | Op::ArrOrd => 3,
             Op::OrdInt | Op::OrdStr => 5,
             Op::Ext(i) => foreign::ext(i).2,
@@ -139,7 +152,7 @@ pub fn bx(t: T) -> Box<T> { Box::new(t) }
 
 /// Equality of two boxed Numbers, the runtime's `eqNumberImpl`, for Number literal patterns.
 fn num_eq() -> Op {
-    match foreign::lookup("Data.Eq.eqNumberImpl") { Some(Fx::Op(op)) => op, _ => unreachable!("eqNumberImpl is a runtime import") }
+    Op::NumEq
 }
 
 /// The runtime's `Pursc.Rt.boxFilled`, which buffers a recursive value's box as a cycle candidate once it is filled.

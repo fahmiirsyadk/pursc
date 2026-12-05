@@ -9,12 +9,12 @@ use crate::lower::*;
 use crate::rc::{Owned, Rc};
 use anyhow::{anyhow, Result};
 use cranelift_codegen::MachExceptionHandler;
-use cranelift_codegen::ir::{condcodes::IntCC, types::{I32, I64}, AbiParam, Block, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, TrapCode, Value};
+use cranelift_codegen::ir::{Endianness, condcodes::{FloatCC, IntCC}, types::{F64, I32, I64}, AbiParam, Block, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, TrapCode, Value};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const RUNTIME: [(&str, usize); 26] = [
     ("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print", 1), ("rt_apply", 2), ("rt_copy", 1),
@@ -145,7 +145,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let mut cg = Cg {
             b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
             rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
-            joins: HashMap::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, const_ints, resume, pads: HashMap::new(), pending: vec![],
+            joins: HashMap::new(), num_blocks: HashSet::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, const_ints, resume, pads: HashMap::new(), pending: vec![],
         };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
@@ -214,6 +214,7 @@ struct Cg<'a, 'p> {
     statics: Vec<Option<GlobalValue>>,
     cafs: Vec<Option<GlobalValue>>,
     joins: HashMap<Jn, Block>,
+    num_blocks: HashSet<Block>,
     rc: &'p Rc,
     resume: FuncId,
     pads: HashMap<Vec<Owned>, Block>,
@@ -248,6 +249,8 @@ fn collect_const_ints(t: &T, out: &mut HashMap<V, i64>) {
 }
 
 const F: MemFlagsData = MemFlagsData::trusted();
+/// Bit casts between an f64 and its bits: the verifier wants an explicit endianness.
+const FB: MemFlagsData = MemFlagsData::new().with_endianness(Endianness::Little);
 
 impl Cg<'_, '_> {
     fn var(&mut self, v: V) -> Variable {
@@ -365,13 +368,14 @@ impl Cg<'_, '_> {
     fn t(&mut self, t: &T, k: Option<Block>) {
         match t {
             T::Let(v, r, body) => {
+                let num = self.rc.num_raw.contains(v);
                 let (x, raw) = match r {
-                    Rhs::Prim(op @ (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge), a) => {
-                        let cond = self.icmp(*op, a);
+                    Rhs::Prim(op @ (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe), a) => {
+                        let cond = if op.num_cmp() { self.num_cmp(*op, a) } else { self.icmp(*op, a) };
                         self.cond = Some((*v, cond));
                         (self.to_bool(cond), false)
                     }
-                    r => { self.cond = None; self.rhs(r, &self.cleanup(*v)) }
+                    r => { self.cond = None; self.rhs(r, &self.cleanup(*v), num) }
                 };
                 let x = self.conv(x, raw, self.rc.raw.contains(v));
                 let var = self.var(*v);
@@ -400,7 +404,8 @@ impl Cg<'_, '_> {
                 self.b.ins().jump(self.lp, &[]);
             }
             T::Tail(r) => {
-                let (x, raw) = self.rhs(r, &[]);
+                let num = self.ret_num(k);
+                let (x, raw) = self.rhs(r, &[], num);
                 let x = self.conv(x, raw, self.ret_raw(k));
                 self.ret(x, k);
             }
@@ -451,6 +456,21 @@ impl Cg<'_, '_> {
     fn cleanup(&self, v: V) -> Vec<Owned> { self.rc.cleanups[self.me].get(&v).cloned().unwrap_or_default() }
 
     fn ret_raw(&self, k: Option<Block>) -> bool { k.is_none() && self.rc.ret_raw[self.me] }
+
+    /// Whether a value returned to `k` is the f64 bits of a Number: the function's own return, or a block's result.
+    fn ret_num(&self, k: Option<Block>) -> bool {
+        match k { None => self.rc.ret_num[self.me], Some(b) => self.num_blocks.contains(&b) }
+    }
+
+    /// A block's value, as a parameter of its continuation: the f64 bits when `num`, else a tagged value.
+    fn block_val(&mut self, t: &T, num: bool) -> (Value, bool) {
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I64);
+        if num { self.num_blocks.insert(done); }
+        self.t(t, Some(done));
+        self.b.switch_to_block(done);
+        (self.b.block_params(done)[0], false)
+    }
 
     fn branch(&mut self, cond: Value, a: &T, b: &T, k: Option<Block>) {
         let (ba, bb) = (self.b.create_block(), self.b.create_block());
@@ -596,14 +616,64 @@ impl Cg<'_, '_> {
         vs.iter().zip(want).map(|(v, &w)| { let x = self.nat(*v); self.conv(x, self.rc.raw.contains(v), w) }).collect()
     }
 
-    /// The value of `r` and whether it is untagged.
-    fn rhs(&mut self, r: &Rhs, cl: &[Owned]) -> (Value, bool) {
+    /// The f64 of a Number operand: the bits of a num-raw var, else the field of its boxed cell.
+    fn num_operand(&mut self, v: V) -> Value {
+        if self.rc.num_raw.contains(&v) {
+            let x = self.nat(v);
+            self.b.ins().bitcast(F64, FB, x)
+        } else {
+            let p = self.get(v);
+            self.b.ins().load(F64, F, p, 8)
+        }
+    }
+
+    /// A Number op's result: the f64 bits when `num`, else a new boxed cell.
+    fn num_result(&mut self, op: Op, a: &[V], num: bool) -> Value {
+        let r = match op {
+            Op::IntToNum => { let i = self.rw(a[0]); self.b.ins().fcvt_from_sint(F64, i) }
+            _ => {
+                let (x, y) = (self.num_operand(a[0]), self.num_operand(a[1]));
+                match op {
+                    Op::NumAdd => self.b.ins().fadd(x, y),
+                    Op::NumSub => self.b.ins().fsub(x, y),
+                    Op::NumMul => self.b.ins().fmul(x, y),
+                    _ => self.b.ins().fdiv(x, y),
+                }
+            }
+        };
+        if num {
+            self.b.ins().bitcast(I64, FB, r)
+        } else {
+            let p = self.alloc(NUM, 1);
+            self.b.ins().store(F, r, p, 8);
+            p
+        }
+    }
+
+    /// An ordered Number comparison: false when either side is NaN, as in JS.
+    fn num_cmp(&mut self, op: Op, a: &[V]) -> Value {
+        let (x, y) = (self.num_operand(a[0]), self.num_operand(a[1]));
+        let cc = match op {
+            Op::NumEq => FloatCC::Equal,
+            Op::NumLt => FloatCC::LessThan,
+            Op::NumLe => FloatCC::LessThanOrEqual,
+            Op::NumGt => FloatCC::GreaterThan,
+            _ => FloatCC::GreaterThanOrEqual,
+        };
+        self.b.ins().fcmp(cc, x, y)
+    }
+
+    /// The value of `r` and whether it is untagged. `num` says the dest is num-raw: a Number is then its f64 bits.
+    fn rhs(&mut self, r: &Rhs, cl: &[Owned], num: bool) -> (Value, bool) {
         match r {
             Rhs::Imm(n) => (self.b.ins().iconst(I64, *n), false),
             Rhs::Int(n) => (self.b.ins().iconst(I64, *n), true),
+            Rhs::Prim(op, a) if op.yields_num() => (self.num_result(*op, a, num), false),
+            Rhs::Prim(op, a) if op.num_cmp() => { let c = self.num_cmp(*op, a); (self.to_bool(c), false) }
             Rhs::Prim(op, a) => self.prim(*op, a, cl),
             Rhs::Call(f, a) => {
                 let funcs = self.funcs;
+                debug_assert_eq!(self.rc.ret_num[*f], num);
                 let want: Vec<bool> = funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
                 let xs = self.vals(a, &want);
                 let c = self.callee(*f);
@@ -710,13 +780,7 @@ impl Cg<'_, '_> {
                 (self.b.block_params(done)[0], false)
             }
             Rhs::Field(x, i, _) => { let xv = self.get(*x); (self.b.ins().load(I64, F, xv, 8 + 8 * *i as i32), false) }
-            Rhs::Block(t) => {
-                let done = self.b.create_block();
-                self.b.append_block_param(done, I64);
-                self.t(t, Some(done));
-                self.b.switch_to_block(done);
-                (self.b.block_params(done)[0], false)
-            }
+            Rhs::Block(t) => self.block_val(t, num),
             Rhs::DropSpec { x, nf, kept, reuse, mask } => {
                 let xv = self.get(*x);
                 let (uniq, shared, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
@@ -751,7 +815,10 @@ impl Cg<'_, '_> {
                 self.rt(PRINT, &[xv]);
                 (self.b.ins().iconst(I64, UNIT), false)
             }
-            Rhs::Static(i) => { let s = self.static_ref(*i); (self.b.ins().symbol_value(I64, s), false) }
+            Rhs::Static(i) => match self.rc.num_statics.get(i) {
+                Some(&bits) if num => (self.b.ins().iconst(I64, bits), false),
+                _ => { let s = self.static_ref(*i); (self.b.ins().symbol_value(I64, s), false) }
+            },
             Rhs::Global(k) => {
                 let c = self.caf_ref(*k);
                 let a = self.b.ins().symbol_value(I64, c);
@@ -886,6 +953,7 @@ impl Cg<'_, '_> {
     fn prim_tagged(&mut self, op: Op, x: &[Value], cl: &[Owned]) -> Value {
         match op {
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt => unreachable!("prim handles {op:?}"),
+            Op::NumAdd | Op::NumSub | Op::NumMul | Op::NumDiv | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe | Op::IntToNum => unreachable!("rhs handles {op:?}"),
             Op::And => self.b.ins().band(x[0], x[1]),
             Op::Or => self.b.ins().bor(x[0], x[1]),
             Op::Not => self.b.ins().bxor_imm_s(x[0], 2),

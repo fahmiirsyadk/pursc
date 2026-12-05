@@ -15,6 +15,11 @@ pub struct Repr {
     pub rec_scalar: HashSet<i64>,
     pub rec_shapes: Vec<Vec<i64>>,
     pub rec_shape: HashMap<V, usize>,
+    /// Scalar Number variables: they hold the f64 bits, never a boxed cell (see `analyze`).
+    pub num_raw: HashSet<V>,
+    pub ret_num: Vec<bool>,
+    /// Bits of the Number literal statics.
+    pub num_statics: HashMap<usize, i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,6 +55,20 @@ struct Graph {
     shapes: Vec<Vec<i64>>,
     static_shapes: Vec<Option<usize>>,
     disable_rec_scalar: bool,
+    parent: Vec<usize>,
+    num_roots: Vec<usize>,
+    bads: Vec<usize>,
+    forbidden: HashSet<V>,
+}
+
+fn num_static(p: &Program, si: usize) -> Option<i64> {
+    match &p.statics[si] {
+        Static::Cell(NUM, ws) => match ws.as_slice() {
+            [SVal::Imm(bits)] => Some(*bits),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn collect_imms(t: &T, out: &mut HashMap<V, i64>) {
@@ -128,6 +147,17 @@ pub fn analyze(p: &Program) -> Repr {
         if f.closure { g.imm_src(Key::Ret(i)) }
         g.walk(&f.body, Key::Ret(i), p);
     }
+    for f in &p.funcs { scan_uses(&f.body, &mut g) }
+    let n = g.succ.len();
+    let roots: Vec<usize> = (0..n).map(|i| g.find(i)).collect();
+    let mut num_root = vec![false; n];
+    let mut bad_root = vec![false; n];
+    for &i in &g.num_roots { num_root[roots[i]] = true }
+    for &i in &g.bads { bad_root[roots[i]] = true }
+    for (&k, &i) in &g.ids {
+        if let Key::Var(v) = k { if g.forbidden.contains(&v) { bad_root[roots[i]] = true } }
+    }
+    let num_ok = |i: usize| num_root[roots[i]] && !bad_root[roots[i]];
     if g.disable_rec_scalar {
         let rec_keys: Vec<Key> = g.ids.keys().copied().filter(|k| matches!(k, Key::RecFld(_))).collect();
         for k in rec_keys { g.pointer_src(k); }
@@ -139,13 +169,20 @@ pub fn analyze(p: &Program) -> Repr {
     let is_int = |k: Key| g.ids.get(&k).is_some_and(|&i| !pointer[i] && !imm[i] && int[i]);
     let mut r = Repr {
         ret_raw: (0..p.funcs.len()).map(|i| is_int(Key::Ret(i))).collect(),
+        ret_num: (0..p.funcs.len()).map(|i| g.ids.get(&Key::Ret(i)).is_some_and(|&j| num_ok(j))).collect(),
+        num_statics: (0..p.statics.len()).filter_map(|si| num_static(p, si).map(|b| (si, b))).collect(),
         rec_shapes: g.shapes,
         ..Repr::default()
     };
     for (&k, &i) in &g.ids {
         match k {
             Key::Var(v) => {
-                if !pointer[i] { r.vars.insert(v); }
+                if num_ok(i) {
+                    r.vars.insert(v);
+                    r.num_raw.insert(v);
+                } else if !pointer[i] {
+                    r.vars.insert(v);
+                }
                 if is_int(k) { r.raw.insert(v); }
                 if let Shape::One(sid) = shapes[i] { r.rec_shape.insert(v, sid); }
             }
@@ -198,6 +235,7 @@ impl Graph {
         self.ids.insert(k, i);
         self.succ.push(vec![]);
         self.shape_succ.push(vec![]);
+        self.parent.push(i);
         i
     }
 
@@ -218,6 +256,20 @@ impl Graph {
         let t = self.id(to);
         self.succ[f].push(t);
         self.shape_succ[f].push(t);
+        self.union(f, t);
+    }
+
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb { self.parent[ra] = rb }
     }
 
     /// A pointer: not scalar, so not Int either.
@@ -225,17 +277,27 @@ impl Graph {
         let i = self.id(k);
         self.pointers.push(i);
         self.immediates.push(i);
+        self.bads.push(i);
     }
 
     /// An immediate that is not an Int: a Boolean, a nullary constructor or unit.
     fn imm_src(&mut self, k: Key) {
         let i = self.id(k);
         self.immediates.push(i);
+        self.bads.push(i);
     }
 
     fn int_src(&mut self, k: Key) {
         let i = self.id(k);
         self.ints.push(i);
+        self.bads.push(i);
+    }
+
+    /// A Number that is either a raw f64 or a boxed cell: boxed unless its whole class is num-raw.
+    fn num_root_src(&mut self, k: Key) {
+        let i = self.id(k);
+        self.pointers.push(i);
+        self.num_roots.push(i);
     }
 
     fn shape_top(&mut self, k: Key) {
@@ -283,6 +345,7 @@ impl Graph {
                         for x in a { self.edge(Key::Var(*x), dest) }
                     }
                     Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod if !op.allocates() => self.int_src(dest),
+                    _ if op.yields_num() => self.num_root_src(dest),
                     _ if !op.allocates() => self.imm_src(dest),
                     _ => {
                         self.pointer_src(dest);
@@ -367,7 +430,7 @@ impl Graph {
                 self.pointer_src(dest);
             }
             Rhs::Static(si) => {
-                self.pointer_src(dest);
+                if num_static(p, *si).is_some() { self.num_root_src(dest) } else { self.pointer_src(dest) }
                 if let Some(sid) = self.static_shapes[*si] {
                     self.shape_one(dest, sid);
                 } else {
@@ -379,6 +442,44 @@ impl Graph {
                 self.pointer_src(dest);
                 self.shape_top(dest);
             }
+        }
+    }
+}
+
+fn scan_uses(t: &T, g: &mut Graph) {
+    match t {
+        T::Let(_, r, b) => { scan_rhs(r, g); scan_uses(b, g) }
+        T::Dup(_, b) | T::Drop(_, b) => scan_uses(b, g),
+        T::Tail(r) => scan_rhs(r, g),
+        T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::If(c, a, b) => { g.forbidden.insert(*c); scan_uses(a, g); scan_uses(b, g) }
+        T::IsCtor(x, _, _, a, b) => { g.forbidden.insert(*x); scan_uses(a, g); scan_uses(b, g) }
+        T::Cell(v, _, _, b) => { g.forbidden.insert(*v); scan_uses(b, g) }
+        T::Join(_, a, b) => { scan_uses(a, g); scan_uses(b, g) }
+    }
+}
+
+/// Marks every variable a non-Number use reads. Num-raw vars may only be read as Number operands, call
+/// arguments, returns and dups or drops, so codegen never has to box or unbox one at a use.
+fn scan_rhs(r: &Rhs, g: &mut Graph) {
+    match r {
+        Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Global(_) | Rhs::Call(..) => {}
+        Rhs::Prim(op, a) => {
+            if !op.num_op() { g.forbidden.extend(a.iter().copied()) }
+        }
+        Rhs::Block(t) => scan_uses(t, g),
+        Rhs::Clo(_, a) | Rhs::Alloc(_, a) => g.forbidden.extend(a.iter().copied()),
+        Rhs::AllocAt(t, _, a) => {
+            g.forbidden.insert(*t);
+            g.forbidden.extend(a.iter().copied());
+        }
+        Rhs::Apply(f, x) => { g.forbidden.insert(*f); g.forbidden.insert(*x); }
+        Rhs::Field(x, ..) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::Print(x) | Rhs::FreeToken(x) => { g.forbidden.insert(*x); }
+        Rhs::Set(x, _, v) => { g.forbidden.insert(*x); g.forbidden.insert(*v); }
+        Rhs::SetGlobal(_, v) => { g.forbidden.insert(*v); }
+        Rhs::DropSpec { x, kept, .. } => {
+            g.forbidden.insert(*x);
+            g.forbidden.extend(kept.iter().map(|(v, _)| *v));
         }
     }
 }
