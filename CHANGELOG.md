@@ -7,6 +7,13 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.18: Boolean conditions stay untagged
+
+- **Fused conditions.** A comparison already branched on its raw flag when the `if` came right after it. Now every comparison result, and every `&&`/`||` of such results, keeps its raw flag for the rest of its scope, so `if bx || by` and a later `if bx` branch on flags instead of building tagged Booleans and comparing them with `true`.
+- **Records:** 0.20 s → 0.16 s on an idle machine (median of 7 interleaved with 4.17); 0.23 → 0.20 s in the loaded 9-run suite. gopurs takes 0.10 s; what remains is mostly tagging Int record fields on every load and store.
+- **RBTree, investigated, not changed.** A SIGPROF sampler (local, not committed) puts 94% of samples in `ins`, spread over its entry, exit and the inlined `balance` checks, with no runtime calls on the hot path and no reference-count increments. `ins` is one 4,143-instruction function whose spills (a 112-byte frame, five saved registers per level, repeated reloads of the same slots) Cranelift's allocator produces; the gap to gopurs (0.62 vs 0.33 s) is code quality there, for the LLVM backend or for moving `balance`'s rare cases out of line.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (14/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass. All 44 corpus packages match 4.17. Other benches within noise of 4.17.
+
 ## 4.17: over-applied calls, Effect values copied into their runs
 
 - **Over-applied calls.** A known function called with more arguments than it declares (an Effect run with its token, a function whose result is applied at once) now calls `f$ov{n}`, a cached copy that also takes the extra arguments, so `modify_ f r $u` is one direct call and the closure `modify_ f r` is never built.

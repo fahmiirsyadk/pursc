@@ -149,7 +149,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let mut cg = Cg {
             b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
             rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
-            joins: HashMap::new(), num_blocks: HashSet::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, const_ints, resume, pads: HashMap::new(), pending: vec![],
+            joins: HashMap::new(), num_blocks: HashSet::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, conds: HashMap::new(), const_ints, resume, pads: HashMap::new(), pending: vec![],
         };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
@@ -229,6 +229,8 @@ struct Cg<'a, 'p> {
     free: Option<GlobalValue>,
     hints: GlobalValue,
     cond: Option<(V, Value)>,
+    /// The untagged condition behind each Boolean made by a comparison or by `&&`/`||` of such Booleans.
+    conds: HashMap<V, Value>,
     const_ints: HashMap<V, i64>,
 }
 
@@ -377,6 +379,14 @@ impl Cg<'_, '_> {
                     Rhs::Prim(op @ (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe), a) => {
                         let cond = if op.num_cmp() { self.num_cmp(*op, a) } else { self.icmp(*op, a) };
                         self.cond = Some((*v, cond));
+                        self.conds.insert(*v, cond);
+                        (self.to_bool(cond), false)
+                    }
+                    Rhs::Prim(op @ (Op::And | Op::Or), a) if a.len() == 2 && self.conds.contains_key(&a[0]) && self.conds.contains_key(&a[1]) => {
+                        let (x, y) = (self.conds[&a[0]], self.conds[&a[1]]);
+                        let cond = if matches!(op, Op::And) { self.b.ins().band(x, y) } else { self.b.ins().bor(x, y) };
+                        self.cond = Some((*v, cond));
+                        self.conds.insert(*v, cond);
                         (self.to_bool(cond), false)
                     }
                     r => { self.cond = None; self.rhs(r, &self.cleanup(*v), num) }
@@ -416,7 +426,10 @@ impl Cg<'_, '_> {
             T::If(c, a, b) => {
                 let cond = match self.cond.take() {
                     Some((v, cond)) if v == *c => cond,
-                    _ => { let cv = self.get(*c); self.b.ins().icmp_imm_s(IntCC::Equal, cv, TRUE) }
+                    _ => match self.conds.get(c) {
+                        Some(&cond) => cond,
+                        None => { let cv = self.get(*c); self.b.ins().icmp_imm_s(IntCC::Equal, cv, TRUE) }
+                    },
                 };
                 self.branch(cond, a, b, k);
             }
