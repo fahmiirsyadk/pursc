@@ -234,6 +234,16 @@ struct Cg<'a, 'p> {
     const_ints: HashMap<V, i64>,
 }
 
+fn is_cold_tail(mut t: &T, funcs: &[Func]) -> bool {
+    loop {
+        match t {
+            T::Cell(_, _, _, b) | T::Drop(_, b) => t = b,
+            T::Tail(Rhs::Call(g, _)) => return funcs[*g].name.contains("$cold"),
+            _ => return false,
+        }
+    }
+}
+
 fn collect_const_ints(t: &T, out: &mut HashMap<V, i64>) {
     match t {
         T::Let(v, Rhs::Int(n), b) => {
@@ -441,6 +451,7 @@ impl Cg<'_, '_> {
                     self.branch(cond, a, b, k);
                 } else {
                     let (bc, bb) = (self.b.create_block(), self.b.create_block());
+                    if is_cold_tail(b, self.funcs) { self.b.set_cold_block(bb); }
                     let low = self.b.ins().band_imm_s(xv, 1);
                     self.b.ins().brif(low, bb, &[], bc, &[]);
                     self.b.switch_to_block(bc);
@@ -448,8 +459,11 @@ impl Cg<'_, '_> {
                         let tg = self.b.ins().uload16(I64, F, xv, 4);
                         let cond = self.b.ins().icmp_imm_s(IntCC::Equal, tg, *tag as i64);
                         let ba = self.b.create_block();
+                        if is_cold_tail(a, self.funcs) { self.b.set_cold_block(ba); }
                         self.b.ins().brif(cond, ba, &[], bb, &[]);
                         self.b.switch_to_block(ba);
+                    } else if is_cold_tail(a, self.funcs) {
+                        self.b.set_cold_block(bc);
                     }
                     self.t(a, k);
                     self.b.switch_to_block(bb);
@@ -458,6 +472,7 @@ impl Cg<'_, '_> {
             }
             T::Join(j, jb, m) => {
                 let bj = self.b.create_block();
+                if is_cold_tail(jb, self.funcs) { self.b.set_cold_block(bj); }
                 self.cond = None;
                 self.joins.insert(*j, bj);
                 self.t(m, k);
@@ -493,6 +508,8 @@ impl Cg<'_, '_> {
 
     fn branch(&mut self, cond: Value, a: &T, b: &T, k: Option<Block>) {
         let (ba, bb) = (self.b.create_block(), self.b.create_block());
+        if is_cold_tail(a, self.funcs) { self.b.set_cold_block(ba); }
+        if is_cold_tail(b, self.funcs) { self.b.set_cold_block(bb); }
         self.cond = None;
         self.b.ins().brif(cond, ba, &[], bb, &[]);
         self.b.switch_to_block(ba);

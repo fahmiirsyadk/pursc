@@ -9,6 +9,7 @@ mod corefn;
 mod foreign;
 mod lower;
 mod opt;
+mod outline;
 mod rc;
 mod repr;
 mod cli;
@@ -68,7 +69,8 @@ fn main() -> Result<()> {
     let prog = opt::optimize(prog);
     let repr = repr::analyze(&prog);
     let mut rc = rc::Rc::new(prog.nvars, repr, &prog.funcs);
-    let prog = lower::Program { funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(), ..prog };
+    let mut prog = lower::Program { funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(), ..prog };
+    outline::run(&mut prog, &mut rc);
     if dump_ir {
         for f in &prog.funcs { eprintln!("fn {}({:?}) =\n{:#?}\n", f.name, f.params, f.body); }
     }

@@ -65,12 +65,16 @@ fn count_jumps(t: &T, out: &mut HashMap<Jn, usize>, cross_block: &mut HashSet<Jn
     }
 }
 
-fn is_tiny_straight(t: &T, budget: &mut usize) -> bool {
+fn is_tiny_straight(t: &T, budget: &mut usize, allow_alloc: bool) -> bool {
     if *budget == 0 { return false }
     *budget -= 1;
+    let allowed = |r: &Rhs| {
+        !matches!(r, Rhs::Call(..) | Rhs::Apply(..) | Rhs::Block(..))
+            && (allow_alloc || !matches!(r, Rhs::Alloc(..) | Rhs::AllocAt(..)))
+    };
     match t {
-        T::Let(_, r, b) => !matches!(r, Rhs::Call(..) | Rhs::Apply(..) | Rhs::Block(..)) && is_tiny_straight(b, budget),
-        T::Tail(r) => !matches!(r, Rhs::Call(..) | Rhs::Apply(..) | Rhs::Block(..)),
+        T::Let(_, r, b) => allowed(r) && is_tiny_straight(b, budget, allow_alloc),
+        T::Tail(r) => allowed(r),
         T::Ret(_) | T::Fail => true,
         _ => false,
     }
@@ -188,7 +192,7 @@ fn simplify_joins(t: T, nvars: &mut V) -> T {
                     return replace_single_jump(m, j, &mut opt_jb);
                 }
                 let mut budget = TINY_JOIN_NODES;
-                if is_tiny_straight(&jb, &mut budget) {
+                if is_tiny_straight(&jb, &mut budget, n <= 4) {
                     return replace_all_jumps(m, j, &jb, nvars);
                 }
             }

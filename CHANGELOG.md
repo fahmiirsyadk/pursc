@@ -7,6 +7,14 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.20: cold rotation arms outlined, allocation joins no longer copied into every leaf
+
+- **Outlining.** After reference counting, a large function that cannot throw has its heavy non-recursive arms (at least 12 nodes, every path through a `DropSpec` or two allocations, no self call, no jump out, at most 12 free variables) moved into `f$coldN` functions that it tail-calls. Codegen marks the branches into them cold. In RBTree this moves `balance`'s rotation clauses out of `ins` and leaves the non-rotating paths and their in-place reuse inline; `ins`'s frame drops from 2,688 to 64 bytes and its hot path has no spill reloads.
+- **Join copies.** A small join that allocates is copied into at most 4 jump sites instead of every failed decision-tree leaf (99 `AllocAt` sites in `ins` to 27 before outlining).
+- **Loop transform, tried and shelved.** Running linear self recursion as a loop with an explicit stack (both saving every live variable and saving only the node pointer) was slower than recursion with outlining (RBTree 0.61 s and 0.567 s vs 0.54 s): without an early exit, which `balance` makes unsound, every ancestor still runs its continuation, and the explicit stack loses return-address prediction.
+- **Speed** (median of 9 interleaved with 4.19, same output): RBTree 0.58 → 0.54 s, MapBench 0.27 → 0.26 s, ListOps, Records and Fib within noise.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (17/9/1, three new outlining tests), `scripts/test.sh`, `scripts/server-test.sh` pass. All 44 corpus packages match 4.19. An unbalanced-tree insert and tree-shape checksums match Node with 0 cells live at exit.
+
 ## 4.19: single-heap-constructor matches skip the tag load
 
 - **Constructor tests.** When a constructor is the only one with fields in its type (`T` in `Tree = E | T ..`, `Cons`, `Just`, Map's `Node`), a match on it now tests just the pointer bit: the other constructors are immediates, so a pointer can only be that constructor. The 16-bit tag load and compare are gone from those tests (57 tag loads to 0 in RBTree).

@@ -64,7 +64,7 @@ pub struct Rc {
     nv: V,
     fields: HashSet<(u16, u16, u16)>,
     sig: Vec<Vec<bool>>,
-    can_throw: Vec<bool>,
+    pub can_throw: Vec<bool>,
     /// Per function, the owned references at each call site that can unwind, by the variable the call binds.
     pub cleanups: Vec<HashMap<V, Vec<Owned>>>,
     cur: usize,
