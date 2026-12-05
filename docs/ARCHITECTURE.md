@@ -21,7 +21,7 @@ flowchart LR
 | [pursc/src/repr.rs](../crates/pursc/src/repr.rs) | Representation analysis: which values are always immediates, and which are always Ints. |
 | [pursc/src/rc.rs](../crates/pursc/src/rc.rs) | Inserts every reference count increment and decrement at compile time, and infers which parameters are borrowed. |
 | [pursc/src/codegen.rs](../crates/pursc/src/codegen.rs) | Emits a Cranelift object. Allocation, refcounting and record access are inline machine code. |
-| [pursc/src/foreign/](../crates/pursc/src/foreign/) | The foreign imports, one file per area: `core` (Booleans, coercions, shims), `number`, `string`, `array`, `effect`, `aff` (Aff, exceptions, `Partial`), `object` (`Foreign.Object`), `json` (`argonaut-core`), `node`, `buffer`, `fs`, `http`. `mod.rs` chains them in `lookup`, and each runtime import is a `Foreign` entry in its area: name, symbol and arity, plus what the call passes after the arguments (record labels, the program's label table), the argument it consumes, and whether it reads records the compiler cannot see. |
+| [pursc/src/foreign/](../crates/pursc/src/foreign/) | The foreign imports, one file per area: `core` (Booleans, coercions, shims), `number`, `string`, `array`, `effect`, `aff` (Aff, exceptions, `Partial`), `object` (`Foreign.Object`), `json` (`argonaut-core`), `node`, `buffer`, `fs`, `http`. `mod.rs` chains them in `lookup`, and each runtime import is a `Foreign` entry in its area: name, symbol and arity, plus whether the call passes the program's label table after the arguments, the argument it consumes, and whether it reads records the compiler cannot see. |
 | [crates/registry.rs](../crates/registry.rs) | Every heap tag and every record label whose number the runtime reads, shared by all three crates through `include!`, with compile-time checks that no tag or label repeats. |
 | [pursrt/src/lib.rs](../crates/pursrt/src/lib.rs) | The runtime: free-list allocator, refcount slow paths, entry point and a 1 GB-stack main thread. |
 | [pursrt/src/string.rs](../crates/pursrt/src/string.rs), [array.rs](../crates/pursrt/src/array.rs), [number.rs](../crates/pursrt/src/number.rs), [effect.rs](../crates/pursrt/src/effect.rs), [aff.rs](../crates/pursrt/src/aff.rs), [date.rs](../crates/pursrt/src/date.rs), [object.rs](../crates/pursrt/src/object.rs), [json.rs](../crates/pursrt/src/json.rs) | The language's own foreigns: Latin-1 (`STR`) / UTF-16 (`WSTR`) strings, arrays, Int and Number, `Effect` with console output, `Aff` with its fiber run loop, event loop and timers, `Data.Date`/`Data.DateTime` calendar arithmetic, `Foreign.Object` (`OBJ`/`STO`), and `argonaut-core` JSON. |
@@ -132,8 +132,8 @@ There is no garbage collector. `rc.rs` places every `dup` and `drop` at compile 
 - **Fibers.** A fiber is a `FIBER` cell with 12 fields: status, step, fail, bind stack head and tail, attempts,
   interrupt, bracket depth, join counter and joins, rethrow flag, and run tick. The state lives in the cell, so
   reentrant calls (a fiber killed from inside its own effect) see what Aff.js sees. The PureScript `Fiber` is a record
-  of four closures over that cell: `run`, `kill`, `join` and `isSuspended`. The record's labels are the first numbers
-  the compiler registers (`RUNTIME_LABELS`), so the runtime can build it without a label table. `onComplete` is not
+  of four closures over that cell: `run`, `kill`, `join` and `isSuspended`. The record's labels are registered in
+  `crates/registry.rs`, so the runtime can build it without a label table. `onComplete` is not
   part of the record, because nothing reachable reads it.
 - **Run loop.** `run` is Aff.js's state machine, ported state by state. It returns when a fiber suspends in an
   `Async`, and it completes when the attempts stack is empty. `Scheduler` is Aff.js's queue: a resumption, or a fiber
@@ -209,7 +209,7 @@ For each request, the runtime:
 4. copies out the status, headers and body;
 5. releases the response record before writing the reply.
 
-The compiler passes the seven record labels the runtime needs as arguments to the op, so the runtime keeps no label table.
+The record labels the runtime needs (`method`, `path`, `query`, `body`, `status`, `headers`, `name`, `value`) are registered in `crates/registry.rs`, so the runtime keeps no label table and the op takes only its two arguments.
 
 ### Workers
 

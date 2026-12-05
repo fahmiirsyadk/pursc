@@ -594,21 +594,12 @@ impl Lw {
         self.apply(f, rest, env, b)
     }
 
-    /// A foreign op on `vs`. `serve` gets the labels of its records after its arguments.
+    /// A foreign op on `vs`. An import that looks labels up by name gets the program's label table after its arguments.
     fn prim(&mut self, op: Op, mut vs: Vec<V>, b: &mut B) -> Rhs {
         if let Op::UserExt(idx, _) = op {
             if let Some(&(_, _, li)) = self.user_ffi.values().find(|&&(i, _, _)| i == idx) {
                 self.used_user_libs.insert(li);
             }
-        }
-        let labels: &[&str] = match op {
-            Op::Serve => &foreign::http::SERVE_LABELS,
-            Op::Ext(i) => foreign::ext(i).labels,
-            _ => &[],
-        };
-        for l in labels {
-            let k = self.label(l);
-            vs.push(self.bind(b, Rhs::Imm(k)));
         }
         if matches!(op, Op::Ext(i) if foreign::ext(i).table) {
             let t = *self.table.get_or_insert_with(|| { self.statics.push(Static::Str(vec![])); self.statics.len() - 1 });

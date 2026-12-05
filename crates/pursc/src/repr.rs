@@ -351,30 +351,7 @@ impl Graph {
                         self.pointer_src(dest);
                         match op {
                             Op::UserExt(..) => self.disable_rec_scalar = true,
-                            Op::Ext(i) => {
-                                let ext = crate::foreign::ext(*i);
-                                if ext.opaque_record {
-                                    self.disable_rec_scalar = true;
-                                }
-                                if !ext.labels.is_empty() && a.len() > ext.arity {
-                                    for arg in &a[ext.arity..] {
-                                        if let Some(&k) = self.imm_vals.get(arg) {
-                                            self.pointer_src(Key::RecFld(k));
-                                        } else {
-                                            self.disable_rec_scalar = true;
-                                        }
-                                    }
-                                }
-                            }
-                            Op::Serve if a.len() > 2 => {
-                                for arg in &a[2..] {
-                                    if let Some(&k) = self.imm_vals.get(arg) {
-                                        self.pointer_src(Key::RecFld(k));
-                                    } else {
-                                        self.disable_rec_scalar = true;
-                                    }
-                                }
-                            }
+                            Op::Ext(i) if crate::foreign::ext(*i).opaque_record => self.disable_rec_scalar = true,
                             _ => {}
                         }
                     }

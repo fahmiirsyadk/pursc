@@ -34,8 +34,8 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 /// Status, headers and body of a response.
 type Out = (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>);
 
-/// Labels of the request and response fields, in the order the compiler passes them.
-static mut LABELS: [u64; 8] = [0; 8];
+/// Labels of the request and response fields.
+const LABELS: [u64; 8] = [label::METHOD, label::PATH, label::QUERY, label::BODY, label::STATUS, label::HEADERS, label::NAME, label::VALUE];
 /// Respond callbacks by id: open until answered, then holding the response until its connection takes it, or
 /// holding the connection's sender when it waits for the response.
 enum Responder { Open, Done(Out), Waiting(oneshot::Sender<Out>) }
@@ -53,13 +53,13 @@ struct Server {
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_serve(port: u64, handler: u64, method: u64, path: u64, query: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
-    effect(serve_code, &[port, handler, method, path, query, body, status, headers, name, value])
+pub unsafe extern "C-unwind" fn rt_serve(port: u64, handler: u64) -> u64 {
+    effect(serve_code, &[port, handler])
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_serve_async(port: u64, handler: u64, method: u64, path: u64, query: u64, body: u64, status: u64, headers: u64, name: u64, value: u64) -> u64 {
-    effect(serve_async_code, &[port, handler, method, path, query, body, status, headers, name, value])
+pub unsafe extern "C-unwind" fn rt_serve_async(port: u64, handler: u64) -> u64 {
+    effect(serve_async_code, &[port, handler])
 }
 
 extern "C-unwind" fn serve_code(f: u64, _: u64) -> u64 {
@@ -86,8 +86,6 @@ unsafe fn serve(f: u64, asynchronous: bool) {
     let host: std::net::IpAddr = std::env::var("PURSC_HOST").ok().and_then(|s| s.parse().ok()).unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let max = std::env::var("PURSC_MAX_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(u64::MAX);
     let max_body = std::env::var("PURSC_MAX_BODY").ok().and_then(|n| n.parse().ok()).unwrap_or(10 * 1024 * 1024);
-    let labels: [u64; 8] = std::array::from_fn(|i| cap(f, 2 + i));
-    LABELS = labels;
     let server = Rc::new(Server { handler: cap(f, 1), served: Cell::new(0), open: Cell::new(0), max, max_body, stop: Notify::new(), asynchronous });
     let n = workers();
     if n > 1 && started() {
@@ -375,16 +373,8 @@ pub unsafe extern "C-unwind" fn rt_fetch(
     body: u64,
     ok: u64,
     err: u64,
-    _l_method: u64,
-    _l_path: u64,
-    _l_query: u64,
-    l_body: u64,
-    l_status: u64,
-    l_headers: u64,
-    l_name: u64,
-    l_value: u64,
 ) -> u64 {
-    effect(fetch_req_code, &[method, url, headers, body, ok, err, l_body, l_status, l_headers, l_name, l_value])
+    effect(fetch_req_code, &[method, url, headers, body, ok, err])
 }
 
 extern "C-unwind" fn cancel_fetch_code(f: u64, _: u64) -> u64 {
@@ -399,8 +389,7 @@ extern "C-unwind" fn fetch_req_code(f: u64, _: u64) -> u64 {
     unsafe {
         let method = text(cap(f, 0));
         let url = text(cap(f, 1));
-        let labels = [cap(f, 6), cap(f, 7), cap(f, 8), cap(f, 9), cap(f, 10)];
-        let [_, _, _, l_name, l_value] = labels;
+        let (l_name, l_value) = (label::NAME, label::VALUE);
         let req_headers: Vec<(String, String)> = elems(cap(f, 2))
             .iter()
             .map(|&h| (text(field(h, l_name)), text(field(h, l_value))))
@@ -426,7 +415,7 @@ extern "C-unwind" fn fetch_req_code(f: u64, _: u64) -> u64 {
                     };
                     match res {
                         Ok((status, out_headers, out_body)) => {
-                            let resp = build_response(status, &out_headers, &out_body, labels);
+                            let resp = build_response(status, &out_headers, &out_body);
                             dec(rt_apply(rt_apply(ok.into_raw(), resp), UNIT));
                         }
                         Err(msg) => {
@@ -484,8 +473,8 @@ async fn do_fetch(
     .map_err(|e| e.to_string())?
 }
 
-unsafe fn build_response(status: u16, headers: &[(String, String)], body: &[u8], labels: [u64; 5]) -> u64 {
-    let [l_body, l_status, l_headers, l_name, l_value] = labels;
+unsafe fn build_response(status: u16, headers: &[(String, String)], body: &[u8]) -> u64 {
+    let [l_body, l_status, l_headers, l_name, l_value] = [label::BODY, label::STATUS, label::HEADERS, label::NAME, label::VALUE];
     let arr = rt_alloc(ARR, 1 + headers.len() as u64);
     *arr.add(1) = headers.len() as u64;
     for (i, (k, v)) in headers.iter().enumerate() {

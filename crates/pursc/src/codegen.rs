@@ -55,7 +55,7 @@ runtime! {
     SHOW_ARR = "rt_show_arr", 2;
     ARR_EQ = "rt_arr_eq", 3;
     ARR_ORD = "rt_arr_ord", 3;
-    SERVE = "rt_serve", 2 + foreign::http::SERVE_LABELS.len();
+    SERVE = "rt_serve", 2;
     PATTERN_FAIL = "rt_pattern_fail", 0;
     CANDIDATE = "rt_cycle_store", 2;
 }

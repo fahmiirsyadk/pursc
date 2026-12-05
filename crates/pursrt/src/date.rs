@@ -5,7 +5,7 @@
 //! time is the C library's, so the process time zone (`TZ`) applies as it does to Node.
 use crate::effect::{cap, effect};
 use crate::number::{boxed, num};
-use crate::registry::{ARR, CLO, NUM, REC, STR, WSTR};
+use crate::registry::{label, ARR, CLO, NUM, REC, STR, WSTR};
 use crate::string::{new_str, text, throw};
 use crate::{field, rt_alloc, rt_apply, FALSE, TRUE};
 use std::ffi::CStr;
@@ -268,36 +268,37 @@ unsafe fn method(name: &str, t: Time) -> u64 {
 /// The time value of a Date cell.
 unsafe fn date_time(date: u64) -> Time { time_clip(num(date)) }
 
-/// The components of a record, read by the labels the compiler passes after the arguments.
-unsafe fn num_parts(r: u64, l: &[u64; 7]) -> [f64; 7] { l.map(|x| num(field(r, x))) }
+/// Labels of the date record fields, in component order.
+const PARTS: [u64; 7] = [label::YEAR, label::MONTH, label::DAY, label::HOUR, label::MINUTE, label::SECOND, label::MILLISECOND];
+
+/// The components of a record of Numbers.
+unsafe fn num_parts(r: u64) -> [f64; 7] { PARTS.map(|x| num(field(r, x))) }
 
 /// The components of a `DateRec`, with its month from 1 turned into one from 0 as `Date.UTC` takes it.
-unsafe fn rec_parts(r: u64, l: &[u64; 7]) -> [f64; 7] {
-    let mut c = l.map(|x| int_of(field(r, x)) as f64);
+unsafe fn rec_parts(r: u64) -> [f64; 7] {
+    let mut c = PARTS.map(|x| int_of(field(r, x)) as f64);
     c[1] -= 1.0;
     c
 }
 
 /// `Data.DateTime.calcDiff rec1 rec2`: the milliseconds from `rec2` to `rec1`, each taken as UTC.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_date_time_diff(rec1: u64, rec2: u64, year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64, millisecond: u64) -> u64 {
-    let l = [year, month, day, hour, minute, second, millisecond];
-    boxed(js(create(rec_parts(rec1, &l), false)) - js(create(rec_parts(rec2, &l), false)))
+pub unsafe extern "C-unwind" fn rt_date_time_diff(rec1: u64, rec2: u64) -> u64 {
+    boxed(js(create(rec_parts(rec1), false)) - js(create(rec_parts(rec2), false)))
 }
 
 /// `Data.DateTime.adjustImpl just nothing offset rec`: `rec` moved by `offset` ms, or `nothing` when out of range.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_date_time_adjust(just: u64, nothing: u64, offset: u64, rec: u64, year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64, millisecond: u64) -> u64 {
-    let l = [year, month, day, hour, minute, second, millisecond];
-    let Some(t) = time_clip(js(create(rec_parts(rec, &l), false)) + num(offset)) else {
+pub unsafe extern "C-unwind" fn rt_date_time_adjust(just: u64, nothing: u64, offset: u64, rec: u64) -> u64 {
+    let Some(t) = time_clip(js(create(rec_parts(rec), false)) + num(offset)) else {
         crate::inc(nothing);
         return nothing;
     };
     let f = fields(t);
     let values = [f.year, f.month + 1, f.day, f.hour, f.minute, f.second, f.millis];
     let r = rt_alloc(REC, 14);
-    for (i, (&label, value)) in l.iter().zip(values).enumerate() {
-        *r.add(1 + 2 * i) = label;
+    for (i, (&l, value)) in PARTS.iter().zip(values).enumerate() {
+        *r.add(1 + 2 * i) = l;
         *r.add(2 + 2 * i) = tagged(value);
     }
     crate::inc(just);
@@ -306,20 +307,19 @@ pub unsafe extern "C-unwind" fn rt_date_time_adjust(just: u64, nothing: u64, off
 
 /// `Data.JSDate.jsdate parts`: the UTC date of the components.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_jsdate(parts: u64, year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64, millisecond: u64) -> u64 {
-    boxed(js(create(num_parts(parts, &[year, month, day, hour, minute, second, millisecond]), false)))
+pub unsafe extern "C-unwind" fn rt_jsdate(parts: u64) -> u64 {
+    boxed(js(create(num_parts(parts), false)))
 }
 
 /// `Data.JSDate.jsdateLocal parts`: the date of the components in the process time zone, as an Effect.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_jsdate_local(parts: u64, year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64, millisecond: u64) -> u64 {
-    effect(jsdate_local_code, &[parts, year, month, day, hour, minute, second, millisecond])
+pub unsafe extern "C-unwind" fn rt_jsdate_local(parts: u64) -> u64 {
+    effect(jsdate_local_code, &[parts])
 }
 
 extern "C-unwind" fn jsdate_local_code(f: u64, _: u64) -> u64 {
     unsafe {
-        let l: [u64; 7] = std::array::from_fn(|i| cap(f, i + 1));
-        boxed(js(create(num_parts(cap(f, 0), &l), true)))
+        boxed(js(create(num_parts(cap(f, 0)), true)))
     }
 }
 

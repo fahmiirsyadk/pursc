@@ -24,15 +24,14 @@ use crate::corefn::Ex;
 use crate::ir::Op;
 
 /// A runtime import: the foreign's name, the runtime symbol that implements it, and its arity, with what the call
-/// passes after the arguments and what the compiler must know about the symbol.
+/// passes after the arguments and what the compiler must know about the symbol. Record labels the runtime reads or
+/// builds itself are registered in the registry, never passed.
 #[derive(Clone, Copy, Debug)]
 pub struct Foreign {
     pub name: &'static str,
     pub sym: &'static str,
     pub arity: usize,
-    /// Labels passed after the arguments, one immediate each: the record fields the runtime reads or builds.
-    pub labels: &'static [&'static str],
-    /// Takes the program's label table after its arguments and labels, to look a label up by name.
+    /// Takes the program's label table after its arguments, to look a label up by name.
     pub table: bool,
     /// The argument it consumes (a record the runtime may update in place).
     pub consumes: Option<usize>,
@@ -41,16 +40,15 @@ pub struct Foreign {
 }
 
 pub const fn rt(name: &'static str, sym: &'static str, arity: usize) -> Foreign {
-    Foreign { name, sym, arity, labels: &[], table: false, consumes: None, opaque_record: false }
+    Foreign { name, sym, arity, table: false, consumes: None, opaque_record: false }
 }
 
 impl Foreign {
-    pub const fn labels(self, labels: &'static [&'static str]) -> Self { Foreign { labels, ..self } }
     pub const fn table(self) -> Self { Foreign { table: true, ..self } }
     pub const fn consumes(self, arg: usize) -> Self { Foreign { consumes: Some(arg), ..self } }
     pub const fn opaque_record(self) -> Self { Foreign { opaque_record: true, ..self } }
-    /// The parameters of the runtime symbol: the arguments, the labels, then the label table.
-    pub fn runtime_arity(&self) -> usize { self.arity + self.labels.len() + usize::from(self.table) }
+    /// The parameters of the runtime symbol: the arguments, then the label table.
+    pub fn runtime_arity(&self) -> usize { self.arity + usize::from(self.table) }
 }
 
 const AREAS: &[&[Foreign]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, json::EXT, lazy::EXT, number::EXT, object::EXT, record::EXT, regex::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];

@@ -7,6 +7,12 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.25b: one label table
+
+- **Registry labels.** The labels the runtime reads or builds itself, those of the HTTP request and response records (`method`, `path`, `query`, `body`, `status`, `headers`) and of the date records (`year` … `millisecond`), are registered in `crates/registry.rs` with the rest (22–29, 48–52). The compiler numbers its own labels from 64 (was 50).
+- **No label arguments.** `rt_serve`, `rt_serve_async`, `rt_fetch`, `rt_date_time_diff`, `rt_date_time_adjust`, `rt_jsdate` and `rt_jsdate_local` read those constants instead of taking 7 or 8 labels after their arguments, so `Foreign::labels`, `http::SERVE_LABELS`, `date::RECORD_LABELS` and the matching lowering and repr code are gone. Only the program's label table, for `Record.Unsafe` and `Object.fromRecord`, is still passed.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (17/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass. All 44 corpus packages match 4.24 (datetime covers diff and adjust). `jsdate`/`jsdateLocal` (a scratch program over js-date) and a `fetch` POST with a request header against a local server print the same as Node / the expected echo, with 0 cells live at exit.
+
 ## 4.25a: one table per fact (moves only)
 
 - **IR.** The Native IR types and the primitive ops move from `lower.rs` to `ir.rs`. What an op does is answered there once: `arity`, `allocates`, and the new `may_unwind`, which replaces the two identical op lists in `rc.rs` (call-site unwinding and `can_throw`).
