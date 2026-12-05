@@ -258,7 +258,7 @@ impl Rc {
         }
     }
 
-    fn fresh(&mut self) -> V { self.nv += 1; self.nv }
+    pub fn fresh(&mut self) -> V { self.nv += 1; self.nv }
 
     /// Free variables of `t`. A `Let` is memoized by its variable, since each variable is bound once per function,
     /// so the suffix of a let chain is never walked twice.

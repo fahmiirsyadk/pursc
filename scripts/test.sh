@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compiles examples/src/Tests.purs, AffTests.purs, ParTests.purs, StringTests.purs, ThrowTests.purs, CycleTests.purs and IoTests.purs with purs, runs
+# Compiles examples/src/Tests.purs, AffTests.purs, ParTests.purs, StringTests.purs, ThrowTests.purs, CycleTests.purs, TrmcTests.purs and IoTests.purs with purs, runs
 # each on Node (reference) and as a pursc binary, and diffs the output. --checked also verifies no cell leaks (live at
 # exit = 0). IoTests runs in examples/, reads one line of stdin and writes a line to stderr, which is diffed too.
 # Needs: cargo, cc, node, purs 0.15 and spago on PATH.
@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 cargo build --release -q
 (cd examples && spago build -q)
 mkdir -p examples/bin
-for m in Tests AffTests ParTests StringTests ThrowTests CycleTests; do
+for m in Tests AffTests ParTests StringTests ThrowTests CycleTests TrmcTests; do
   (ulimit -s unlimited; node --stack-size=60000 -e "import('./examples/output/$m/index.js').then(m => m.main())") > examples/bin/expected-$m.txt
   for mode in "" --checked; do
     target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode

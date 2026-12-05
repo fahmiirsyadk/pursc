@@ -10,6 +10,7 @@ mod foreign;
 mod lower;
 mod opt;
 mod outline;
+mod trmc;
 mod rc;
 mod repr;
 mod cli;
@@ -71,6 +72,7 @@ fn main() -> Result<()> {
     let repr = repr::analyze(&prog);
     let mut rc = rc::Rc::new(prog.nvars, repr, &prog.funcs);
     let mut prog = lower::Program { funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(), ..prog };
+    trmc::run(&mut prog, &mut rc);
     outline::run(&mut prog, &mut rc);
     if dump_ir {
         for f in &prog.funcs { eprintln!("fn {}({:?}) =\n{:#?}\n", f.name, f.params, f.body); }

@@ -922,6 +922,11 @@ impl Cg<'_, '_> {
     /// whether it is an untagged Int.
     fn prim(&mut self, op: Op, a: &[V], cl: &[Owned]) -> (Value, bool) {
         match op {
+            Op::Fill(i) => {
+                let (c, v) = (self.get(a[0]), self.get(a[1]));
+                self.b.ins().store(F, v, c, 8 + 8 * i as i32);
+                (self.b.ins().iconst(I64, UNIT), false)
+            }
             Op::Ext(i) if foreign::ext(i).1 == "rt_ref_read" => {
                 let r = self.get(a[0]);
                 let v = self.b.ins().load(I64, F, r, 8);
@@ -1055,6 +1060,7 @@ impl Cg<'_, '_> {
             Op::Serve => self.rt_pad(SERVE, x, cl),
             Op::Ext(i) => self.rt_pad(RUNTIME.len() + i, x, cl),
             Op::UserExt(i, _) => self.rt_pad(self.user_base + i, x, cl),
+            Op::Fill(_) => unreachable!("Fill is emitted in prim"),
             Op::ALen => {
                 let n = self.b.ins().load(I64, F, x[0], 8);
                 let n = self.b.ins().ishl_imm_s(n, 1);

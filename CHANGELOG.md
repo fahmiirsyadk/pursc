@@ -7,6 +7,15 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.23: tail recursion modulo constructor
+
+- **Root cause first.** ListOps has no non-tail recursion: its `mapL`, and Data.List's `filter`, `reverse` and `foldl`, are already tail loops that reuse cells, and pursc runs it in 0.11 s and 50 MB against gopurs's 1.9 s and 414 MB. What constructor-context recursion costs is in naively written code: `mapN f (Cons x xs) = Cons (f x) (mapN f xs)` over 3M elements took 0.33 s and 213 MB, nearly all of it stack, and segfaulted with `PURSC_STACK_SIZE=8m`.
+- **Transform** (`trmc.rs`, after reference counting). A function whose non-tail self calls all feed the same field of a constructor it then returns gets a copy `f$dps(params.., dst)`. A site allocates its cell with an immediate in the hole, fills the hole of `dst` with it and loops on the new cell; every other result fills the hole of `dst`. `f` allocates the first cell and calls the copy once. Drops between the call and the constructor move before it (only scalars among the call's arguments). New op `Fill(i)` stores into field `i`.
+- **Exceptions.** Functions that can throw (a higher-order `map` calling its function) are transformed too: across the copy's call, `f`'s frame owns the first cell instead of the head and token, so an unwind releases the chain built so far, whose open hole holds an immediate.
+- **Naive map, 3M elements:** 0.33 s / 213 MB → 0.17 s / 73 MB, and it runs with an 8 MiB stack.
+- **Tests.** New `TrmcTests` in `scripts/test.sh`: map, filter (with a tail self call), append, zip, take, a non-list chain, a two-call tree (not transformed), shared and uniquely owned inputs, and a throw halfway through a transformed map and filter; output matches Node and 0 cells are live at exit, with 2 caught throws.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (17/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass. All 44 corpus packages match 4.22. Benches within noise, same output.
+
 ## 4.22: scalar replacement of fresh cells, inline Ref read and write
 
 - **Root cause.** Single-stepping one EffBench iteration: 540 instructions, of which about 157 were cycle-candidate bookkeeping (a HashSet insert or remove on every `Ref.write`, even of an Int or of a cell holding only Ints), about 230 were allocating and freeing the `{state, value}` record that `Ref.modify_` builds and immediately reads `.value` from, plus the replaced `Loop` cell, and about 65 were the out-of-line `rt_ref_read`/`rt_ref_write` calls.

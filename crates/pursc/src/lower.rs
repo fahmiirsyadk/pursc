@@ -25,6 +25,8 @@ pub enum Op {
     Ext(usize),
     /// A user/project FFI import `(index in Program.user_exts, arity)`.
     UserExt(usize, usize),
+    /// Stores the second operand (consumed) into field `i` of the first, a cell made with an immediate there.
+    Fill(u16),
 }
 
 impl Op {
