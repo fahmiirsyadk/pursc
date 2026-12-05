@@ -17,7 +17,7 @@ pub fn optimize(mut prog: Program) -> Program {
             let before = node_count(&f.body);
             let mut body = std::mem::replace(&mut f.body, T::Fail);
             body = simplify_joins(body, &mut nvars);
-            body = simp(body, &mut Path::default(), &mut nvars);
+            body = simp(body, &mut Path { box_label: prog.box_label, ..Path::default() }, &mut nvars);
             let (body2, _) = dce(body);
             f.body = body2;
             if node_count(&f.body) == before { break }
@@ -212,6 +212,8 @@ struct Path {
     excl: HashSet<(V, u16)>,
     field: HashMap<(V, u16), V>,
     select: HashMap<(V, i64), V>,
+    /// The label of a recursive value's box, a record that is filled in place after it is made.
+    box_label: Option<i64>,
 }
 
 impl Path {
@@ -374,6 +376,16 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
                 Rhs::Set(..) | Rhs::Copy(_) | Rhs::Call(..) | Rhs::Apply(..) | Rhs::Prim(..) => {
                     st.select.clear();
                 }
+                Rhs::Alloc(REC, kv) if !kv.chunks_exact(2).any(|c| st.imm.get(&c[0]).copied() == st.box_label) => {
+                    for c in kv.chunks_exact(2) {
+                        if let Some(&l) = st.imm.get(&c[0]) { st.select.insert((v, l), c[1]); }
+                    }
+                }
+                Rhs::Alloc(REC, _) => {}
+                Rhs::Alloc(tag, fs) => {
+                    st.ctor.insert(v, (*tag, fs.len() as u16));
+                    for (i, f) in fs.iter().enumerate() { st.field.insert((v, i as u16), *f); }
+                }
                 _ => {}
             }
             let body = simp(*body, st, nvars);
@@ -461,7 +473,7 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
 
 fn is_pure_rhs(r: &Rhs) -> bool {
     match r {
-        Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Field(..) | Rhs::Select(..) => true,
+        Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Field(..) | Rhs::Select(..) | Rhs::Alloc(..) => true,
         Rhs::Prim(op, _) => !op.allocates() && !matches!(op, Op::Serve),
         _ => false,
     }

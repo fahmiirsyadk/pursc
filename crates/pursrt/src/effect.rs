@@ -133,6 +133,13 @@ pub unsafe extern "C-unwind" fn rt_ref_new_with_self(f: u64, _: u64) -> u64 {
     cell.into_raw()
 }
 
+/// A store of the cell `v` into `cell` that generated code made inline: buffers `cell` for the cycle collector.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_cycle_store(cell: u64, v: u64) -> u64 {
+    crate::cycle::candidate(cell, v);
+    UNIT
+}
+
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_ref_read(r: u64, _: u64) -> u64 {
     let v = *(r as *const u64).add(1);

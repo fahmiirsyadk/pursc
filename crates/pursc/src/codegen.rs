@@ -16,12 +16,12 @@ use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, L
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::{HashMap, HashSet};
 
-const RUNTIME: [(&str, usize); 26] = [
+const RUNTIME: [(&str, usize); 27] = [
     ("rt_alloc", 2), ("rt_free", 1), ("rt_free_raw", 1), ("rt_print", 1), ("rt_apply", 2), ("rt_copy", 1),
     ("rt_immortal", 1), ("rt_str_append", 2), ("rt_str_eq", 2), ("rt_str_cmp", 2), ("rt_show_int", 1), ("rt_show_str", 1),
     ("rt_pure_e", 1), ("rt_bind_e", 2), ("rt_until_e", 1), ("rt_while_e", 2), ("rt_for_e", 3), ("rt_log_e", 1),
     ("rt_arr_map", 2), ("rt_arr_bind", 2), ("rt_arr_concat", 2), ("rt_show_arr", 2), ("rt_arr_eq", 3), ("rt_arr_ord", 3),
-    ("rt_serve", 2 + foreign::http::SERVE_LABELS.len()), ("rt_pattern_fail", 0),
+    ("rt_serve", 2 + foreign::http::SERVE_LABELS.len()), ("rt_pattern_fail", 0), ("rt_cycle_store", 2),
 ];
 const ALLOC: usize = 0;
 const FREE: usize = 1;
@@ -49,6 +49,7 @@ const ARR_EQ: usize = 22;
 const ARR_ORD: usize = 23;
 const SERVE: usize = 24;
 const PATTERN_FAIL: usize = 25;
+const CANDIDATE: usize = 26;
 /// Entries of the record slot hints (see `field_slot`).
 const HINTS: usize = 4096;
 /// Reference count of static cells (see the runtime): high enough that it never comes down to 1.
@@ -146,10 +147,12 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let lp = b.create_block();
         let mut const_ints = HashMap::new();
         collect_const_ints(&f.body, &mut const_ints);
+        let mut allocs = HashMap::new();
+        collect_allocs(&f.body, &mut allocs);
         let mut cg = Cg {
             b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
             rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
-            joins: HashMap::new(), num_blocks: HashSet::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, conds: HashMap::new(), const_ints, resume, pads: HashMap::new(), pending: vec![],
+            joins: HashMap::new(), num_blocks: HashSet::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, conds: HashMap::new(), const_ints, allocs, resume, pads: HashMap::new(), pending: vec![],
         };
         for (k, v) in f.params.iter().enumerate() {
             let x = cg.b.block_params(entry)[k];
@@ -232,6 +235,8 @@ struct Cg<'a, 'p> {
     /// The untagged condition behind each Boolean made by a comparison or by `&&`/`||` of such Booleans.
     conds: HashMap<V, Value>,
     const_ints: HashMap<V, i64>,
+    /// The fields of each cell the function allocates, by the variable that holds it.
+    allocs: HashMap<V, Vec<V>>,
 }
 
 fn is_cold_tail(mut t: &T, funcs: &[Func]) -> bool {
@@ -241,6 +246,17 @@ fn is_cold_tail(mut t: &T, funcs: &[Func]) -> bool {
             T::Tail(Rhs::Call(g, _)) => return funcs[*g].name.contains("$cold"),
             _ => return false,
         }
+    }
+}
+
+fn collect_allocs(t: &T, out: &mut HashMap<V, Vec<V>>) {
+    match t {
+        T::Let(v, Rhs::Alloc(_, fs) | Rhs::AllocAt(_, _, fs), b) => { out.insert(*v, fs.clone()); collect_allocs(b, out) }
+        T::Let(_, Rhs::Block(bt), b) => { collect_allocs(bt, out); collect_allocs(b, out) }
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_allocs(b, out),
+        T::Tail(Rhs::Block(bt)) => collect_allocs(bt, out),
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { collect_allocs(a, out); collect_allocs(b, out) }
+        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -630,6 +646,9 @@ impl Cg<'_, '_> {
     }
 
     /// A variable's value as it is stored: untagged for Ints, tagged otherwise.
+    /// Whether `v` is never a reference-counted cell: an immediate, or an untagged Int or Number.
+    fn scalar(&self, v: V) -> bool { self.rc.scalar.contains(&v) || self.rc.raw.contains(&v) || self.rc.num_raw.contains(&v) }
+
     fn nat(&mut self, v: V) -> Value { let x = self.var(v); self.b.use_var(x) }
 
     /// A variable's value, tagged.
@@ -903,6 +922,24 @@ impl Cg<'_, '_> {
     /// whether it is an untagged Int.
     fn prim(&mut self, op: Op, a: &[V], cl: &[Owned]) -> (Value, bool) {
         match op {
+            Op::Ext(i) if foreign::ext(i).1 == "rt_ref_read" => {
+                let r = self.get(a[0]);
+                let v = self.b.ins().load(I64, F, r, 8);
+                self.inc(v);
+                (v, false)
+            }
+            Op::Ext(i) if foreign::ext(i).1 == "rt_ref_write" => {
+                let (v, r) = (self.get(a[0]), self.get(a[1]));
+                let scalar = self.scalar(a[0]);
+                if !scalar { self.inc(v); }
+                let old = self.b.ins().load(I64, F, r, 8);
+                self.b.ins().store(F, v, r, 8);
+                self.dec(old);
+                if !scalar && !self.allocs.get(&a[0]).is_some_and(|fs| fs.iter().all(|f| self.scalar(*f))) {
+                    self.if_ptr(v, |s| { s.rt(CANDIDATE, &[r, v]); });
+                }
+                (self.b.ins().iconst(I64, UNIT), false)
+            }
             Op::Add | Op::Sub | Op::Mul => {
                 let (x, y) = (self.rw(a[0]), self.rw(a[1]));
                 let n = match op { Op::Add => self.b.ins().iadd(x, y), Op::Sub => self.b.ins().isub(x, y), _ => self.b.ins().imul(x, y) };

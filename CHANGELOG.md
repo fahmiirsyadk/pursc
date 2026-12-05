@@ -7,6 +7,14 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.22: scalar replacement of fresh cells, inline Ref read and write
+
+- **Root cause.** Single-stepping one EffBench iteration: 540 instructions, of which about 157 were cycle-candidate bookkeeping (a HashSet insert or remove on every `Ref.write`, even of an Int or of a cell holding only Ints), about 230 were allocating and freeing the `{state, value}` record that `Ref.modify_` builds and immediately reads `.value` from, plus the replaced `Loop` cell, and about 65 were the out-of-line `rt_ref_read`/`rt_ref_write` calls.
+- **Scalar replacement.** In `opt`, a `Select` of a record allocated in the same function reads the field's variable directly, and a field load or constructor test of a constructor allocated there folds to the field or the known tag; an allocation left unused is removed. A recursive value's box, which is filled in place after it is made, is excluded.
+- **Inline Ref read and write.** `Effect.Ref.read`/`write` (and ST's) compile to a load, or an inc, store and dec, in generated code. A write calls the cycle collector (`rt_cycle_store`) only when the stored value is a cell that may hold other cells: an immediate, an untagged scalar, or a cell allocated here with only scalar fields cannot close a cycle. Writing an immediate no longer evicts a buffered Ref at once; the next purge releases it.
+- **EffBench:** 0.38 s → 0.21 s (median of 7 interleaved with 4.21); cells allocated under `--checked` 6,000,011 → 3,000,011, 0 live at exit. gopurs takes 0.13 s. Other benches within noise, same output.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (17/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass. All 44 corpus packages match 4.21.
+
 ## 4.21: production fixes (stack size, out-of-memory, catchable errors, ST cycles, --debug)
 
 - **Stack.** The program thread's 1 GiB stack can be set with `PURSC_STACK_SIZE` (bytes, or with a `k`/`m`/`g` suffix). When the system refuses the reservation (strict `ulimit -v`, `vm.overcommit_memory=2`), the runtime warns and retries with a quarter of the size, down to 8 MiB, instead of panicking. Under `ulimit -v 600000` a program now starts on a 256 MiB stack.
