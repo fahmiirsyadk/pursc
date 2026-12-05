@@ -313,6 +313,48 @@ extern "C" { static pursc_inline_alloc: u8; }
 #[cfg(not(test))]
 const MIN_STACK: usize = 8 << 20;
 
+/// A clear message when the program thread runs off its stack. The runtime defines `main` itself, so Rust's own
+/// handler is never installed: a guard-page hit would be a bare segfault.
+#[cfg(not(test))]
+mod overflow {
+    static mut LOW: usize = 0;
+    static mut MSG: &[u8] = b"";
+
+    /// Records the calling thread's stack and gives it an alternate stack for the handler.
+    pub unsafe fn watch(size: usize) {
+        let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+        if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 { return }
+        let (mut addr, mut len) = (std::ptr::null_mut(), 0);
+        libc::pthread_attr_getstack(&attr, &mut addr, &mut len);
+        libc::pthread_attr_destroy(&mut attr);
+        LOW = addr as usize;
+        MSG = format!("[pursc] stack overflow: the program used its whole {} MiB stack; set PURSC_STACK_SIZE to raise it\n", size >> 20).leak().as_bytes();
+        let alt = 64 << 10;
+        let sp = libc::mmap(std::ptr::null_mut(), alt, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
+        if sp == libc::MAP_FAILED { return }
+        let st = libc::stack_t { ss_sp: sp, ss_flags: 0, ss_size: alt };
+        libc::sigaltstack(&st, std::ptr::null_mut());
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handler as *const () as usize;
+        sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGSEGV, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGBUS, &sa, std::ptr::null_mut());
+    }
+
+    /// A fault within 1 MiB below the stack (its guard pages, or a frame that stepped past them) is an overflow:
+    /// say so and abort. Any other fault gets the default action when the instruction runs again.
+    unsafe extern "C" fn handler(sig: i32, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+        let at = (*info).si_addr() as usize;
+        if LOW != 0 && at < LOW + 4096 && at + (1 << 20) >= LOW {
+            libc::write(2, MSG.as_ptr() as *const libc::c_void, MSG.len());
+            libc::signal(libc::SIGABRT, libc::SIG_DFL);
+            libc::abort();
+        }
+        libc::signal(sig, libc::SIG_DFL);
+    }
+}
+
 /// A stack size in bytes, with an optional `k`, `m` or `g` suffix.
 #[cfg(not(test))]
 fn stack_size(s: &str) -> Option<usize> {
@@ -332,7 +374,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     if std::env::var_os("PURSC_STATS").is_some_and(|v| v == "2") { unsafe { LIVE = Some(HashSet::new()) } }
     let mut size = std::env::var("PURSC_STACK_SIZE").ok().and_then(|s| stack_size(&s)).unwrap_or(1 << 30);
     let t = loop {
-        match std::thread::Builder::new().stack_size(size).spawn(|| unsafe { pursc_main(); aff::drive() }) {
+        match std::thread::Builder::new().stack_size(size).spawn(move || unsafe { overflow::watch(size); pursc_main(); aff::drive() }) {
             Ok(t) => break t,
             Err(e) if size > MIN_STACK => {
                 eprintln!("[pursc] cannot reserve a {} MiB stack ({e}); trying {} MiB", size >> 20, (size / 4).max(MIN_STACK) >> 20);

@@ -7,6 +7,12 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.24: a message on stack overflow
+
+- **Cause.** The runtime defines `main` itself, so Rust's runtime setup, which installs the guard-page handler, never runs: running off the program thread's stack was a bare `Segmentation fault`.
+- **Fix.** The program thread records its stack bounds and gets a 64 KiB alternate signal stack; a SIGSEGV/SIGBUS handler treats a fault within 1 MiB below the stack (the guard pages, or a frame that stepped past them) as an overflow, prints `[pursc] stack overflow: the program used its whole N MiB stack; set PURSC_STACK_SIZE to raise it` and aborts (exit 134). The message is formatted when the thread starts, so the handler only calls `write` and `abort`. Any other fault gets the default action. Checked with a 3M-deep non-tail `sum` under `PURSC_STACK_SIZE=8m`; with the default stack it still finishes.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (17/9/1), `scripts/test.sh`, `scripts/server-test.sh` pass. All 44 corpus packages match 4.23.
+
 ## 4.23: tail recursion modulo constructor
 
 - **Root cause first.** ListOps has no non-tail recursion: its `mapL`, and Data.List's `filter`, `reverse` and `foldl`, are already tail loops that reuse cells, and pursc runs it in 0.11 s and 50 MB against gopurs's 1.9 s and 414 MB. What constructor-context recursion costs is in naively written code: `mapN f (Cons x xs) = Cons (f x) (mapN f xs)` over 3M elements took 0.33 s and 213 MB, nearly all of it stack, and segfaulted with `PURSC_STACK_SIZE=8m`.
