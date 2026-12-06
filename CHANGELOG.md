@@ -7,6 +7,11 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.42: tests without Python, fewer comments
+
+- **`scripts/stream-test.sh`:** Drops `ws-client.py` and `backpressure-client.py`. The WebSocket cases write frames through bash's `/dev/tcp`, and the HTTP ones use `curl` (`--limit-rate` for the slow reader), so the script needs only cargo, cc and curl. With `onDrain` made to run without waiting, it still fails on the truncated download.
+- **Comments:** Doc comments that restated the code they sit on, added in 4.36–4.41, are gone.
+
 ## 4.41: `onSocketDrain`
 
 - **WebSocket pacing (`crates/pursrt-ext/src/http.rs`, `lib/pursc-http`, `crates/pursc/src/foreign/http.rs`):** `onSocketDrain ws k` is `onDrain` for a socket, on the same outbox: `k` runs on a later loop turn once every message sent so far has gone to the connection, and never if the socket closes first. The Node reference, which has no WebSockets, makes it a no-op.

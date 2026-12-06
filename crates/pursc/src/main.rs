@@ -39,8 +39,6 @@ fn include_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The runtime archive for a cross `--target`: where `cargo build --release --target <triple>` puts it, beside the
-/// host `target/release/` that holds this pursc.
 fn cargo_target_runtime(triple: &str) -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let lib = exe.parent().and_then(Path::parent).map(|t| t.join(triple).join("release/libpursrt.a"));

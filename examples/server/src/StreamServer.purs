@@ -7,10 +7,6 @@ import Data.Monoid (power)
 import Effect (Effect)
 import Pursc.HTTP (BodyWriter, Reply, Request, WebSocket, acceptWebSocket, closeWebSocket, end, eventStream, onDrain, onSocketDrain, reply, sendEvent, sendText, serveReply, stream, write)
 
--- | `/events` sends three server-sent events, `/chunks` streams a plain body in pieces, and `/ws` echoes each
--- | WebSocket message back with a prefix, closing on "bye". `/download` and `/ws-download` send 256 chunks of
--- | 64 KiB at the client's pace, while `/flood` and `/ws-flood` write as many as 1024 without waiting, which overflows the send
--- | buffer of a client that doesn't keep up.
 handle :: Request -> Reply -> Effect Unit
 handle req r = case req.path of
   "/events" -> do

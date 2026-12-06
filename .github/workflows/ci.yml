@@ -137,7 +137,6 @@ jobs:
             trap - EXIT
             [ "$(grep -c "live at exit=0 " $stats)" -eq "$w" ] || { cat $stats; echo "$bin workers=$w: leak or missing stats"; exit 1; }
           }
-          # Only Linux forks workers; elsewhere the server is one process.
           for w in 1 $([ "$RUNNER_OS" = Linux ] && echo 4); do
             serve_and_check examples/server/bin/server.checked $w examples/server/bin/stats-sync-$w.txt / /work "/work?x=1"
             serve_and_check examples/server/bin/async.checked $w examples/server/bin/stats-async-$w.txt / /work /sleep /proxy /par /boom /syncboom

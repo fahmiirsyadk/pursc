@@ -3,9 +3,7 @@
 //! catch. In the cleanup phase a frame with landing pads resumes at the pad of its call site, which releases what
 //! the frame owned and calls `_Unwind_Resume` to go on. The call sites come from the frame's LSDA: a u32 count, then
 //! pairs of u32 offsets (return address, landing pad), both relative to the function's start.
-//!
-//! The same unwind tables give `Error`s their stack traces: `backtrace` walks the frames with `_Unwind_Backtrace`
-//! and names each generated one from the compiler's `pursc_frames` table, so traces work in stripped binaries.
+//! `backtrace` names frames from the compiler's `pursc_frames` table, so traces work in stripped binaries.
 use std::ffi::c_void;
 use std::os::raw::c_int;
 
@@ -25,24 +23,19 @@ extern "C" {
     fn _Unwind_Backtrace(trace: extern "C" fn(*mut c_void, *mut c_void) -> c_int, arg: *mut c_void) -> c_int;
 }
 
-/// One entry of the compiler's `pursc_frames` table: where a generated function starts, and the PureScript
-/// declaration it came from.
 #[repr(C)]
 struct Frame { start: usize, name: *const u8, len: usize }
 
-/// Generated functions by start address, sorted on the first trace.
 static mut FRAMES: Vec<(usize, &'static [u8])> = Vec::new();
 static mut TABLE: (*const Frame, usize) = (std::ptr::null(), 0);
 
-/// Frames a trace names at most, as in Node's default `Error.stackTraceLimit`.
+/// Node's default `Error.stackTraceLimit`.
 const LIMIT: usize = 10;
 
-/// Takes the compiler's table, a count followed by that many `Frame`s.
 #[cfg(not(test))]
 pub(crate) unsafe fn register(table: *const usize) { TABLE = (table.add(1) as *const Frame, *table) }
 
-/// The generated frames on the stack, innermost first, as Node's `    at name` lines. A run of frames from one
-/// declaration (its closures and local functions) is one line.
+/// A run of frames from one declaration (its closures and local functions) is one line.
 pub(crate) unsafe fn backtrace() -> Vec<u8> {
     if TABLE.1 == 0 { return vec![] }
     if FRAMES.is_empty() {

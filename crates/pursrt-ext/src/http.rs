@@ -4,12 +4,6 @@
 //! PureScript values: a request is read off the socket, turned into a record and handled there, and its response is
 //! copied out before the connection task awaits again. With `PURSC_WORKERS` > 1 the program runs as that many such
 //! servers, one per process, each with its own heap.
-//!
-//! An async handler answers through its `Reply`, an id into `RESPONDERS`, in one of three ways: a whole response; a
-//! streamed one, whose body chunks the program writes through a `BodyWriter` (an id into `WRITERS`) until it ends
-//! it; or a WebSocket, which takes over the connection after a `101` and talks through a `WebSocket` (an id into
-//! `SOCKETS`). Writers and sockets queue into the connection's `Outbox`, so writing never blocks the program; the
-//! outbox is capped at `PURSC_SEND_BUFFER` bytes, and a write past the cap drops the connection.
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Empty, Full};
@@ -48,20 +42,14 @@ type Headers = Vec<(Vec<u8>, Vec<u8>)>;
 /// Status, headers and body of a response.
 type Out = (u16, Headers, Vec<u8>);
 
-/// How a handler answered.
 enum Reply {
     Whole(Out),
-    /// Status and headers, and the chunks the program writes.
     Stream(u16, Headers, i64, Rc<RefCell<Outbox<Bytes>>>),
-    /// A WebSocket's callbacks: `open socket`, `message socket text` and `close`.
     WebSocket([Own; 3]),
 }
 
-/// A response body: whole, or the chunks of a `Reply::Stream`, sent as they are written.
 type ResBody = http_body_util::Either<Full<Bytes>, Chunks>;
 
-/// A streamed body: writer `id`'s outbox. Dropping it (the response is done or the client is gone) closes the
-/// writer.
 struct Chunks(i64, Rc<RefCell<Outbox<Bytes>>>);
 
 impl Body for Chunks {
@@ -83,24 +71,18 @@ impl Drop for Chunks {
     }
 }
 
-/// What the program has queued on a streamed body or WebSocket and its connection has not sent yet. It holds at
-/// most `PURSC_SEND_BUFFER` bytes, plus one item of any size when it is otherwise empty: a push past that empties
-/// and closes it and wakes `abort`, which drops the connection, so a client that stops reading costs bounded memory.
+/// Unsent output of a streamed body or WebSocket. Overflowing `PURSC_SEND_BUFFER` drops the connection.
 struct Outbox<T> {
     queue: VecDeque<(T, usize)>,
     bytes: usize,
-    /// No more items will come, and the sending side finishes once the queue is empty.
     ended: bool,
-    /// Closed: pushes fail and queued items are gone. With `overflow`, because the buffer passed its cap.
     closed: bool,
     overflow: bool,
     waker: Option<Waker>,
-    /// `onDrain` callbacks, run once the queue empties.
     drained: Vec<Own>,
     abort: Option<Rc<Notify>>,
 }
 
-/// The sending side found the outbox over its cap.
 struct Overflow;
 
 fn send_buffer() -> usize {
@@ -113,7 +95,6 @@ impl<T> Outbox<T> {
         Rc::new(RefCell::new(Outbox { queue: VecDeque::new(), bytes: 0, ended: false, closed: false, overflow: false, waker: None, drained: vec![], abort }))
     }
 
-    /// Queues `item` of `len` bytes; false when the outbox is closed or ended, or when `item` overflows it.
     fn push(&mut self, item: T, len: usize) -> bool {
         if self.closed || self.ended { return false }
         if !self.queue.is_empty() && self.bytes + len > send_buffer() {
@@ -133,7 +114,6 @@ impl<T> Outbox<T> {
         self.wake();
     }
 
-    /// Empties the outbox for good, dropping its items and `onDrain` callbacks.
     fn close(&mut self) {
         self.closed = true;
         self.queue.clear();
@@ -146,7 +126,6 @@ impl<T> Outbox<T> {
         if let Some(w) = self.waker.take() { w.wake() }
     }
 
-    /// The next item; `None` once ended and empty or closed. Emptying the queue schedules the `onDrain` callbacks.
     fn poll_pop(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<T>, Overflow>> {
         if self.overflow { return Poll::Ready(Err(Overflow)) }
         if let Some((item, len)) = self.queue.pop_front() {
@@ -159,14 +138,13 @@ impl<T> Outbox<T> {
         Poll::Pending
     }
 
-    /// Runs `k` once the queue is empty, now if it is already; never if the outbox closes first.
     fn on_drain(&mut self, k: Own) {
         if self.closed { return }
         if self.queue.is_empty() { run_later(vec![k]) } else { self.drained.push(k) }
     }
 }
 
-/// Runs effects `ks` on a later turn of the event loop, so a callback that writes again doesn't recurse.
+/// On a later loop turn, so a callback that writes again doesn't recurse.
 fn run_later(ks: Vec<Own>) {
     if ks.is_empty() { return }
     spawn_local(async move {
@@ -180,11 +158,8 @@ const LABELS: [u64; 8] = [label::METHOD, label::PATH, label::QUERY, label::BODY,
 /// holding the connection's sender when it waits for the response.
 enum Responder { Open, Done(Reply), Waiting(oneshot::Sender<Reply>) }
 static mut RESPONDERS: BTreeMap<i64, Responder> = BTreeMap::new();
-/// Open streamed bodies, by `BodyWriter` id.
 static mut WRITERS: BTreeMap<i64, Rc<RefCell<Outbox<Bytes>>>> = BTreeMap::new();
-/// Open WebSockets, by `WebSocket` id.
 static mut SOCKETS: BTreeMap<i64, Rc<RefCell<Outbox<Message>>>> = BTreeMap::new();
-/// The last id given to a reply, writer or socket; they share one sequence.
 static mut NEXT_ID: i64 = 0;
 
 unsafe fn next_id() -> i64 {
@@ -323,8 +298,6 @@ fn watch(workers: usize) {
 }
 
 impl Server {
-    /// Counts a connection or WebSocket as done, and stops the server once `max` requests are answered and none
-    /// is left.
     fn close_one(&self) {
         self.open.set(self.open.get() - 1);
         if self.served.get() >= self.max && self.open.get() == 0 { self.stop.notify_one() }
@@ -358,7 +331,6 @@ async fn accept(listener: StdListener, server: Rc<Server>) {
 }
 
 /// Reads the body (capped at `server.max_body`), then answers. The request that reaches `max` closes its connection.
-/// Waking `abort` drops the connection, which a streamed body does when its client falls too far behind.
 async fn request(server: Rc<Server>, abort: Rc<Notify>, mut req: Request<Incoming>) -> Result<Response<ResBody>, Infallible> {
     let trace_on = unsafe { rt_trace_enabled() != 0 };
     let t0 = trace_on.then(std::time::Instant::now);
@@ -471,8 +443,6 @@ unsafe fn call(server: &Server, method: &str, path: &str, query: &str, headers: 
     out
 }
 
-/// Runs the handler with the request's `Reply`. A handler that answers before it returns gives its reply
-/// directly; otherwise the reply comes later, and the connection waits for it.
 unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, headers: &hyper::HeaderMap, body: &[u8]) -> Result<Reply, (i64, oneshot::Receiver<Reply>)> {
     let req = request_record(method, path, query, headers, body);
     let id = next_id();
@@ -497,7 +467,6 @@ unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, hea
     }
 }
 
-/// Answers request `id` with `reply`, unless it was answered already or its connection is gone.
 unsafe fn settle(id: i64, reply: Reply) {
     match RESPONDERS.remove(&id) {
         Some(Responder::Open) => { RESPONDERS.insert(id, Responder::Done(reply)); }
@@ -507,7 +476,6 @@ unsafe fn settle(id: i64, reply: Reply) {
     }
 }
 
-/// Closes the writer of a streamed reply that no connection will send, so its writes fail.
 unsafe fn close_unsent(reply: Reply) {
     if let Reply::Stream(_, _, w, outbox) = reply {
         outbox.borrow_mut().close();
@@ -517,7 +485,6 @@ unsafe fn close_unsent(reply: Reply) {
 
 fn id_of(v: u64) -> i64 { v as i64 >> 1 }
 
-/// `reply r res`: answers with the whole response `res`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_reply(r: u64, res: u64) -> u64 { effect(reply_code, &[r, res]) }
 
@@ -526,7 +493,6 @@ extern "C-unwind" fn reply_code(f: u64, _: u64) -> u64 {
     UNIT
 }
 
-/// `stream r status headers`: answers with a streamed body and gives its `BodyWriter`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_stream(r: u64, status: u64, headers: u64) -> u64 { effect(stream_code, &[r, status, headers]) }
 
@@ -540,8 +506,6 @@ extern "C-unwind" fn stream_code(f: u64, _: u64) -> u64 {
     }
 }
 
-/// `write w chunk`: queues a chunk of the body; false once the client is gone, the body has ended, or the chunk
-/// overflowed the send buffer, which drops the connection.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_write(w: u64, chunk: u64) -> u64 { effect(write_code, &[w, chunk]) }
 
@@ -555,7 +519,6 @@ extern "C-unwind" fn write_code(f: u64, _: u64) -> u64 {
     }
 }
 
-/// `end w`: ends the body, which completes the response.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_end(w: u64) -> u64 { effect(end_code, &[w]) }
 
@@ -566,7 +529,6 @@ extern "C-unwind" fn end_code(f: u64, _: u64) -> u64 {
     UNIT
 }
 
-/// `onDrain w k`: runs `k` once every chunk written so far has gone to the connection.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_on_drain(w: u64, k: u64) -> u64 { effect(on_drain_code, &[w, k]) }
 
@@ -577,7 +539,6 @@ extern "C-unwind" fn on_drain_code(f: u64, _: u64) -> u64 {
     UNIT
 }
 
-/// `acceptWebSocket r open message close`: answers a WebSocket upgrade request with `101`, then runs the socket.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_accept_websocket(r: u64, open: u64, message: u64, close: u64) -> u64 {
     effect(accept_websocket_code, &[r, open, message, close])
@@ -588,8 +549,6 @@ extern "C-unwind" fn accept_websocket_code(f: u64, _: u64) -> u64 {
     UNIT
 }
 
-/// `sendText ws text`: queues a text message; false once the socket is closed, or when the message overflowed the
-/// send buffer, which drops the connection.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_ws_send(ws: u64, text: u64) -> u64 { effect(ws_send_code, &[ws, text]) }
 
@@ -601,7 +560,6 @@ extern "C-unwind" fn ws_send_code(f: u64, _: u64) -> u64 {
     }
 }
 
-/// `onSocketDrain ws k`: runs `k` once every message sent so far has gone to the connection.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_ws_on_drain(ws: u64, k: u64) -> u64 { effect(ws_on_drain_code, &[ws, k]) }
 
@@ -612,7 +570,6 @@ extern "C-unwind" fn ws_on_drain_code(f: u64, _: u64) -> u64 {
     UNIT
 }
 
-/// `closeWebSocket ws`: starts the closing handshake; `close` runs once it is done.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_ws_close(ws: u64) -> u64 { effect(ws_close_code, &[ws]) }
 
@@ -623,11 +580,7 @@ extern "C-unwind" fn ws_close_code(f: u64, _: u64) -> u64 {
     UNIT
 }
 
-/// Runs an accepted WebSocket: `open` with its id once upgraded, `message` for each text (or UTF-8 decoded binary)
-/// message, and `close` when either side closes it. Pings are answered by tungstenite. Incoming messages are capped
-/// at `max_message` bytes, and a larger one closes the socket. A client that falls `PURSC_SEND_BUFFER` bytes behind
-/// is dropped without a closing handshake. The server counts the socket as an open connection, so
-/// `PURSC_MAX_REQUESTS` waits for it.
+/// An overflowed outbox drops the socket without a closing handshake, since the client isn't reading.
 async fn websocket(on: OnUpgrade, [open, message, close]: [Own; 3], max_message: usize) {
     let Ok(io) = on.await else { return };
     let config = WebSocketConfig::default().max_message_size(Some(max_message)).max_frame_size(Some(max_message));
@@ -669,8 +622,7 @@ async fn websocket(on: OnUpgrade, [open, message, close]: [Own; 3], max_message:
     }
 }
 
-/// Runs the effect `f a..` for a borrowed callback `f` and owned arguments. A throw is dropped, so a failing
-/// callback ends neither the connection nor the worker.
+/// A throw is dropped, so a failing callback doesn't end the worker.
 unsafe fn run_callback(f: u64, args: &[u64]) {
     inc(f);
     let mut v = f;
@@ -692,13 +644,11 @@ unsafe fn response(res: u64) -> Out {
     (id_of(field(res, st)) as u16, header_list(field(res, hs)), utf8(field(res, b)).to_vec())
 }
 
-/// The name and value of each `Header` record in a borrowed array.
 unsafe fn header_list(hs: u64) -> Headers {
     let [.., nm, vl] = LABELS;
     elems(hs).iter().map(|&h| (utf8(field(h, nm)).to_vec(), utf8(field(h, vl)).to_vec())).collect()
 }
 
-/// A response's status line and headers; `close` asks the client to close the connection after it.
 fn head(status: u16, headers: Headers, close: bool) -> hyper::http::response::Builder {
     let mut b = Response::builder().status(status);
     for (k, v) in headers { b = b.header(k, v) }

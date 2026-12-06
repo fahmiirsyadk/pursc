@@ -1,7 +1,5 @@
-//! `Pursc.HTTP`: the synchronous server, the `Reply` server with its streamed bodies and WebSockets, and the
-//! pooled `fetchText` and `fetch` clients (pursrt-ext's http.rs). The
-//! labels of the request and response records are registered in the registry, so the runtime builds and reads them
-//! without a label table.
+//! `Pursc.HTTP` (pursrt-ext's http.rs). The labels of the request and response records are registered in the
+//! registry, so the runtime builds and reads them without a label table.
 use super::{rt, Foreign, Fx};
 use crate::ir::Op;
 

@@ -74,8 +74,7 @@ pub(crate) fn static_str_bytes(s: &[u16]) -> Vec<u8> {
 }
 
 /// `inline_alloc`: pop/push the runtime free lists in generated code (fast). Off routes every
-/// allocation and free through the runtime, which keeps exact counts for leak checking. `target` is a target
-/// triple such as `aarch64-unknown-linux-gnu`; `None` compiles for the host.
+/// allocation and free through the runtime, which keeps exact counts for leak checking. `target: None` is the host.
 pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool, target: Option<&str>) -> Result<Vec<u8>> {
     let mut flags = settings::builder();
     flags.set("opt_level", "speed")?;

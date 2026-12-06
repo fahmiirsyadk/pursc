@@ -44,7 +44,6 @@ pub(crate) unsafe fn uncaught(msg: &[u8]) -> ! {
     std::process::exit(1)
 }
 
-/// Ends the process for an `Error` nothing caught: its message, then its stack trace when it has one.
 pub(crate) unsafe fn uncaught_error(e: u64) -> ! {
     let stack = utf8(*(e as *const u64).add(2));
     if stack.is_empty() { uncaught(&utf8(*(e as *const u64).add(1))) }
@@ -292,7 +291,6 @@ pub unsafe extern "C-unwind" fn rt_pattern_fail() -> u64 {
     throw(e)
 }
 
-/// `show`: the first line of Node's `err.stack`, the name and message. The frames are only in `stack`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_show_error(e: u64) -> u64 { new_str(&[b"Error: ", &utf8(*(e as *const u64).add(1))]) }
 
@@ -325,7 +323,6 @@ pub unsafe extern "C-unwind" fn rt_catch_exception(h: u64, e: u64, _: u64) -> u6
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_exception_name(_: u64) -> u64 { new_str(&[b"Error"]) }
 
-/// `stack`: the name and message, then the frames where the error was made, as Node writes `err.stack`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_exception_stack(just: u64, _: u64, e: u64) -> u64 {
     let stack = utf8(*(e as *const u64).add(2));

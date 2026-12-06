@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# Builds examples/server's StreamServer (Pursc.HTTP's Reply API) as a --checked binary and serves it with
-# PURSC_MAX_REQUESTS=8: a server-sent event stream, a chunked body, a WebSocket echo session, and the
-# backpressure cases with a 256 KiB send buffer and a 1 MiB message cap: a paced download and a paced WebSocket
-# stream to slow readers must arrive whole, an eager flood and a WebSocket flood to clients that read nothing must be cut off, and an
-# oversized WebSocket message must close its socket. The server must exit by itself once the last connection
-# closes, with 0 live cells.
-# Needs: cargo, cc, curl and python3.
+# StreamServer's Reply API and backpressure, with a 256 KiB send buffer and a 1 MiB message cap. The server must
+# exit once its 8 requests are done, with 0 live cells. Needs: cargo, cc and curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release -q
@@ -13,20 +8,56 @@ cargo build --release -q
 mkdir -p examples/server/bin
 target/release/pursc examples/server/output/StreamServer/corefn.json -o examples/server/bin/stream.checked --checked
 stats=examples/server/bin/stats-stream.txt
+out=examples/server/bin/stream-out
 PURSC_WORKERS=1 PURSC_MAX_REQUESTS=8 PURSC_SEND_BUFFER=262144 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/stream.checked 2> $stats &
 pid=$!
 trap "kill $pid 2>/dev/null || true" EXIT
 for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2> /dev/null && break; sleep 0.1; done
+
+fail() { echo "$1"; exit 1; }
+upgrade() {
+  exec 3<>/dev/tcp/127.0.0.1/8080
+  printf 'GET %s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n' "$1" >&3
+}
+read_all() {
+  rm -f $out.timeout
+  cat <&3 > $out & local c=$!
+  (sleep 20; kill $c 2> /dev/null && touch $out.timeout) & local w=$!
+  wait $c || true
+  kill $w 2> /dev/null || true
+  exec 3<&-
+}
+size() { wc -c < $out | tr -d ' '; }
+ends_with_close() { [ "$(tail -c 2 $out | od -An -tx1 | tr -d ' \n')" = 8800 ]; }
+
 events=$(curl -s http://127.0.0.1:8080/events)
-[ "$events" = "$(printf 'event: tick\ndata: one\n\nevent: tick\ndata: two\n\nevent: tick\ndata: three\n\ndata: multi\ndata: line')" ] || { echo "/events: $events"; exit 1; }
-[ "$(curl -s http://127.0.0.1:8080/chunks)" = abc ] || { echo "/chunks differs"; exit 1; }
-ws=$(python3 scripts/ws-client.py hi bye)
-[ "$ws" = "$(printf "HTTP/1.1 101 Switching Protocols\n(1, b'hello')\n(1, b'echo: hi')\n(8, b'')")" ] || { echo "/ws: $ws"; exit 1; }
-for mode in "download 16777216" "flood cut off" "ws-download 256 messages, close=True" "ws-flood dropped" "ws-big closed"; do
-  got=$(python3 scripts/backpressure-client.py ${mode%% *})
-  [ "$got" = "${mode#* }" ] || { echo "${mode%% *}: $got"; exit 1; }
-done
+[ "$events" = "$(printf 'event: tick\ndata: one\n\nevent: tick\ndata: two\n\nevent: tick\ndata: three\n\ndata: multi\ndata: line')" ] || fail "/events: $events"
+[ "$(curl -s http://127.0.0.1:8080/chunks)" = abc ] || fail "/chunks differs"
+
+upgrade /ws
+printf '\x81\x82\0\0\0\0hi\x81\x83\0\0\0\0bye' >&3
+read_all
+[ "$(tail -c 19 $out | od -An -tx1)" = "$(printf '\x81\x05hello\x81\x08echo: hi\x88\x00' | od -An -tx1)" ] || fail "/ws echo differs"
+
+[ "$(curl -s --limit-rate 4M http://127.0.0.1:8080/download | wc -c | tr -d ' ')" = 16777216 ] || fail "/download was cut off"
+[ "$(curl -s http://127.0.0.1:8080/flood | wc -c | tr -d ' ')" -lt 67108864 ] || fail "/flood was not cut off"
+
+upgrade /ws-download
+sleep 1
+read_all
+ends_with_close && [ "$(size)" -gt $((256 * 65546)) ] || fail "/ws-download was cut off after $(size) bytes"
+
+upgrade /ws-flood
+sleep 1
+read_all
+! ends_with_close && [ "$(size)" -lt $((1024 * 65546)) ] || fail "/ws-flood was not dropped"
+
+upgrade /ws
+{ printf '\x81\xff\0\0\0\0\0\x20\0\0\0\0\0\0'; head -c 2097152 /dev/zero; } >&3 2> /dev/null || true
+read_all
+[ ! -e $out.timeout ] || fail "an oversized message did not close its socket"
+
 wait $pid
 trap - EXIT
-grep -q "live at exit=0 " $stats || { cat $stats; echo "stream server leaked"; exit 1; }
+grep -q "live at exit=0 " $stats || { cat $stats; fail "stream server leaked"; }
 echo "ok: streamed bodies, WebSockets and backpressure work, no leaked cells"

@@ -1,7 +1,5 @@
-//! Packages that ship inside pursc: the PureScript side of runtime libraries (`pursc-http`, `pursc-io`), whose
-//! foreign functions only pursc's runtime implements. A project depends on one by name, as on a registry package.
-//! It resolves ahead of the package set and is written to the cache under a version that carries a hash of its
-//! files, so one pursc build never reuses another's copy.
+//! Packages that ship inside pursc (`pursc-http`, `pursc-io`). Their cached version carries a hash of their files,
+//! so one pursc build never reuses another's copy.
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -9,7 +7,6 @@ use std::{fs, path::Path};
 
 pub struct Builtin {
     pub name: &'static str,
-    /// `spago.yaml`, then the sources, as paths relative to the package root.
     files: &'static [(&'static str, &'static str)],
 }
 
@@ -27,7 +24,6 @@ const PACKAGES: &[Builtin] = &[
 pub fn get(name: &str) -> Option<&'static Builtin> { PACKAGES.iter().find(|b| b.name == name) }
 
 impl Builtin {
-    /// The sha256 of the package's paths and contents, as lowercase hex.
     pub fn sha256(&self) -> String {
         let mut h = Sha256::new();
         for (path, text) in self.files {
@@ -39,10 +35,8 @@ impl Builtin {
         super::hex(&h.finalize())
     }
 
-    /// pursc's own version, with the first 12 hex digits of `sha256` as build metadata.
     pub fn version(&self) -> String { format!("{}+{}", env!("CARGO_PKG_VERSION"), &self.sha256()[..12]) }
 
-    /// The packages its `spago.yaml` depends on, all from the package set.
     pub fn dependencies(&self) -> Vec<String> {
         #[derive(Deserialize)]
         struct Doc { package: Package }
@@ -52,7 +46,6 @@ impl Builtin {
         doc.package.dependencies
     }
 
-    /// Writes the package to `dir` unless it is there already.
     pub fn unpack(&self, dir: &Path) -> Result<()> {
         if dir.exists() { return Ok(()) }
         let stage = dir.with_extension(format!("{}.stage", std::process::id()));

@@ -147,12 +147,9 @@ struct Lw {
     used_user_libs: BTreeSet<usize>,
     /// The Effect op (`bindE`, `pureE`) each global checked so far resolves to.
     binds: HashMap<String, Option<Op>>,
-    /// The PureScript declaration each function came from, by function index, for stack traces.
     origins: HashMap<usize, String>,
 }
 
-/// The declaration a lowering key names: `Data.Array.foo` for its specializations (`foo<..>`, `foo$ov1`), and
-/// nothing for the lowerer's own floated helpers (`$float3`).
 fn declaration(k: &str) -> &str { &k[..k.find(['$', '<']).unwrap_or(k.len())] }
 
 /// Lowers the program whose entry is `main` of the last module (modules come dependencies first).
@@ -307,8 +304,6 @@ impl Lw {
         es.iter().map(|e| self.val(e, env, b)).collect()
     }
 
-    /// Names `k`'s declaration as the origin of the functions from `start` on that have none yet: the closures and
-    /// local functions lowered inside it. Top-level functions reserved meanwhile get their own when drained.
     fn attribute(&mut self, start: usize, k: &str) {
         let k = declaration(k);
         if k.is_empty() { return }

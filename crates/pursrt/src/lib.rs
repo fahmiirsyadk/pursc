@@ -491,7 +491,6 @@ mod overflow {
     static mut LOW: usize = 0;
     static mut MSG: &[u8] = b"";
 
-    /// The lowest address of the calling thread's stack.
     #[cfg(target_os = "macos")]
     unsafe fn stack_low() -> Option<usize> {
         let t = libc::pthread_self();
