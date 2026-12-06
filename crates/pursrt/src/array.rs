@@ -213,9 +213,8 @@ pub unsafe extern "C-unwind" fn rt_arr_index(just: u64, nothing: u64, xs: u64, i
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_find_map(nothing: u64, is_just: u64, f: u64, xs: u64) -> u64 {
     for &x in elems(xs) {
-        let r = apply1(f, x);
-        if truthy(is_just, r) { return r }
-        dec(r);
+        let r = Own(apply1(f, x));
+        if truthy(is_just, r.raw()) { return r.into_raw() }
     }
     none(nothing)
 }

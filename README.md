@@ -1,33 +1,33 @@
 # pursc
 
-`pursc` compiles PureScript CoreFn directly into small, fast native binaries using [Cranelift](https://cranelift.dev/) (or `--llvm` via `clang -O3`) and Perceus reference counting — no generated Rust intermediate code, no tracing GC, and no Node.js or `spago` runtime dependency.
+`pursc` compiles PureScript directly into small, fast native binaries — no tracing garbage collector, no generated Rust intermediate code, and no Node.js or `spago` runtime dependency.
 
 ## Features
 
-- **Fast native codegen:** Cranelift default backend and `--llvm` (`clang -O3`) backend, unboxed `Int`, monomorphic scalar record layout, IR simplification, dictionary & higher-order specialization, direct saturated calls, and TCO loops.
-- **Deterministic memory:** Perceus reference counting with in-place reuse, `mimalloc`, bounded bump-chunk reclamation, and a generational cycle collector.
+- **Small, fast native binaries:** Compiles PureScript straight to native machine code, with fast default dev builds and `--release` (LLVM `-O3`) optimization.
+- **Low memory & no GC pauses:** Memory is freed deterministically without a tracing garbage collector, keeping tail latency predictable and memory usage ~5–10× lower than Node.js.
 - **Standalone toolchain:** Downloads and manages `purs` (`0.15.16`), resolves PureScript registry package sets (`pursc.lock`), and links only modules reachable from `main`.
 - **Batteries-included runtime:** `Aff` / `ParAff`, native `argonaut-core` JSON, `Foreign.Object`, UTF-16 strings & regex, `Pursc.IO` (files & TCP with cancellation), multi-worker `Pursc.HTTP` server + `https://` client, and Node-compatible stdlib modules (`Node.FS`, `Node.Buffer`, `Node.Process`, `Node.Path`, `Node.EventEmitter`).
 - **Custom C / staticlib FFI:** Link project `.c` sources or `.a`/`.o` archives from `spago.yaml` or `--ffi` via [`include/pursc.h`](include/pursc.h).
 
 ## Benchmarks
 
-Measured on `x86_64` Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM), comparing `pursc` (Cranelift and `--llvm` with Clang 22.1.8) against Node.js v24.22.0 running `purs` JS output.
+Measured on `x86_64` Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM), comparing `pursc` (`--llvm` with Clang 22.1.8, and the default Cranelift dev backend) against Node.js v24.22.0 running `purs` JS output.
 
 ### Compute
 
 Median of 3 runs; all 8 programs match Node output with `0` leaked cells under `--checked`:
 
-| Program | Cranelift | LLVM | Node.js | Peak RSS (`pursc` / Node) |
+| Program | LLVM | Dev (Cranelift) | Node.js | Peak RSS (`pursc` / Node) |
 |---|---:|---:|---:|---:|
 | `Hello` | 0.01 s | 0.01 s | 0.14 s | 7 MB / 47 MB |
-| `Fib` | 0.06 s | 0.05 s | 0.23 s | 7 MB / 52 MB |
-| `ListOps` | 0.16 s | 0.20 s | 2.21 s | 53 MB / 448 MB |
-| `MapBench` | 0.70 s | 0.67 s | 2.62 s | 25 MB / 225 MB |
-| `RBTree` | 0.61 s | 0.57 s | 5.05 s | 49 MB / 239 MB |
+| `Fib` | 0.05 s | 0.06 s | 0.23 s | 7 MB / 52 MB |
+| `ListOps` | 0.20 s | 0.16 s | 2.21 s | 53 MB / 448 MB |
+| `MapBench` | 0.67 s | 0.70 s | 2.62 s | 25 MB / 225 MB |
+| `RBTree` | 0.57 s | 0.61 s | 5.05 s | 49 MB / 239 MB |
 | `Records` | 0.05 s | 0.05 s | 1.21 s | 7 MB / 55 MB |
-| `NumBench` | 0.12 s | 0.05 s | 0.28 s | 7 MB / 56 MB |
-| `EffBench` | 0.03 s | 0.01 s | 1.56 s | 7 MB / 60 MB |
+| `NumBench` | 0.05 s | 0.12 s | 0.28 s | 7 MB / 56 MB |
+| `EffBench` | 0.01 s | 0.03 s | 1.56 s | 7 MB / 60 MB |
 
 ### HTTP
 
@@ -58,10 +58,10 @@ target/release/pursc init hello && cd hello
 | `pursc init [dir]` | Scaffold a new PureScript project (`spago.yaml`, `src/Main.purs`, `test/Main.purs`) |
 | `pursc install` | Resolve dependencies from the package set and write `pursc.lock` |
 | `pursc check` | Type-check modules into `output/` using managed `purs` |
-| `pursc build [-o dir]` | Compile every `src/` module with `main` into `bin/` (or `-o dir`) |
-| `pursc run [-- args]` | Build and run `Main` |
-| `pursc test [-- args]` | Build and run `Test.Main` |
-| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--llvm`, `--ffi`, `--checked`, `--debug`) |
+| `pursc build [--release] [-o dir]` | Compile every `src/` module with `main` into `bin/` (`--release` uses LLVM `-O3`) |
+| `pursc run [--release] [-- args]` | Build and run `Main` |
+| `pursc test [--release] [-- args]` | Build and run `Test.Main` |
+| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--release` / `--llvm`, `--ffi`, `--checked`, `--debug`) |
 
 ## Custom Native FFI
 

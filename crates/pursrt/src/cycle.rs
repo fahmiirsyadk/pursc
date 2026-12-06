@@ -249,7 +249,9 @@ unsafe fn scan_black(s: u64) {
     BLACK_STACK.push(s);
     while let Some(p) = BLACK_STACK.pop() {
         let q = p as *mut u64;
+        let mask = raw_mask(q);
         for i in children(q) {
+            if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
             let c = *q.add(i);
             if !tracked(c) { continue }
             let n = TABLE.get_mut(c).unwrap();
@@ -274,7 +276,9 @@ unsafe fn trial_delete(include_old: bool) -> usize {
     }
     while let Some(p) = GRAY_Q.pop() {
         let q = p as *mut u64;
+        let mask = raw_mask(q);
         for i in children(q) {
+            if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
             let c = *q.add(i);
             if !tracked(c) { continue }
             TABLE.get_or_insert(c, || {
@@ -297,7 +301,9 @@ unsafe fn trial_delete(include_old: bool) -> usize {
         } else {
             TABLE.get_mut(s).unwrap().color = WHITE;
             let q = s as *mut u64;
+            let mask = raw_mask(q);
             for i in children(q) {
+                if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
                 let c = *q.add(i);
                 if tracked(c) { SCAN_Q.push(c); }
             }
@@ -317,7 +323,9 @@ unsafe fn trial_delete(include_old: bool) -> usize {
     }
     for &w in &WHITE_V {
         let q = w as *mut u64;
+        let mask = raw_mask(q);
         for i in children(q) {
+            if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
             let c = *q.add(i);
             if is_white(c) {
                 *(c as *mut u32) -= 1;

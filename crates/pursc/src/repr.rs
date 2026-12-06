@@ -11,6 +11,8 @@ pub struct Repr {
     pub vars: HashSet<V>,
     pub raw: HashSet<V>,
     pub fields: HashSet<(u16, u16, u16)>,
+    pub field_raw: HashSet<(u16, u16, u16)>,
+    pub field_num: HashSet<(u16, u16, u16)>,
     pub ret_raw: Vec<bool>,
     pub rec_scalar: HashSet<i64>,
     pub rec_shapes: Vec<Vec<i64>>,
@@ -57,6 +59,7 @@ struct Graph {
     shapes: Vec<Vec<i64>>,
     static_shapes: Vec<Option<usize>>,
     disable_rec_scalar: bool,
+    unbox_ctors: bool,
     parent: Vec<usize>,
     num_roots: Vec<usize>,
     bads: Vec<usize>,
@@ -94,7 +97,7 @@ fn collect_imms(t: &T, out: &mut HashMap<V, i64>) {
 }
 
 pub fn analyze(p: &Program) -> Repr {
-    let mut g = Graph::default();
+    let mut g = Graph { unbox_ctors: p.user_exts.is_empty(), ..Graph::default() };
     for f in &p.funcs {
         collect_imms(&f.body, &mut g.imm_vals);
     }
@@ -128,7 +131,18 @@ pub fn analyze(p: &Program) -> Repr {
         if *tag >= RESERVED { continue }
         for (i, w) in ws.iter().enumerate() {
             let k = Key::Fld(*tag, ws.len() as u16, i as u16);
-            if matches!(w, SVal::Imm(_) | SVal::Int(_)) { g.imm_src(k) } else { g.pointer_src(k) }
+            if g.unbox_ctors && *tag < 16 && ws.len() < 16 {
+                match *w {
+                    SVal::Int(_) => g.int_src(k),
+                    SVal::Imm(_) => g.imm_src(k),
+                    SVal::Ref(j) if num_static(p, j).is_some() => g.num_root_src(k),
+                    _ => g.pointer_src(k),
+                }
+            } else if matches!(w, SVal::Imm(_) | SVal::Int(_)) {
+                g.imm_src(k);
+            } else {
+                g.pointer_src(k);
+            }
             g.shape_top(k);
         }
     }
@@ -192,7 +206,17 @@ pub fn analyze(p: &Program) -> Repr {
                 if is_int(k) { r.raw.insert(v); }
                 if let Shape::One(sid) = shapes[i] { r.rec_shape.insert(v, sid); }
             }
-            Key::Fld(t, n, f) => { if !pointer[i] { r.fields.insert((t, n, f)); } }
+            Key::Fld(t, n, f) => {
+                if g.unbox_ctors && t < 16 && n < 16 && num_ok(i) {
+                    r.fields.insert((t, n, f));
+                    r.field_num.insert((t, n, f));
+                } else if !pointer[i] {
+                    r.fields.insert((t, n, f));
+                    if g.unbox_ctors && t < 16 && n < 16 && is_int(k) {
+                        r.field_raw.insert((t, n, f));
+                    }
+                }
+            }
             Key::RecFld(l) => { if !pointer[i] { r.rec_scalar.insert(l); } }
             Key::RefVal(v) => { if !pointer[i] { r.ref_scalar.insert(v); } }
             Key::Ret(_) | Key::RefRet(_) => {}
@@ -469,7 +493,13 @@ impl Graph {
                     }
                 } else {
                     if *tag < RESERVED {
-                        for (i, x) in a.iter().enumerate() { self.edge_both(Key::Var(*x), Key::Fld(*tag, a.len() as u16, i as u16)) }
+                        for (i, x) in a.iter().enumerate() {
+                            let k = Key::Fld(*tag, a.len() as u16, i as u16);
+                            self.edge_both(Key::Var(*x), k);
+                            if !self.unbox_ctors || *tag >= 16 || a.len() >= 16 {
+                                self.imm_src(k);
+                            }
+                        }
                     }
                     self.shape_top(dest);
                 }
@@ -478,7 +508,9 @@ impl Graph {
                 self.poison_ref(*x);
                 self.poison_ref_key(dest);
                 self.edge_both(Key::Fld(*tag, *nf, *i), dest);
-                self.imm_src(dest);
+                if !self.unbox_ctors || *tag >= 16 || *nf >= 16 {
+                    self.imm_src(dest);
+                }
             }
             Rhs::Select(x, k) => {
                 self.poison_ref(*x);
@@ -557,7 +589,12 @@ fn scan_rhs(r: &Rhs, g: &mut Graph) {
             if !op.num_op() { g.forbidden.extend(a.iter().copied()) }
         }
         Rhs::Block(t) => scan_uses(t, g),
-        Rhs::Clo(_, a) | Rhs::Alloc(_, a) => g.forbidden.extend(a.iter().copied()),
+        Rhs::Clo(_, a) => g.forbidden.extend(a.iter().copied()),
+        Rhs::Alloc(tag, a) => {
+            if !g.unbox_ctors || *tag >= 16 || a.len() >= 16 {
+                g.forbidden.extend(a.iter().copied());
+            }
+        }
         Rhs::AllocAt(t, _, a) => {
             g.forbidden.insert(*t);
             g.forbidden.extend(a.iter().copied());
@@ -689,5 +726,71 @@ mod tests {
         assert!(!r.ref_scalar.contains(&3) && !r.ref_scalar.contains(&10));
         assert!(!r.ref_scalar.contains(&4));
         assert!(!r.raw.contains(&6));
+    }
+
+    #[test]
+    fn unboxes_monomorphic_int_and_number_ctor_fields() {
+        let body = T::Let(
+            1,
+            Rhs::Int(42),
+            bx(T::Let(
+                2,
+                Rhs::Static(0),
+                bx(T::Let(
+                    3,
+                    Rhs::Prim(Op::NumAdd, vec![2, 2]),
+                    bx(T::Let(
+                        4,
+                        Rhs::Alloc(2, vec![1, 3]),
+                        bx(T::Let(
+                            5,
+                            Rhs::Field(4, 0, Some((2, 2))),
+                            bx(T::Let(
+                                6,
+                                Rhs::Field(4, 1, Some((2, 2))),
+                                bx(T::Let(
+                                    7,
+                                    Rhs::Prim(Op::NumAdd, vec![6, 3]),
+                                    bx(T::Let(
+                                        8,
+                                        Rhs::Alloc(3, vec![1]),
+                                        bx(T::Let(
+                                            9,
+                                            Rhs::Imm(UNIT),
+                                            bx(T::Let(
+                                                10,
+                                                Rhs::Alloc(3, vec![9]),
+                                                bx(T::Let(
+                                                    11,
+                                                    Rhs::Field(10, 0, Some((3, 1))),
+                                                    bx(T::Ret(11)),
+                                                )),
+                                            )),
+                                        )),
+                                    )),
+                                )),
+                            )),
+                        )),
+                    )),
+                )),
+            )),
+        );
+        let prog = Program {
+            funcs: vec![Func { name: "pursc_main".into(), params: vec![], body, closure: false }],
+            statics: vec![Static::Cell(NUM, vec![SVal::Imm(1.5_f64.to_bits() as i64)])],
+            ncafs: 0,
+            nvars: 12,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+        };
+        let r = analyze(&prog);
+        assert!(r.field_raw.contains(&(2, 2, 0)));
+        assert!(r.field_num.contains(&(2, 2, 1)));
+        assert!(r.raw.contains(&5));
+        assert!(r.num_raw.contains(&6));
+        assert!(!r.field_raw.contains(&(3, 1, 0)));
+        assert!(!r.field_num.contains(&(3, 1, 0)));
     }
 }

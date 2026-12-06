@@ -6,7 +6,7 @@
 use crate::eh;
 use crate::foreign;
 use crate::ir::*;
-use crate::rc::{Owned, Rc};
+use crate::rc::{FieldKind, Owned, Rc};
 use anyhow::{anyhow, Result};
 use cranelift_codegen::MachExceptionHandler;
 use cranelift_codegen::ir::{Endianness, condcodes::{FloatCC, IntCC}, types::{F64, I32, I64}, AbiParam, Block, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, TrapCode, Value};
@@ -109,10 +109,16 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
                 let mut v = header(IMMORTAL_RC, *tag, ws.len()).to_le_bytes().to_vec();
                 for (k, w) in ws.iter().enumerate() {
                     let off = 8 + 8 * k as u32;
-                    match *w {
-                        SVal::Imm(n) | SVal::Int(n) => { v.extend(n.to_le_bytes()); continue }
-                        SVal::Ref(j) => { let gv = m.declare_data_in_data(statics[j], &mut d); d.write_data_addr(off, gv, 0); }
-                        SVal::Code(f) => { let fr = m.declare_func_in_data(fns[f], &mut d); d.write_function_addr(off, fr); }
+                    let fk = rc.field_kind(*tag, ws.len() as u16, k as u16);
+                    match (fk, *w) {
+                        (FieldKind::RawInt, SVal::Int(n)) => { v.extend((((n >> 1) as i32) as i64).to_le_bytes()); continue }
+                        (FieldKind::RawNum, SVal::Ref(j)) if rc.num_statics.contains_key(&j) => {
+                            v.extend(rc.num_statics[&j].to_le_bytes());
+                            continue;
+                        }
+                        (_, SVal::Imm(n) | SVal::Int(n)) => { v.extend(n.to_le_bytes()); continue }
+                        (_, SVal::Ref(j)) => { let gv = m.declare_data_in_data(statics[j], &mut d); d.write_data_addr(off, gv, 0); }
+                        (_, SVal::Code(f)) => { let fr = m.declare_func_in_data(fns[f], &mut d); d.write_function_addr(off, fr); }
                     }
                     v.extend([0; 8]);
                 }
@@ -135,6 +141,13 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     let mut d = DataDescription::new();
     d.define(Box::new([inline_alloc as u8]));
     m.define_data(flag, &d)?;
+    let masks_id = m.declare_data("pursc_raw_masks", Linkage::Export, false, false)?;
+    let mut md = DataDescription::new();
+    md.set_align(2);
+    let mut mask_bytes = Vec::with_capacity(512);
+    for w in rc.raw_masks() { mask_bytes.extend(w.to_le_bytes()); }
+    md.define(mask_bytes.into_boxed_slice());
+    m.define_data(masks_id, &md)?;
     let free_lists = m.declare_data("FREE", Linkage::Import, true, false)?;
     let bump_data = m.declare_data("BUMP", Linkage::Import, true, false)?;
     let hints_data = m.declare_data("HINTS", Linkage::Import, true, false)?;
@@ -702,10 +715,25 @@ impl Cg<'_, '_> {
         self.b.block_params(done)[0]
     }
 
-    fn store_fields(&mut self, p: Value, args: &[V]) {
+    fn store_ctor_field(&mut self, p: Value, tag: u16, nf: u16, i: usize, arg: V) {
+        let x = match self.rc.field_kind(tag, nf, i as u16) {
+            FieldKind::RawInt => {
+                let v32 = self.rw(arg);
+                self.b.ins().sextend(I64, v32)
+            }
+            FieldKind::RawNum => {
+                debug_assert!(self.rc.num_raw.contains(&arg));
+                self.get(arg)
+            }
+            FieldKind::Tagged => self.get(arg),
+        };
+        self.b.ins().store(F, x, p, 8 + 8 * i as i32);
+    }
+
+    fn store_ctor_fields(&mut self, p: Value, tag: u16, args: &[V]) {
+        let nf = args.len() as u16;
         for (i, a) in args.iter().enumerate() {
-            let x = self.get(*a);
-            self.b.ins().store(F, x, p, 8 + 8 * i as i32);
+            self.store_ctor_field(p, tag, nf, i, *a);
         }
     }
 
@@ -810,7 +838,7 @@ impl Cg<'_, '_> {
             }
             Rhs::Alloc(tag, a) => {
                 let p = self.alloc(*tag, a.len());
-                self.store_fields(p, a);
+                self.store_ctor_fields(p, *tag, a);
                 (p, false)
             }
             Rhs::Clo(f, caps) => {
@@ -891,24 +919,32 @@ impl Cg<'_, '_> {
                     self.b.ins().store(F, hdr, tv, 0);
                 }
                 for (i, arg) in a.iter().enumerate() {
-                    let unchanged = origin.is_some_and(|(orig_cell, _)| {
-                        self.rc.field_src.get(arg) == Some(&(orig_cell, i as u16))
+                    let unchanged = origin.is_some_and(|(orig_cell, orig_tag)| {
+                        self.rc.field_kind(orig_tag, a.len() as u16, i as u16) == self.rc.field_kind(*tag, a.len() as u16, i as u16)
+                            && self.rc.field_src.get(arg) == Some(&(orig_cell, i as u16))
                     });
                     if !unchanged {
-                        let x = self.get(*arg);
-                        self.b.ins().store(F, x, tv, 8 + 8 * i as i32);
+                        self.store_ctor_field(tv, *tag, a.len() as u16, i, *arg);
                     }
                 }
                 self.b.ins().jump(done, &[tv.into()]);
                 self.b.switch_to_block(fresh);
                 let (t, nv) = (self.b.ins().iconst(I64, *tag as i64), self.b.ins().iconst(I64, a.len() as i64));
                 let p = self.rt(ALLOC, &[t, nv]);
-                self.store_fields(p, a);
+                self.store_ctor_fields(p, *tag, a);
                 self.b.ins().jump(done, &[p.into()]);
                 self.b.switch_to_block(done);
                 (self.b.block_params(done)[0], false)
             }
-            Rhs::Field(x, i, _) => { let xv = self.get(*x); (self.b.ins().load(I64, F, xv, 8 + 8 * *i as i32), false) }
+            Rhs::Field(x, i, sh) => {
+                let xv = self.get(*x);
+                let off = 8 + 8 * *i as i32;
+                if sh.is_some_and(|(tag, nf)| self.rc.field_raw.contains(&(tag, nf, *i))) {
+                    (self.b.ins().load(I32, F, xv, off), true)
+                } else {
+                    (self.b.ins().load(I64, F, xv, off), false)
+                }
+            }
             Rhs::Block(t) => self.block_val(t, num, false),
             Rhs::DropSpec { x, nf, kept, reuse, mask } => {
                 let xv = self.get(*x);

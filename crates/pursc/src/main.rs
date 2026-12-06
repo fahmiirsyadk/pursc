@@ -22,7 +22,7 @@ mod pkg;
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
-const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--debug] [--llvm] [--dump-ir] [--time] [--list-missing]";
+const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--debug] [--release] [--llvm] [--dump-ir] [--time] [--list-missing]";
 
 fn include_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![];
@@ -50,7 +50,7 @@ fn main() -> Result<()> {
             "--ffi" => ffi_paths.push(PathBuf::from(it.next().context(USAGE)?)),
             "--checked" => checked = true,
             "--debug" => debug = true,
-            "--llvm" => use_llvm = true,
+            "--release" | "--llvm" => use_llvm = true,
             "--dump-ir" => dump_ir = true,
             "--time" => time = true,
             "--list-missing" => list = true,

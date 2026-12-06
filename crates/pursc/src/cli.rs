@@ -62,15 +62,14 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     }
 }
 
-/// `--release` is accepted and changes nothing yet; `--debug` keeps symbols in the binaries; `--llvm` compiles via clang -O3. Arguments after `--`
-/// go to the program.
+/// `--release` (alias `--llvm`) compiles via LLVM (`clang -O3`); default builds use Cranelift.
+/// `--debug` keeps symbols in the binaries; arguments after `--` go to the program.
 fn parse(args: &[String]) -> Result<(Option<PathBuf>, bool, bool, Vec<String>)> {
     let (mut out, mut debug, mut llvm, mut it) = (None, false, false, args.iter());
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--release" => {}
+            "--release" | "--llvm" => llvm = true,
             "--debug" => debug = true,
-            "--llvm" => llvm = true,
             "-o" => out = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--" => return Ok((out, debug, llvm, it.cloned().collect())),
             _ => bail!("unknown argument {arg}\n{USAGE}"),

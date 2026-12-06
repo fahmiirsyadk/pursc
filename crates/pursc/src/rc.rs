@@ -38,9 +38,15 @@ impl Ctx {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SelfTailArg { Scalar, Param(usize), Owned }
+
 /// A reference a frame owns across a call that can unwind: a value to release, or a reuse token (0 or a dead cell).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owned { Ref(V), Token(V) }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind { Tagged, RawInt, RawNum }
 
 pub struct Rc {
     joins: HashMap<Jn, S>,
@@ -61,6 +67,8 @@ pub struct Rc {
     pub field_src: HashMap<V, (V, u16)>,
     nv: V,
     fields: HashSet<(u16, u16, u16)>,
+    pub field_raw: HashSet<(u16, u16, u16)>,
+    pub field_num: HashSet<(u16, u16, u16)>,
     sig: Vec<Vec<bool>>,
     pub can_throw: Vec<bool>,
     pub cleanups: Vec<HashMap<V, Vec<Owned>>>,
@@ -90,6 +98,8 @@ impl Rc {
             field_src: HashMap::new(),
             nv: nvars,
             fields: repr.fields,
+            field_raw: repr.field_raw,
+            field_num: repr.field_num,
             sig,
             can_throw,
             cleanups: vec![HashMap::new(); funcs.len()],
@@ -100,57 +110,143 @@ impl Rc {
     }
 
     /// Borrow inference. A parameter is owned when the body consumes it (passes it to an owned parameter,
-    /// stores it, returns it, or matches it, since a matched cell is reused), or when a tail call passes
-    /// to it, because a frame that is gone cannot release a borrowed argument. Everything else is borrowed:
-    /// callers keep their reference and release it after the call. Owned sets only grow, so this terminates.
+    /// stores it, returns it, or matches a cell whose arity may be reused), or when a tail call passes
+    /// a non-borrowed value to it. Self-tail calls forwarding borrowed parameters (or fields loaded from them)
+    /// stay borrowed. Owned sets only grow, so this terminates.
     fn signatures(&mut self, funcs: &[Func]) {
-        for f in funcs { self.tails(&f.body) }
+        let mut alloc_arities = Vec::with_capacity(funcs.len());
+        let mut self_tails = Vec::with_capacity(funcs.len());
+        for (i, f) in funcs.iter().enumerate() {
+            let mut arities = HashSet::new();
+            collect_alloc_arities(&f.body, &mut arities);
+            alloc_arities.push(arities);
+            let mut st = vec![];
+            let mut fp = HashMap::new();
+            self.scan_tails(i, f, &f.body, false, &mut fp, &mut st);
+            self_tails.push(st);
+        }
         loop {
-            let mut consumed = S::new();
-            for f in funcs { self.consumed(&f.body, &mut consumed) }
             let mut changed = false;
+            for (i, st) in self_tails.iter().enumerate() {
+                for &(k, src) in st {
+                    if !self.sig[i][k] {
+                        let own = match src {
+                            SelfTailArg::Scalar => false,
+                            SelfTailArg::Owned => true,
+                            SelfTailArg::Param(j) => self.sig[i][j],
+                        };
+                        if own {
+                            self.sig[i][k] = true;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            let mut consumed = S::new();
+            for (i, f) in funcs.iter().enumerate() {
+                self.consumed(&f.body, &alloc_arities[i], &mut consumed);
+            }
             for (i, f) in funcs.iter().enumerate().filter(|(_, f)| !f.closure) {
                 for (k, p) in f.params.iter().enumerate() {
-                    if !self.sig[i][k] && consumed.contains(p) { self.sig[i][k] = true; changed = true }
+                    if !self.sig[i][k] && consumed.contains(p) {
+                        self.sig[i][k] = true;
+                        changed = true;
+                    }
                 }
             }
             if !changed { return }
         }
     }
 
-    fn tails(&mut self, t: &T) {
+    fn scan_tails(
+        &mut self,
+        me: usize,
+        f: &Func,
+        t: &T,
+        in_block: bool,
+        field_parent: &mut HashMap<V, V>,
+        out: &mut Vec<(usize, SelfTailArg)>,
+    ) {
         match t {
-            T::Let(_, Rhs::Block(b), k) => { self.tails(b); self.tails(k) }
-            T::Let(_, _, k) => self.tails(k),
-            T::Tail(Rhs::Call(g, a)) => self.sig[*g] = vec![true; a.len()],
+            T::Let(v, Rhs::Field(x, _, _), k) => {
+                if !in_block {
+                    field_parent.insert(*v, *x);
+                    self.scan_tails(me, f, k, in_block, field_parent, out);
+                    field_parent.remove(v);
+                } else {
+                    self.scan_tails(me, f, k, in_block, field_parent, out);
+                }
+            }
+            T::Let(_, Rhs::Block(b), k) => {
+                let mut empty = HashMap::new();
+                self.scan_tails(me, f, b, true, &mut empty, out);
+                self.scan_tails(me, f, k, in_block, field_parent, out);
+            }
+            T::Let(_, _, k) | T::Dup(_, k) | T::Drop(_, k) | T::Cell(_, _, _, k) => {
+                self.scan_tails(me, f, k, in_block, field_parent, out);
+            }
+            T::Join(_, jb, m) => {
+                self.scan_tails(me, f, m, in_block, field_parent, out);
+                let mut empty = HashMap::new();
+                self.scan_tails(me, f, jb, in_block, &mut empty, out);
+            }
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) => {
+                self.scan_tails(me, f, a, in_block, field_parent, out);
+                self.scan_tails(me, f, b, in_block, field_parent, out);
+            }
+            T::Tail(Rhs::Block(b)) => {
+                let mut empty = HashMap::new();
+                self.scan_tails(me, f, b, in_block, &mut empty, out);
+            }
+            T::Tail(Rhs::Call(g, a)) => {
+                if in_block {
+                    // Inside a non-tail Rhs::Block, Call returns to the block's result slot rather than tail-returning.
+                } else if *g != me || f.closure {
+                    self.sig[*g] = vec![true; a.len()];
+                } else {
+                    for (k, &arg) in a.iter().enumerate() {
+                        let kind = if self.scalar.contains(&arg) || self.raw.contains(&arg) {
+                            SelfTailArg::Scalar
+                        } else {
+                            let mut cur = arg;
+                            while let Some(&p) = field_parent.get(&cur) {
+                                cur = p;
+                            }
+                            match f.params.iter().position(|&p| p == cur) {
+                                Some(j) => SelfTailArg::Param(j),
+                                None => SelfTailArg::Owned,
+                            }
+                        };
+                        out.push((k, kind));
+                    }
+                }
+            }
             T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
-            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { self.tails(a); self.tails(b) }
-            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => self.tails(b),
         }
     }
 
-    fn consumed(&mut self, t: &T, out: &mut S) {
+    fn consumed(&mut self, t: &T, alloc_arities: &HashSet<u16>, out: &mut S) {
         match t {
-            T::Let(_, r, b) => { self.consumed_rhs(r, out); self.consumed(b, out) }
-            T::Tail(r) => self.consumed_rhs(r, out),
+            T::Let(_, r, b) => { self.consumed_rhs(r, alloc_arities, out); self.consumed(b, alloc_arities, out) }
+            T::Tail(r) => self.consumed_rhs(r, alloc_arities, out),
             T::Ret(x) => { out.insert(*x); }
             T::IsCtor(x, _, nf, _, a, b) => {
-                if *nf > 0 { out.insert(*x); }
-                self.consumed(a, out);
-                self.consumed(b, out);
+                if *nf > 0 && alloc_arities.contains(nf) { out.insert(*x); }
+                self.consumed(a, alloc_arities, out);
+                self.consumed(b, alloc_arities, out);
             }
             T::Cell(x, _, nf, b) => {
-                if *nf > 0 { out.insert(*x); }
-                self.consumed(b, out);
+                if *nf > 0 && alloc_arities.contains(nf) { out.insert(*x); }
+                self.consumed(b, alloc_arities, out);
             }
-            T::If(_, a, b) | T::Join(_, a, b) => { self.consumed(a, out); self.consumed(b, out) }
+            T::If(_, a, b) | T::Join(_, a, b) => { self.consumed(a, alloc_arities, out); self.consumed(b, alloc_arities, out) }
             T::Dup(..) | T::Drop(..) | T::Jump(_) | T::Fail => {}
         }
     }
 
-    fn consumed_rhs(&mut self, r: &Rhs, out: &mut S) {
+    fn consumed_rhs(&mut self, r: &Rhs, alloc_arities: &HashSet<u16>, out: &mut S) {
         match r {
-            Rhs::Block(t) => self.consumed(t, out),
+            Rhs::Block(t) => self.consumed(t, alloc_arities, out),
             r => out.extend(self.uses(r).0),
         }
     }
@@ -160,12 +256,33 @@ impl Rc {
         (0..nf.min(64)).filter(|&i| self.fields.contains(&(tag, nf, i))).fold(0, |m, i| m | 1 << i)
     }
 
+    pub fn field_kind(&self, tag: u16, nf: u16, i: u16) -> FieldKind {
+        if self.field_raw.contains(&(tag, nf, i)) {
+            FieldKind::RawInt
+        } else if self.field_num.contains(&(tag, nf, i)) {
+            FieldKind::RawNum
+        } else {
+            FieldKind::Tagged
+        }
+    }
+
+    pub fn raw_masks(&self) -> [u16; 256] {
+        let mut masks = [0u16; 256];
+        for &(t, n, f) in self.field_raw.iter().chain(&self.field_num) {
+            if t < 16 && n < 16 && f < 16 {
+                masks[((t as usize) << 4) | (n as usize)] |= 1 << f;
+            }
+        }
+        masks
+    }
+
     pub fn func(&mut self, i: usize, f: Func) -> Func {
+        self.cur = i;
         self.lets.clear();
         collect_field_src(&f.body, &mut self.field_src);
         let owned: S = f.params.iter().copied().zip(&self.sig[i]).filter(|(_, o)| **o).map(|(p, _)| p).collect();
         let entry: Vec<Owned> = owned.iter().filter(|v| self.own(**v)).map(|v| Owned::Ref(*v)).collect();
-        let body = self.rc(f.body, owned, Ctx::default());
+        let body = self.rc(f.body, owned, Ctx::default(), false);
         Func { body: self.cleanup(i, entry, body), ..f }
     }
 
@@ -366,7 +483,7 @@ impl Rc {
         each_child(t, &mut |c| self.forget(c));
     }
 
-    fn rc(&mut self, t: T, mut owned: S, mut ctx: Ctx) -> T {
+    fn rc(&mut self, t: T, mut owned: S, mut ctx: Ctx, in_block: bool) -> T {
         match t {
             T::Let(v, Rhs::Field(x, i, sh), body) if !self.scalar.contains(&v) => {
                 ctx.parent.insert(v, x);
@@ -378,7 +495,7 @@ impl Rc {
                 for d in owned.difference(&live).copied().collect::<Vec<_>>() {
                     next.extend(self.drop_reusing(d, &live, &mut ctx, &mut body, &mut wraps));
                 }
-                let out = self.rc(body, next, ctx);
+                let out = self.rc(body, next, ctx, in_block);
                 T::Let(v, Rhs::Field(x, i, sh), bx(wraps.into_iter().rev().fold(out, |k, w| w(k))))
             }
             T::Let(v, r, body) => {
@@ -393,7 +510,7 @@ impl Rc {
                     r => self.uses(r).0,
                 };
                 let r = match r {
-                    Rhs::Block(t) => Rhs::Block(bx(self.rc(*t, cons.iter().copied().collect(), Ctx { cells: ctx.cells.clone(), ..Ctx::default() }))),
+                    Rhs::Block(t) => Rhs::Block(bx(self.rc(*t, cons.iter().copied().collect(), Ctx { cells: ctx.cells.clone(), ..Ctx::default() }, true))),
                     r => r,
                 };
                 let mut pre = Self::dups(&cons, &live, &owned);
@@ -414,7 +531,7 @@ impl Rc {
                 if !immortal {
                     if live.contains(&v) { next.insert(v); } else if !self.scalar.contains(&v) { wraps.push(Box::new(move |k| T::Drop(v, bx(k)))); }
                 }
-                let out = wraps.into_iter().rev().fold(self.rc(body, next, ctx), |k, w| w(k));
+                let out = wraps.into_iter().rev().fold(self.rc(body, next, ctx, in_block), |k, w| w(k));
                 pre.into_iter().fold(T::Let(v, r, bx(out)), |k, d| T::Dup(d, bx(k)))
             }
             T::Ret(x) => {
@@ -424,9 +541,28 @@ impl Rc {
                 let out = wraps.into_iter().rev().fold(T::Ret(x), |k, w| w(k));
                 if owned.contains(&x) { out } else { T::Dup(x, bx(out)) }
             }
+            T::Tail(Rhs::Call(g, a)) if in_block => {
+                let tmp = self.fresh();
+                if self.ret_raw[g] {
+                    self.scalar.insert(tmp);
+                    self.raw.insert(tmp);
+                }
+                if self.ret_num[g] {
+                    self.scalar.insert(tmp);
+                    self.num_raw.insert(tmp);
+                }
+                self.rc(T::Let(tmp, Rhs::Call(g, a), bx(T::Ret(tmp))), owned, ctx, in_block)
+            }
             T::Tail(mut r) => {
                 let (cons, bor) = self.uses(&r);
-                debug_assert!(bor.is_empty(), "tail rhs must not borrow operands");
+                debug_assert!(
+                    bor.is_empty() || matches!(r, Rhs::Call(g, _) if g == self.cur),
+                    "tail rhs must not borrow operands"
+                );
+                debug_assert!(
+                    bor.iter().all(|v| !self.own(*v) || (!owned.contains(v) && ctx.needed(&S::from([*v])).is_disjoint(&owned))),
+                    "self-tail borrowed arg must not be owned"
+                );
                 let live: S = cons.iter().copied().collect();
                 let reuse = match &r {
                     Rhs::Alloc(_, a) => owned.iter().copied().find(|d| !live.contains(d) && ctx.cells.get(d).map(|c| c.1) == Some(a.len() as u16)),
@@ -450,11 +586,11 @@ impl Rc {
                 let out = wraps.into_iter().rev().fold(T::Tail(r), |k, w| w(k));
                 pre.into_iter().fold(out, |k, d| T::Dup(d, bx(k)))
             }
-            T::If(c, a, b) => T::If(c, bx(self.branch(*a, &owned, ctx.clone())), bx(self.branch(*b, &owned, ctx))),
+            T::If(c, a, b) => T::If(c, bx(self.branch(*a, &owned, ctx.clone(), in_block)), bx(self.branch(*b, &owned, ctx, in_block))),
             T::IsCtor(x, tag, nf, sole, a, b) => {
                 let mut inner = ctx.clone();
                 if nf > 0 { inner.cells.insert(x, (tag, nf)); }
-                T::IsCtor(x, tag, nf, sole, bx(self.branch(*a, &owned, inner)), bx(self.branch(*b, &owned, ctx)))
+                T::IsCtor(x, tag, nf, sole, bx(self.branch(*a, &owned, inner, in_block)), bx(self.branch(*b, &owned, ctx, in_block)))
             }
             T::Cell(x, tag, nf, body) => {
                 let mut body = *body;
@@ -465,7 +601,7 @@ impl Rc {
                 for d in owned.difference(&live).copied().collect::<Vec<_>>() {
                     next.extend(self.drop_reusing(d, &live, &mut ctx, &mut body, &mut wraps));
                 }
-                let out = self.rc(body, next, ctx);
+                let out = self.rc(body, next, ctx, in_block);
                 T::Cell(x, tag, nf, bx(wraps.into_iter().rev().fold(out, |k, w| w(k))))
             }
             T::Join(j, jb, m) => {
@@ -474,8 +610,8 @@ impl Rc {
                 // Borrowed vars the join body needs become owned before the join point.
                 let promote: Vec<V> = lj.iter().filter(|f| ctx.parent.contains_key(f)).copied().collect();
                 for f in &promote { ctx.own(*f); owned.insert(*f); }
-                let jb = self.rc(*jb, lj.intersection(&owned).copied().collect(), ctx.clone());
-                let out = T::Join(j, bx(jb), bx(self.rc(*m, owned, ctx)));
+                let jb = self.rc(*jb, lj.intersection(&owned).copied().collect(), ctx.clone(), in_block);
+                let out = T::Join(j, bx(jb), bx(self.rc(*m, owned, ctx, in_block)));
                 promote.into_iter().fold(out, |k, f| T::Dup(f, bx(k)))
             }
             T::Jump(j) => {
@@ -489,14 +625,14 @@ impl Rc {
         }
     }
 
-    fn branch(&mut self, mut t: T, owned: &S, mut ctx: Ctx) -> T {
+    fn branch(&mut self, mut t: T, owned: &S, mut ctx: Ctx, in_block: bool) -> T {
         let live = self.fv(&t);
         let mut keep: S = owned.intersection(&live).copied().collect();
         let mut wraps = vec![];
         for d in owned.difference(&live).copied().collect::<Vec<_>>() {
             keep.extend(self.drop_reusing(d, &live, &mut ctx, &mut t, &mut wraps));
         }
-        let out = self.rc(t, keep, ctx);
+        let out = self.rc(t, keep, ctx, in_block);
         wraps.into_iter().rev().fold(out, |k, w| w(k))
     }
     /// Whether a call-site operation can unwind: it runs PureScript code (a call that can throw, an application, a
@@ -508,6 +644,26 @@ impl Rc {
             Rhs::Prim(op, _) => op.may_unwind(),
             _ => false,
         }
+    }
+}
+
+fn collect_alloc_arities(t: &T, out: &mut HashSet<u16>) {
+    fn rhs(r: &Rhs, out: &mut HashSet<u16>) {
+        match r {
+            Rhs::Alloc(_, a) | Rhs::AllocAt(_, _, a) => { out.insert(a.len() as u16); }
+            Rhs::Block(b) => collect_alloc_arities(b, out),
+            _ => {}
+        }
+    }
+    match t {
+        T::Let(_, r, b) => { rhs(r, out); collect_alloc_arities(b, out); }
+        T::Tail(r) => rhs(r, out),
+        T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_alloc_arities(b, out),
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
+            collect_alloc_arities(a, out);
+            collect_alloc_arities(b, out);
+        }
+        T::Ret(_) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -829,5 +985,94 @@ mod tests {
         let (m, lets) = main_lets(&funcs);
         let r = call_var(&lets);
         assert_eq!(rc.cleanups[m].get(&r).map(Vec::as_slice).unwrap_or_default(), &[] as &[Owned]);
+    }
+
+    #[test]
+    fn borrows_self_tail_read_only_tree_lookup() {
+        // f(k, node): if leaf return Imm(0); else match 6-field node, recurse on left/right, or return Alloc(1, [val])
+        let leaf_case = bx(T::Ret(3));
+        let hit_case = bx(T::Tail(Rhs::Alloc(1, vec![11])));
+        let right_case = bx(T::Tail(Rhs::Call(0, vec![1, 13])));
+        let left_case = bx(T::Tail(Rhs::Call(0, vec![1, 12])));
+        let branch_gt = bx(T::If(15, right_case, hit_case));
+        let branch_lt = bx(T::Let(15, Rhs::Prim(Op::Gt, vec![1, 10]), bx(T::If(14, left_case, branch_gt))));
+        let node_case = bx(T::Let(
+            10,
+            Rhs::Field(2, 2, Some((1, 6))),
+            bx(T::Let(
+                11,
+                Rhs::Field(2, 3, Some((1, 6))),
+                bx(T::Let(
+                    12,
+                    Rhs::Field(2, 4, Some((1, 6))),
+                    bx(T::Let(
+                        13,
+                        Rhs::Field(2, 5, Some((1, 6))),
+                        bx(T::Let(14, Rhs::Prim(Op::Lt, vec![1, 10]), branch_lt)),
+                    )),
+                )),
+            )),
+        ));
+        let body = T::Let(
+            3,
+            Rhs::Imm(1),
+            bx(T::IsCtor(2, 0, 0, false, leaf_case, node_case)),
+        );
+        let funcs = vec![
+            Func { name: "lookup".into(), params: vec![1, 2], body, closure: false },
+            Func {
+                name: "caller".into(),
+                params: vec![],
+                body: T::Let(
+                    20,
+                    Rhs::Int(5),
+                    bx(T::Let(
+                        23,
+                        Rhs::Imm(1),
+                        bx(T::Let(
+                            24,
+                            Rhs::Alloc(0, vec![20]),
+                            bx(T::Let(
+                                22,
+                                Rhs::Alloc(1, vec![20, 20, 20, 24, 23, 23]),
+                                bx(T::Let(
+                                    21,
+                                    Rhs::Alloc(1, vec![20, 20, 20, 24, 22, 23]),
+                                    bx(T::Let(
+                                        25,
+                                        Rhs::Call(0, vec![20, 21]),
+                                        bx(T::Ret(25)),
+                                    )),
+                                )),
+                            )),
+                        )),
+                    )),
+                ),
+                closure: false,
+            },
+        ];
+        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 30, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None };
+        let repr = crate::repr::analyze(&prog);
+        let mut rc = Rc::new(prog.nvars, repr, &prog.funcs);
+        assert!(!rc.sig[0][1], "node parameter should be borrowed");
+        let f0 = prog.funcs.into_iter().next().unwrap();
+        let lowered = rc.func(0, f0);
+        let mut lets = vec![];
+        lets_of(&lowered.body, &mut lets);
+        assert!(!lets.iter().any(|(_, r)| matches!(r, Rhs::DropSpec { .. })), "borrowed tree lookup must not emit DropSpec");
+    }
+
+    #[test]
+    fn owns_self_tail_param_receiving_fresh_alloc() {
+        let body = T::Let(
+            2,
+            Rhs::Alloc(0, vec![1]),
+            bx(T::Tail(Rhs::Call(0, vec![2]))),
+        );
+        let funcs = vec![Func { name: "loop_alloc".into(), params: vec![1], body, closure: false }];
+        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 4, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None };
+        let repr = crate::repr::analyze(&prog);
+        let rc = Rc::new(prog.nvars, repr, &prog.funcs);
+        assert!(rc.sig[0][0], "self-tail receiving fresh alloc must own parameter");
     }
 }

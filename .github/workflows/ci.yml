@@ -27,6 +27,7 @@ jobs:
 
       - name: Toolchain CLI smoke test (init, install, build, test, run)
         run: |
+          clang --version
           rm -rf /tmp/ci-proj
           target/release/pursc init /tmp/ci-proj
           (
@@ -35,10 +36,13 @@ jobs:
             "$GITHUB_WORKSPACE/target/release/pursc" build
             "$GITHUB_WORKSPACE/target/release/pursc" test
             "$GITHUB_WORKSPACE/target/release/pursc" run
+            "$GITHUB_WORKSPACE/target/release/pursc" build --release
+            "$GITHUB_WORKSPACE/target/release/pursc" test --release
+            "$GITHUB_WORKSPACE/target/release/pursc" run --release
           )
           rm -rf /tmp/ci-proj
 
-      - name: Example suites vs Node (normal and --checked)
+      - name: Example suites vs Node (Cranelift & LLVM, normal and --checked)
         run: |
           PURS=$(ls "$HOME/.cache/pursc/purs/"*/purs | head -1)
           compile_with_lock() {
@@ -60,25 +64,29 @@ jobs:
           mkdir -p examples/bin examples/tmp
           for m in Tests AffTests ParTests StringTests ThrowTests CycleTests; do
             (ulimit -s unlimited; node --stack-size=60000 -e "import('./examples/output/$m/index.js').then(m => m.main())") > examples/bin/expected-$m.txt
-            for mode in "" --checked; do
+            for mode in "" "--checked" "--llvm" "--llvm --checked"; do
               target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
               PURSC_STATS=1 examples/bin/$m > examples/bin/actual-$m.txt 2> examples/bin/stats-$m.txt
               diff examples/bin/expected-$m.txt examples/bin/actual-$m.txt
+              if [[ "$mode" == *--checked* ]]; then
+                grep -q "live at exit=0 " examples/bin/stats-$m.txt || { cat examples/bin/stats-$m.txt; echo "$m ($mode): leak detected"; exit 1; }
+              fi
             done
-            grep -q "live at exit=0 " examples/bin/stats-$m.txt || { cat examples/bin/stats-$m.txt; echo "$m: leak detected"; exit 1; }
           done
           m=IoTests
           rm -rf examples/tmp/io-test
           (cd examples && ulimit -s unlimited && printf 'from stdin\n' | node --stack-size=60000 -e "import('./output/$m/index.js').then(x => x.main())") > examples/bin/expected-$m.txt 2> examples/bin/expected-$m.err
-          for mode in "" --checked; do
+          for mode in "" "--checked" "--llvm" "--llvm --checked"; do
             rm -rf examples/tmp/io-test
             target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
             (cd examples && printf 'from stdin\n' | PURSC_STATS=1 ../examples/bin/$m) > examples/bin/actual-$m.txt 2> examples/bin/stats-$m.txt
             diff examples/bin/expected-$m.txt examples/bin/actual-$m.txt
             grep -v '^\[pursc\] pid=' examples/bin/stats-$m.txt > examples/bin/actual-$m.err
             diff examples/bin/expected-$m.err examples/bin/actual-$m.err
+            if [[ "$mode" == *--checked* ]]; then
+              grep -q "live at exit=0 " examples/bin/stats-$m.txt || { cat examples/bin/stats-$m.txt; echo "$m ($mode): leak detected"; exit 1; }
+            fi
           done
-          grep -q "live at exit=0 " examples/bin/stats-$m.txt || { cat examples/bin/stats-$m.txt; echo "$m: leak detected"; exit 1; }
 
       - name: HTTP server suites (1 and 4 workers, --checked)
         run: |

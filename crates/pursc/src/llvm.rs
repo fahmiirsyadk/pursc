@@ -8,7 +8,7 @@ use crate::codegen::{
 };
 use crate::foreign;
 use crate::ir::*;
-use crate::rc::{Owned, Rc};
+use crate::rc::{FieldKind, Owned, Rc};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -34,17 +34,23 @@ fn llvm_params(n: usize) -> String {
     (0..n).map(|_| "i64").collect::<Vec<_>>().join(", ")
 }
 
-fn is_nounwind_rt(sym_name: &str) -> bool {
-    matches!(
-        sym_name,
-        "rt_alloc" | "rt_free" | "rt_free_raw" | "rt_copy" | "rt_immortal" | "rt_cycle_store"
-    )
+fn rt_decl_attrs(sym_name: &str, inline_alloc: bool) -> &'static str {
+    match sym_name {
+        "rt_pattern_fail" => " cold noreturn",
+        "rt_free" | "rt_free_raw" | "rt_copy" => " cold nounwind",
+        "rt_alloc" => if inline_alloc { " cold nounwind" } else { " nounwind" },
+        "rt_immortal" | "rt_cycle_store" => " nounwind",
+        "rt_throw_exception" => " cold",
+        _ => "",
+    }
 }
 
 pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
     let mut out = String::with_capacity(64 * 1024);
     let _ = writeln!(out, "; ModuleID = 'pursc'");
     let _ = writeln!(out, "@pursc_inline_alloc = global i8 {}, align 1", u8::from(inline_alloc));
+    let masks: Vec<String> = rc.raw_masks().iter().map(|m| format!("i16 {}", *m as i16)).collect();
+    let _ = writeln!(out, "@pursc_raw_masks = constant [256 x i16] [{}], align 2", masks.join(", "));
     let _ = writeln!(out, "@FREE = external global [16 x i64]");
     let _ = writeln!(out, "@BUMP = external global [2 x i64]");
     let _ = writeln!(out, "@HINTS = external global [{HINTS} x i64]");
@@ -62,13 +68,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
         if !declared.insert(name) {
             continue;
         }
-        let attrs = if name == "rt_pattern_fail" {
-            " noreturn"
-        } else if is_nounwind_rt(name) {
-            " nounwind"
-        } else {
-            ""
-        };
+        let attrs = rt_decl_attrs(name, inline_alloc);
         let _ = writeln!(out, "declare i64 {}({}){attrs}", sym(name), llvm_params(arity));
     }
 
@@ -101,13 +101,18 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
             Static::Cell(tag, ws) => {
                 let mut words = Vec::with_capacity(1 + ws.len());
                 words.push(format!("i64 {}", header(IMMORTAL_RC, *tag, ws.len()) as i64));
-                for w in ws {
-                    match *w {
-                        SVal::Imm(n) | SVal::Int(n) => words.push(format!("i64 {n}")),
-                        SVal::Ref(j) => {
+                for (k, w) in ws.iter().enumerate() {
+                    let fk = rc.field_kind(*tag, ws.len() as u16, k as u16);
+                    match (fk, *w) {
+                        (FieldKind::RawInt, SVal::Int(n)) => words.push(format!("i64 {}", ((n >> 1) as i32) as i64)),
+                        (FieldKind::RawNum, SVal::Ref(j)) if rc.num_statics.contains_key(&j) => {
+                            words.push(format!("i64 {}", rc.num_statics[&j]));
+                        }
+                        (_, SVal::Imm(n) | SVal::Int(n)) => words.push(format!("i64 {n}")),
+                        (_, SVal::Ref(j)) => {
                             words.push(format!("i64 ptrtoint (ptr @pursc_static{j} to i64)"));
                         }
-                        SVal::Code(f) => {
+                        (_, SVal::Code(f)) => {
                             let fn_sym = sym(&p.funcs[f].name);
                             words.push(format!("i64 ptrtoint (ptr {fn_sym} to i64)"));
                         }
@@ -665,9 +670,9 @@ impl LlvmCg<'_> {
             let p = s.ptr_of(x);
             let rc = s.tmp();
             let rc1 = s.tmp();
-            let _ = writeln!(s.body, "  {rc} = load i32, ptr {p}");
+            let _ = writeln!(s.body, "  {rc} = load i32, ptr {p}, align 4");
             let _ = writeln!(s.body, "  {rc1} = add i32 {rc}, 1");
-            let _ = writeln!(s.body, "  store i32 {rc1}, ptr {p}");
+            let _ = writeln!(s.body, "  store i32 {rc1}, ptr {p}, align 4");
         });
     }
 
@@ -677,7 +682,7 @@ impl LlvmCg<'_> {
             let rc = s.tmp();
             let one = s.tmp();
             let (bf, bd, done) = (s.blk("free"), s.blk("dec"), s.blk("ddone"));
-            let _ = writeln!(s.body, "  {rc} = load i32, ptr {p}");
+            let _ = writeln!(s.body, "  {rc} = load i32, ptr {p}, align 4");
             let _ = writeln!(s.body, "  {one} = icmp eq i32 {rc}, 1");
             s.brif(&one, &bf, &bd, Prof::Unlikely);
             s.label(&bf);
@@ -686,7 +691,7 @@ impl LlvmCg<'_> {
             s.label(&bd);
             let rc1 = s.tmp();
             let _ = writeln!(s.body, "  {rc1} = add i32 {rc}, -1");
-            let _ = writeln!(s.body, "  store i32 {rc1}, ptr {p}");
+            let _ = writeln!(s.body, "  store i32 {rc1}, ptr {p}, align 4");
             s.br(&done);
             s.label(&done);
         });
@@ -812,6 +817,12 @@ impl LlvmCg<'_> {
                 let xs = self.call_vals(args, &want);
                 let cc = if self.fastcc[*f] { "fastcc " } else { "" };
                 let res = self.call_sym(&self.funcs[*f].name, &xs, true, cc);
+                let _ = writeln!(self.body, "  ret i64 {res}");
+                self.terminated = true;
+            }
+            T::Tail(Rhs::Apply(f, x)) if k.is_none() && !self.rc.ret_raw[self.me] => {
+                let (fv, xv) = (self.get(*f), self.get(*x));
+                let res = self.call_sym(self.rt_syms[APPLY].0, &[fv, xv], true, "");
                 let _ = writeln!(self.body, "  ret i64 {res}");
                 self.terminated = true;
             }
@@ -1051,10 +1062,27 @@ impl LlvmCg<'_> {
         self.rt(FREE_RAW, &[x.to_string()]);
     }
 
-    fn store_fields(&mut self, p: &str, args: &[V]) {
+    fn store_ctor_field(&mut self, p: &str, tag: u16, nf: u16, i: usize, arg: V) {
+        let x = match self.rc.field_kind(tag, nf, i as u16) {
+            FieldKind::RawInt => {
+                let v32 = self.rw(arg);
+                let x = self.tmp();
+                let _ = writeln!(self.body, "  {x} = sext i32 {v32} to i64");
+                x
+            }
+            FieldKind::RawNum => {
+                debug_assert!(self.rc.num_raw.contains(&arg));
+                self.get(arg)
+            }
+            FieldKind::Tagged => self.get(arg),
+        };
+        self.store_at(p, 8 + 8 * i as i32, "i64", &x);
+    }
+
+    fn store_ctor_fields(&mut self, p: &str, tag: u16, args: &[V]) {
+        let nf = args.len() as u16;
         for (i, &a) in args.iter().enumerate() {
-            let x = self.get(a);
-            self.store_at(p, 8 + 8 * i as i32, "i64", &x);
+            self.store_ctor_field(p, tag, nf, i, a);
         }
     }
 
@@ -1211,7 +1239,7 @@ impl LlvmCg<'_> {
             }
             Rhs::Alloc(tag, a) => {
                 let p = self.alloc(*tag, a.len());
-                self.store_fields(&p, a);
+                self.store_ctor_fields(&p, *tag, a);
                 (p, false)
             }
             Rhs::Clo(f, caps) => {
@@ -1304,12 +1332,12 @@ impl LlvmCg<'_> {
                     self.store_at(&tv, 0, "i64", &hdr.to_string());
                 }
                 for (i, &arg) in a.iter().enumerate() {
-                    let unchanged = origin.is_some_and(|(orig_cell, _)| {
-                        self.rc.field_src.get(&arg) == Some(&(orig_cell, i as u16))
+                    let unchanged = origin.is_some_and(|(orig_cell, orig_tag)| {
+                        self.rc.field_kind(orig_tag, a.len() as u16, i as u16) == self.rc.field_kind(*tag, a.len() as u16, i as u16)
+                            && self.rc.field_src.get(&arg) == Some(&(orig_cell, i as u16))
                     });
                     if !unchanged {
-                        let x = self.get(arg);
-                        self.store_at(&tv, 8 + 8 * i as i32, "i64", &x);
+                        self.store_ctor_field(&tv, *tag, a.len() as u16, i, arg);
                     }
                 }
                 let _ = writeln!(self.body, "  store i64 {tv}, ptr {slot}");
@@ -1317,7 +1345,7 @@ impl LlvmCg<'_> {
 
                 self.label(&fresh);
                 let p = self.rt(ALLOC, &[tag.to_string(), a.len().to_string()]);
-                self.store_fields(&p, a);
+                self.store_ctor_fields(&p, *tag, a);
                 let _ = writeln!(self.body, "  store i64 {p}, ptr {slot}");
                 self.br(&done);
 
@@ -1326,9 +1354,14 @@ impl LlvmCg<'_> {
                 let _ = writeln!(self.body, "  {r} = load i64, ptr {slot}");
                 (r, false)
             }
-            Rhs::Field(x, i, _) => {
+            Rhs::Field(x, i, sh) => {
                 let xv = self.get(*x);
-                (self.load_at(&xv, 8 + 8 * *i as i32, "i64"), false)
+                let off = 8 + 8 * *i as i32;
+                if sh.is_some_and(|(tag, nf)| self.rc.field_raw.contains(&(tag, nf, *i))) {
+                    (self.load_at(&xv, off, "i32"), true)
+                } else {
+                    (self.load_at(&xv, off, "i64"), false)
+                }
             }
             Rhs::Block(t) => self.block_val(t, num, false),
             Rhs::DropSpec { x, nf, kept, reuse, mask } => {
@@ -1819,6 +1852,7 @@ mod tests {
         };
         let ll = emit(&prog, &rc, true).unwrap();
         assert!(ll.contains("@pursc_inline_alloc = global i8 1"));
+        assert!(ll.contains("@pursc_raw_masks = constant [256 x i16]"));
         assert!(ll.contains("@BUMP = external global [2 x i64]"));
         assert!(ll.contains("declare i32 @rust_eh_personality(...)"));
         assert!(ll.contains("declare void @llvm.assume(i1)"));
@@ -1873,5 +1907,48 @@ mod tests {
         assert!(ll.contains("define internal fastcc i64 @\"helper\"(i64 %arg0) nounwind"));
         assert!(ll.contains("call fastcc i64 @\"helper\""));
         assert!(ll.contains("define i64 @\"pursc_main\"() nounwind"));
+    }
+
+    #[test]
+    fn emits_cold_slow_paths_aligned_rc_and_tail_apply() {
+        let apply_body = T::Let(
+            3,
+            Rhs::Alloc(0, vec![2]),
+            bx(T::Let(
+                4,
+                Rhs::Alloc(0, vec![3, 3]),
+                bx(T::Tail(Rhs::Apply(1, 4))),
+            )),
+        );
+        let prog = Program {
+            funcs: vec![Func {
+                name: "pursc_main".into(),
+                params: vec![1, 2],
+                body: apply_body,
+                closure: false,
+            }],
+            statics: vec![],
+            ncafs: 0,
+            nvars: 5,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+        };
+        let r = repr::analyze(&prog);
+        let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
+        let prog = Program {
+            funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(),
+            ..prog
+        };
+        let ll_inline = emit(&prog, &rc, true).unwrap();
+        assert!(ll_inline.contains("declare i64 @\"rt_free\"(i64) cold nounwind"));
+        assert!(ll_inline.contains("declare i64 @\"rt_alloc\"(i64, i64) cold nounwind"));
+        assert!(ll_inline.lines().any(|l| l.contains("load i32, ptr") && l.ends_with(", align 4")));
+        assert!(ll_inline.lines().any(|l| l.contains("store i32") && l.ends_with(", align 4")));
+        assert!(ll_inline.contains("tail call i64 @\"rt_apply\"("));
+
+        let ll_checked = emit(&prog, &rc, false).unwrap();
+        assert!(ll_checked.contains("declare i64 @\"rt_alloc\"(i64, i64) nounwind"));
     }
 }

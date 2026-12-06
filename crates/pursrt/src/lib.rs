@@ -99,12 +99,26 @@ unsafe fn layout(n: usize) -> Layout { Layout::from_size_align_unchecked(8 * (n 
 #[no_mangle]
 pub static mut BUMP: [*mut u8; 2] = [std::ptr::null_mut(); 2];
 const BUMP_CHUNK: usize = 1 << 20;
-const TRIM_INTERVAL: usize = 16_384;
+const TRIM_INTERVAL: usize = 65_536;
 const DEFAULT_KEEP_CHUNKS: usize = 4;
+#[repr(C)]
+struct ChunkHdr {
+    used: usize,
+    freed: usize,
+    dead: u8,
+}
+const CHUNK_HDR_BYTES: usize = 32;
+const _: () = assert!(CHUNK_HDR_BYTES >= std::mem::size_of::<ChunkHdr>() && CHUNK_HDR_BYTES % 8 == 0);
 static mut BUMP_BASE: *mut u8 = std::ptr::null_mut();
-static mut CHUNKS: Vec<(*mut u8, usize)> = Vec::new();
+static mut CHUNKS: Vec<*mut u8> = Vec::new();
 static mut FREED_SINCE_TRIM: usize = 0;
+static mut TRIM_NEXT: usize = TRIM_INTERVAL;
 static mut KEEP_CHUNKS: Option<usize> = None;
+
+#[inline(always)]
+unsafe fn bump_layout() -> Layout {
+    Layout::from_size_align_unchecked(BUMP_CHUNK, BUMP_CHUNK)
+}
 
 unsafe fn keep_chunks() -> usize {
     *KEEP_CHUNKS.get_or_insert_with(|| {
@@ -112,59 +126,83 @@ unsafe fn keep_chunks() -> usize {
     })
 }
 
+#[inline(always)]
+unsafe fn maybe_trim() {
+    if FREED_SINCE_TRIM >= TRIM_NEXT {
+        FREED_SINCE_TRIM = 0;
+        if CHUNKS.len() > keep_chunks() {
+            trim_heaps();
+        } else {
+            TRIM_NEXT = TRIM_INTERVAL;
+        }
+    }
+}
+
 #[cold]
 #[inline(never)]
 pub(crate) unsafe fn trim_heaps() -> usize {
     let keep = keep_chunks();
-    if CHUNKS.len() <= keep { return 0; }
-    CHUNKS.sort_unstable_by_key(|&(b, _)| b as usize);
-    let mut reclaimed = vec![0usize; CHUNKS.len()];
+    if CHUNKS.len() <= keep {
+        TRIM_NEXT = TRIM_INTERVAL;
+        return 0;
+    }
+    for &base in &CHUNKS {
+        let hdr = base as *mut ChunkHdr;
+        (*hdr).freed = 0;
+        (*hdr).dead = 0;
+    }
+    let mut scanned = 0usize;
     for (n, &head) in FREE.iter().enumerate() {
         let cell_bytes = 8 * (n.max(1) + 1);
         let mut p = head;
         while !p.is_null() {
-            let addr = p as usize;
-            let idx = CHUNKS.partition_point(|&(b, _)| (b as usize) <= addr);
-            if idx > 0 {
-                let ci = idx - 1;
-                let (base, used) = CHUNKS[ci];
-                if addr < (base as usize) + used { reclaimed[ci] += cell_bytes; }
-            }
+            scanned += 1;
+            let hdr = ((p as usize) & !(BUMP_CHUNK - 1)) as *mut ChunkHdr;
+            (*hdr).freed += cell_bytes;
             p = *p.add(1) as *mut u64;
         }
     }
     let max_drop = CHUNKS.len() - keep;
     let mut dropped = 0usize;
-    let mut dead = vec![false; CHUNKS.len()];
-    for ci in 0..CHUNKS.len() {
+    for &base in &CHUNKS {
         if dropped == max_drop { break; }
-        if reclaimed[ci] == CHUNKS[ci].1 {
-            dead[ci] = true;
+        let hdr = base as *mut ChunkHdr;
+        if (*hdr).freed == (*hdr).used {
+            (*hdr).dead = 1;
             dropped += 1;
         }
     }
-    if dropped == 0 { return 0; }
+    if dropped == 0 {
+        // Back off when retired chunks hold live data so large steady-state heaps don't re-scan every 64k frees.
+        TRIM_NEXT = TRIM_INTERVAL.max(TRIM_NEXT.saturating_mul(2)).max(scanned.saturating_mul(2)).min(BUMP_CHUNK);
+        return 0;
+    }
+    let mut unlinked = 0usize;
     for slot in &mut FREE {
         let mut link: *mut *mut u64 = slot;
         while !(*link).is_null() {
             let p = *link;
             let next = *p.add(1) as *mut u64;
-            let addr = p as usize;
-            let idx = CHUNKS.partition_point(|&(b, _)| (b as usize) <= addr);
-            let is_dead = idx > 0 && {
-                let ci = idx - 1;
-                let (base, used) = CHUNKS[ci];
-                dead[ci] && addr < (base as usize) + used
-            };
-            if is_dead { *link = next; } else { link = p.add(1) as *mut *mut u64; }
+            let hdr = ((p as usize) & !(BUMP_CHUNK - 1)) as *const ChunkHdr;
+            if (*hdr).dead != 0 {
+                unlinked += 1;
+                *link = next;
+            } else {
+                link = p.add(1) as *mut *mut u64;
+            }
         }
     }
-    let l = Layout::from_size_align_unchecked(BUMP_CHUNK, 8);
-    let mut kept = Vec::with_capacity(CHUNKS.len() - dropped);
-    for (ci, &(base, used)) in CHUNKS.iter().enumerate() {
-        if dead[ci] { dealloc(base, l); } else { kept.push((base, used)); }
-    }
-    CHUNKS = kept;
+    let l = bump_layout();
+    CHUNKS.retain(|&base| {
+        if (*(base as *const ChunkHdr)).dead != 0 {
+            dealloc(base, l);
+            false
+        } else {
+            true
+        }
+    });
+    let remaining = scanned.saturating_sub(unlinked);
+    TRIM_NEXT = TRIM_INTERVAL.max(remaining.saturating_mul(2));
     dropped
 }
 
@@ -184,14 +222,18 @@ unsafe fn get(n: usize) -> *mut u64 {
     let bytes = 8 * (n.max(1) + 1);
     if (BUMP[1] as usize) - (BUMP[0] as usize) < bytes {
         if !BUMP_BASE.is_null() {
-            let used = (BUMP[0] as usize) - (BUMP_BASE as usize);
-            if used > 0 { CHUNKS.push((BUMP_BASE, used)); }
+            let used = (BUMP[0] as usize) - (BUMP_BASE as usize) - CHUNK_HDR_BYTES;
+            if used > 0 {
+                (*(BUMP_BASE as *mut ChunkHdr)).used = used;
+                CHUNKS.push(BUMP_BASE);
+            }
         }
-        let l = Layout::from_size_align_unchecked(BUMP_CHUNK, 8);
+        let l = bump_layout();
         let chunk = alloc(l);
         if chunk.is_null() { std::alloc::handle_alloc_error(l) }
+        *(chunk as *mut ChunkHdr) = ChunkHdr { used: 0, freed: 0, dead: 0 };
         BUMP_BASE = chunk;
-        BUMP = [chunk, chunk.add(BUMP_CHUNK)];
+        BUMP = [chunk.add(CHUNK_HDR_BYTES), chunk.add(BUMP_CHUNK)];
         trace::alloc_chunk(BUMP_CHUNK as u32, n as u16);
     }
     let p = BUMP[0];
@@ -210,10 +252,6 @@ unsafe fn put(p: *mut u64) {
         *p.add(1) = FREE[n] as u64;
         FREE[n] = p;
         FREED_SINCE_TRIM += 1;
-        if FREED_SINCE_TRIM >= TRIM_INTERVAL {
-            FREED_SINCE_TRIM = 0;
-            if CHUNKS.len() > keep_chunks() { trim_heaps(); }
-        }
     } else {
         dealloc(p as *mut u8, layout(n))
     }
@@ -221,7 +259,9 @@ unsafe fn put(p: *mut u64) {
 
 #[inline(always)]
 unsafe fn release_children(p: *mut u64) {
+    let mask = raw_mask(p);
     for i in children(p) {
+        if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
         let f = *p.add(i);
         if f & 1 == 0 {
             let rc = f as *mut u32;
@@ -248,11 +288,18 @@ pub unsafe extern "C-unwind" fn rt_free(p: *mut u64) -> u64 {
     release_children(p);
     put(p);
     if !PENDING.is_empty() { drain(); }
+    maybe_trim();
     0
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_free_raw(p: *mut u64) -> u64 { if !p.is_null() { put(p) } 0 }
+pub unsafe extern "C-unwind" fn rt_free_raw(p: *mut u64) -> u64 {
+    if !p.is_null() {
+        put(p);
+        maybe_trim();
+    }
+    0
+}
 
 unsafe fn inc(v: u64) { if v & 1 == 0 { *(v as *mut u32) += 1 } }
 
@@ -292,7 +339,11 @@ pub unsafe extern "C-unwind" fn rt_copy(r: u64) -> u64 {
     let n = fields(p);
     let q = rt_alloc(tag(p), n as u64);
     std::ptr::copy_nonoverlapping(p.add(1), q.add(1), n);
-    for i in children(q) { inc(*q.add(i)) }
+    let mask = raw_mask(q);
+    for i in children(q) {
+        if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
+        inc(*q.add(i));
+    }
     q as u64
 }
 
@@ -306,7 +357,9 @@ unsafe fn immortal_cells() -> HashSet<*mut u64> {
     let mut seen: HashSet<*mut u64> = ROOTS.iter().copied().collect();
     let mut stack = ROOTS.clone();
     while let Some(p) = stack.pop() {
+        let mask = raw_mask(p);
         for i in children(p) {
+            if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
             let f = *p.add(i) as *mut u64;
             if f as u64 & 1 == 0 && !immortal(f) && seen.insert(f) { stack.push(f) }
         }
@@ -379,7 +432,29 @@ extern "C-unwind" { fn pursc_main() -> u64; }
 // Set by the compiler: 1 when generated code uses the free lists directly (every build but `--checked`),
 // so the runtime's counters miss most allocations and frees.
 #[cfg(not(test))]
-extern "C" { static pursc_inline_alloc: u8; }
+extern "C" {
+    static pursc_inline_alloc: u8;
+    static pursc_raw_masks: [u16; 256];
+}
+
+#[cfg(test)]
+static mut PURSC_RAW_MASKS: [u16; 256] = [0; 256];
+
+#[inline(always)]
+pub(crate) unsafe fn raw_mask(p: *mut u64) -> u16 {
+    let h = *p;
+    let t = (h >> 32) & 0xFFFF;
+    let n = h >> 48;
+    if t < 16 && n < 16 {
+        let idx = ((t as usize) << 4) | (n as usize);
+        #[cfg(not(test))]
+        { *(&raw const pursc_raw_masks).cast::<u16>().add(idx) }
+        #[cfg(test)]
+        { PURSC_RAW_MASKS[idx] }
+    } else {
+        0
+    }
+}
 
 #[cfg(not(test))]
 const MIN_STACK: usize = 8 << 20;
@@ -506,6 +581,10 @@ mod tests {
     extern "C-unwind" fn cb1(_f: u64, x: u64) -> u64 { unsafe { dec(x); throw_after_one() } }
     extern "C-unwind" fn cb2_b(_f: u64, y: u64) -> u64 { unsafe { dec(y); throw_after_one() } }
     extern "C-unwind" fn cb2_a(_f: u64, x: u64) -> u64 { unsafe { dec(x); effect::effect(cb2_b, &[]) } }
+    extern "C-unwind" fn cb_throw_immediate(_f: u64, x: u64) -> u64 {
+        unsafe { dec(x); }
+        unsafe { CALLS = 2; throw_after_one() }
+    }
 
     unsafe fn assert_no_leak(f: impl FnOnce()) {
         let base = STATS[1] as i64 - STATS[2] as i64;
@@ -579,6 +658,52 @@ mod tests {
             dec(fn1);
             dec(rec as u64);
             dec(table as u64);
+
+            let fm_f = effect::effect(cb1, &[]);
+            let fm_is_just = effect::effect(cb_throw_immediate, &[]);
+            let fm_xs = make_str_arr(2);
+            assert_no_leak(|| {
+                CALLS = 1;
+                let _ = array::rt_arr_find_map(UNIT, fm_is_just, fm_f, fm_xs);
+            });
+            dec(fm_f);
+            dec(fm_is_just);
+            dec(fm_xs);
+
+            let jstr = string::new_str(&[br#"{"a":[1,true,"x"]}"#]);
+            let jfail = effect::effect(cb1, &[]);
+            let jsucc = effect::effect(cb_throw_immediate, &[]);
+            assert_no_leak(|| {
+                let _ = json::rt_json_parse(jfail, jsucc, jstr);
+            });
+            dec(jfail);
+            dec(jsucc);
+            dec(jstr);
+        }
+    }
+
+    #[test]
+    fn raw_mask_skips_raw_ctor_fields_on_free_and_copy() {
+        let _g = TEST_LOCK.lock().unwrap();
+        unsafe {
+            let idx = (2usize << 4) | 3usize;
+            PURSC_RAW_MASKS[idx] = 0b011;
+            let base = STATS[1] as i64 - STATS[2] as i64;
+            let s = string::new_str(&[b"hello"]);
+            let p = rt_alloc(2, 3);
+            *p.add(1) = 0; // even raw Int 0
+            *p.add(2) = 0x4000_0000_0000_0000u64; // even raw f64 bits (2.0)
+            *p.add(3) = s;
+            inc(p as u64);
+            let q = rt_copy(p as u64);
+            assert_ne!(q, p as u64);
+            assert_eq!(*(q as *mut u64).add(1), 0);
+            assert_eq!(*(q as *mut u64).add(2), 0x4000_0000_0000_0000u64);
+            dec(p as u64);
+            dec(q);
+            PURSC_RAW_MASKS[idx] = 0;
+            let after = STATS[1] as i64 - STATS[2] as i64;
+            assert_eq!(after - base, 0, "leaked {} cell(s)", after - base);
         }
     }
 }
