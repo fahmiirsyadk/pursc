@@ -491,13 +491,26 @@ mod overflow {
     static mut LOW: usize = 0;
     static mut MSG: &[u8] = b"";
 
-    pub unsafe fn watch(size: usize) {
+    /// The lowest address of the calling thread's stack.
+    #[cfg(target_os = "macos")]
+    unsafe fn stack_low() -> Option<usize> {
+        let t = libc::pthread_self();
+        Some(libc::pthread_get_stackaddr_np(t) as usize - libc::pthread_get_stacksize_np(t))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    unsafe fn stack_low() -> Option<usize> {
         let mut attr: libc::pthread_attr_t = std::mem::zeroed();
-        if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 { return }
+        if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 { return None }
         let (mut addr, mut len) = (std::ptr::null_mut(), 0);
         libc::pthread_attr_getstack(&attr, &mut addr, &mut len);
         libc::pthread_attr_destroy(&mut attr);
-        LOW = addr as usize;
+        Some(addr as usize)
+    }
+
+    pub unsafe fn watch(size: usize) {
+        let Some(low) = stack_low() else { return };
+        LOW = low;
         MSG = format!("[pursc] stack overflow: the program used its whole {} MiB stack; set PURSC_STACK_SIZE to raise it\n", size >> 20).leak().as_bytes();
         let alt = 64 << 10;
         let sp = libc::mmap(std::ptr::null_mut(), alt, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
