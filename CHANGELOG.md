@@ -7,6 +7,13 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.45: standalone pursc and `pursc build --target`
+
+- **Embedded runtime (`crates/pursc/build.rs`, `crates/pursc/src/runtime.rs`):** With `PURSC_EMBED_RUNTIMES=<dir>` holding `<triple>/libpursrt.a`, `build.rs` gzips each archive into the binary, keyed by triple and a hash of its bytes. pursc unpacks the one it needs into `<cache>/runtime/<version>-<hash>/<triple>/` on first use. `pursc.h` is embedded too and written to the cache when a C FFI source needs it. `PURSC_RUNTIME` still overrides everything, and a build without embedded runtimes falls back to the archive beside the executable (or cargo's `target/<triple>/release/`). A missing target names the ones this pursc has.
+- **`pursc build --target <triple>` (`crates/pursc/src/cli.rs`):** Passed through to each binary's backend, writing into `bin/<triple>/`. `run` and `test` refuse it, since a cross binary can't run on the host.
+- **Release workflow (`.github/workflows/release.yml`):** Builds and debug-strips `libpursrt.a` on `ubuntu-latest`, `ubuntu-24.04-arm` and `macos-latest`, then builds a pursc on each that embeds all three. Each one is smoke-tested alone, outside the repo, with a fresh `PURSC_HOME`: `init`, `run`, `test` and `run --release`. The Linux ones also cross-build to the other Linux architecture with `--target` and check the result with `file`. Archives and sha256 files are uploaded as artifacts, and a `v*` tag publishes them as a GitHub release.
+- **Verification:** A local pursc with the x86_64 runtime embedded (28.9 MB, against 14.2 MB without) was copied alone to an empty directory. With a fresh `PURSC_HOME` it ran `init`, `run`, `test` and `run --release`. It named the targets it has when asked for `aarch64-unknown-linux-gnu`, and `run --target` was refused.
+
 ## 4.44: readable route tables
 
 - **`Pursc.HTTP`:** `text r body` answers 200 with `text/plain`. `noHandlers` is a set of WebSocket handlers that do nothing, so a socket overrides only the ones it needs: `acceptWebSocket r noHandlers { open = ... }`.

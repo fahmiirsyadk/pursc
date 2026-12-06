@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  runtime:
+    name: runtime (${{ matrix.target }})
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p pursrt
+      - run: mkdir -p rt/${{ matrix.target }} && strip -S -o rt/${{ matrix.target }}/libpursrt.a target/release/libpursrt.a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.target }}
+          path: rt
+
+  pursc:
+    name: pursc (${{ matrix.target }})
+    needs: runtime
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, cross: aarch64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, cross: x86_64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: runtime-*
+          merge-multiple: true
+          path: rt
+      - run: PURSC_EMBED_RUNTIMES="$PWD/rt" cargo build --release -p pursc
+
+      - name: Standalone smoke test (the binary alone, outside the repo)
+        run: |
+          dir="$RUNNER_TEMP/standalone"
+          mkdir -p "$dir/bin"
+          cp target/release/pursc "$dir/bin/"
+          export PATH="$dir/bin:$PATH" PURSC_HOME="$dir/home"
+          cd "$dir"
+          pursc init proj
+          cd proj
+          pursc run
+          pursc test
+          pursc run --release
+
+      - name: Cross build with --target
+        if: matrix.cross
+        run: |
+          case ${{ matrix.cross }} in
+            aarch64-*) pkg=gcc-aarch64-linux-gnu cc=aarch64-linux-gnu-gcc arch=aarch64 ;;
+            x86_64-*) pkg=gcc-x86-64-linux-gnu cc=x86_64-linux-gnu-gcc arch=x86-64 ;;
+          esac
+          sudo apt-get install -y -q $pkg > /dev/null
+          export PATH="$RUNNER_TEMP/standalone/bin:$PATH" PURSC_HOME="$RUNNER_TEMP/standalone/home"
+          cd "$RUNNER_TEMP/standalone/proj"
+          CC=$cc pursc build --target ${{ matrix.cross }}
+          file bin/${{ matrix.cross }}/Main | tee /dev/stderr | grep -q "$arch"
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          tar -czf dist/pursc-${{ matrix.target }}.tar.gz -C target/release pursc
+          cd dist && shasum -a 256 pursc-${{ matrix.target }}.tar.gz > pursc-${{ matrix.target }}.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pursc-${{ matrix.target }}
+          path: dist
+
+  publish:
+    needs: pursc
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: pursc-*
+          merge-multiple: true
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

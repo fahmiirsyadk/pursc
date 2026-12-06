@@ -7,7 +7,7 @@ use std::{collections::{BTreeSet, HashSet}, fs, path::{Path, PathBuf}, process::
 
 pub const COMMANDS: [&str; 7] = ["init", "add", "install", "build", "run", "test", "check"];
 
-const USAGE: &str = "usage: pursc <init [dir]|add [--test] <pkg>...|install|build|check|run|test> [--release] [--debug] [--llvm] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [dir]|add [--test] <pkg>...|install|build|check|run|test> [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let dir = std::env::current_dir()?;
@@ -26,7 +26,8 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     if cmd == "add" {
         return add(&dir, args);
     }
-    let (out, debug, llvm, rest) = parse(args)?;
+    let opts = parse(args)?;
+    ensure!(opts.target.is_none() || cmd == "build", "--target only applies to build: a cross binary can't run here");
     match cmd {
         "install" => {
             let m = manifest::load(&dir)?;
@@ -43,23 +44,27 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             let out_dir = p.compile(false)?;
             let mains = with_main(&dir, &dir.join("src"), &out_dir)?;
             let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
-            link(&out_dir, &out.unwrap_or_else(|| dir.join("bin")), &mains, ffi, debug, llvm)
+            let bin = opts.out.clone().unwrap_or_else(|| match &opts.target {
+                Some(t) => dir.join("bin").join(t),
+                None => dir.join("bin"),
+            });
+            link(&out_dir, &bin, &mains, ffi, &opts)
         }
         "run" => {
             let p = Project::open(&dir)?;
             let out_dir = p.compile(false)?;
-            let bin = out.unwrap_or_else(|| dir.join("bin"));
+            let bin = opts.out.clone().unwrap_or_else(|| dir.join("bin"));
             let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
-            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.run_main), ffi, debug, llvm)?;
-            exec(&bin.join(&p.manifest.run_main), &rest)
+            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.run_main), ffi, &opts)?;
+            exec(&bin.join(&p.manifest.run_main), &opts.rest)
         }
         "test" => {
             let p = Project::open(&dir)?;
             let out_dir = p.compile(true)?;
-            let bin = out.unwrap_or_else(|| dir.join("bin"));
+            let bin = opts.out.clone().unwrap_or_else(|| dir.join("bin"));
             let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
-            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.test_main), ffi, debug, llvm)?;
-            exec(&bin.join(&p.manifest.test_main), &rest)
+            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.test_main), ffi, &opts)?;
+            exec(&bin.join(&p.manifest.test_main), &opts.rest)
         }
         _ => bail!(USAGE),
     }
@@ -67,18 +72,31 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
 
 /// `--release` (alias `--llvm`) compiles via LLVM (`clang -O3`); default builds use Cranelift.
 /// `--debug` keeps symbols in the binaries; arguments after `--` go to the program.
-fn parse(args: &[String]) -> Result<(Option<PathBuf>, bool, bool, Vec<String>)> {
-    let (mut out, mut debug, mut llvm, mut it) = (None, false, false, args.iter());
+#[derive(Default)]
+struct Opts {
+    out: Option<PathBuf>,
+    debug: bool,
+    llvm: bool,
+    target: Option<String>,
+    rest: Vec<String>,
+}
+
+fn parse(args: &[String]) -> Result<Opts> {
+    let (mut o, mut it) = (Opts::default(), args.iter());
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--release" | "--llvm" => llvm = true,
-            "--debug" => debug = true,
-            "-o" => out = Some(PathBuf::from(it.next().context(USAGE)?)),
-            "--" => return Ok((out, debug, llvm, it.cloned().collect())),
+            "--release" | "--llvm" => o.llvm = true,
+            "--debug" => o.debug = true,
+            "--target" => o.target = Some(it.next().context(USAGE)?.clone()),
+            "-o" => o.out = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--" => {
+                o.rest = it.cloned().collect();
+                break;
+            }
             _ => bail!("unknown argument {arg}\n{USAGE}"),
         }
     }
-    Ok((out, debug, llvm, vec![]))
+    Ok(o)
 }
 
 fn exec(exe: &Path, args: &[String]) -> Result<()> {
@@ -112,7 +130,7 @@ impl Project {
 }
 
 /// One binary per module, each built by this same executable from the module's CoreFn.
-fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>, debug: bool, llvm: bool) -> Result<()> {
+fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>, opts: &Opts) -> Result<()> {
     ensure!(!modules.is_empty(), "no module with a main in src/");
     fs::create_dir_all(bin)?;
     let exe = std::env::current_exe()?;
@@ -120,8 +138,9 @@ fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>, debug: b
         let mut cmd = Command::new(&exe);
         cmd.arg(out.join(&m).join("corefn.json")).arg("-o").arg(bin.join(&m));
         if let Some(f) = ffi { cmd.arg("--ffi").arg(f); }
-        if debug { cmd.arg("--debug"); }
-        if llvm { cmd.arg("--llvm"); }
+        if opts.debug { cmd.arg("--debug"); }
+        if opts.llvm { cmd.arg("--llvm"); }
+        if let Some(t) = &opts.target { cmd.arg("--target").arg(t); }
         let status = cmd.status()?;
         ensure!(status.success(), "linking {m} failed");
         eprintln!("pursc: built {}", bin.join(&m).display());

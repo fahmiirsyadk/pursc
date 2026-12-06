@@ -46,14 +46,16 @@ A 4-worker `pursc` HTTP server peaks at ~2 MB PSS vs 429 MB PSS for a 4-worker N
 
 ## Quick Start
 
-Runs on Linux (`x86_64`, `aarch64`) and macOS (`arm64`). Requires `cargo` and a system C linker (`cc`); `pursc` downloads the pinned `purs` binary and PureScript packages automatically on first use.
+Runs on Linux (`x86_64`, `aarch64`) and macOS (`arm64`). Download `pursc` for your platform from the [releases](https://github.com/fahmiirsyadk/pursc/releases); it's one binary with the runtime inside. It needs a system C linker (`cc`), and `clang` for `--release`. On first use it downloads the pinned `purs` binary and the PureScript packages.
 
 ```bash
-cargo build --release
-target/release/pursc init hello && cd hello
-../target/release/pursc run        # build and run src/Main.purs
-../target/release/pursc test       # build and run test/Main.purs
+tar -xzf pursc-x86_64-unknown-linux-gnu.tar.gz && mv pursc ~/.local/bin/
+pursc init hello && cd hello
+pursc run        # build and run src/Main.purs
+pursc test       # build and run test/Main.purs
 ```
+
+From a checkout, `cargo build --release` builds `target/release/pursc`, which finds the runtime beside it.
 
 | Command | Purpose |
 |---|---|
@@ -109,12 +111,13 @@ A streamed body or WebSocket buffers at most `PURSC_SEND_BUFFER` bytes (4 MiB) f
 
 ## Cross-compiling
 
-`--target` picks the code generator's target. Build the runtime for it once, and give the linker for it in `CC`:
+A release `pursc` carries the runtime for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `aarch64-apple-darwin`. `--target` builds for one of them into `bin/<triple>/`, with the linker for it in `CC`:
 
 ```bash
-cargo build --release -p pursrt --target aarch64-unknown-linux-gnu
-CC=aarch64-linux-gnu-gcc target/release/pursc output/Main/corefn.json -o main --target aarch64-unknown-linux-gnu
+CC=aarch64-linux-gnu-gcc pursc build --target aarch64-unknown-linux-gnu
 ```
+
+From a checkout, build the runtime for the target first (`cargo build --release -p pursrt --target <triple>`), or point `PURSC_RUNTIME` at a `libpursrt.a`.
 
 ## Custom Native FFI
 

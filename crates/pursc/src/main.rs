@@ -18,13 +18,14 @@ mod repr;
 mod unbox;
 mod cli;
 mod pkg;
+mod runtime;
 
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
 const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--debug] [--release] [--llvm] [--target <triple>] [--dump-ir] [--time] [--list-missing]";
 
-fn include_dirs() -> Vec<PathBuf> {
+fn include_dirs() -> Result<Vec<PathBuf>> {
     let mut dirs = vec![];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(d) = exe.parent().map(|p| p.join("include")) {
@@ -36,16 +37,8 @@ fn include_dirs() -> Vec<PathBuf> {
     }
     let cwd_inc = PathBuf::from("include");
     if cwd_inc.join("pursc.h").is_file() && !dirs.contains(&cwd_inc) { dirs.push(cwd_inc); }
-    dirs
-}
-
-fn cargo_target_runtime(triple: &str) -> Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let lib = exe.parent().and_then(Path::parent).map(|t| t.join(triple).join("release/libpursrt.a"));
-    match lib {
-        Some(lib) if lib.is_file() => Ok(lib),
-        _ => bail!("no runtime for {triple}: run `cargo build --release -p pursrt --target {triple}` or set PURSC_RUNTIME"),
-    }
+    if dirs.is_empty() { dirs.push(runtime::include_dir()?) }
+    Ok(dirs)
 }
 
 fn main() -> Result<()> {
@@ -126,7 +119,7 @@ fn main() -> Result<()> {
     }
     let t2 = Instant::now();
     let cc = std::env::var("CC").unwrap_or("cc".into());
-    let inc_dirs = include_dirs();
+    let inc_dirs = if prog.user_libs.is_empty() { vec![] } else { include_dirs()? };
     let mut user_inputs = vec![];
     let mut temp_objs = vec![];
     let mut extra_flags = vec![];
@@ -147,11 +140,7 @@ fn main() -> Result<()> {
         extra_flags.extend(ul.link_flags.iter().cloned());
     }
 
-    let runtime = match (std::env::var_os("PURSC_RUNTIME"), &target) {
-        (Some(p), _) => PathBuf::from(p),
-        (None, None) => std::env::current_exe()?.with_file_name("libpursrt.a"),
-        (None, Some(t)) => cargo_target_runtime(t)?,
-    };
+    let runtime = runtime::archive(target.as_deref())?;
     let macos = match &target {
         Some(t) => t.contains("-apple-"),
         None => cfg!(target_os = "macos"),
