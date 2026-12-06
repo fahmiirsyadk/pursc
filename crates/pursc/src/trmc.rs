@@ -18,7 +18,7 @@ struct Site {
 pub fn run(prog: &mut Program, rc: &mut Rc) {
     let n = prog.funcs.len();
     for i in 0..n {
-        if rc.ret_raw[i] || rc.ret_num[i] { continue }
+        if prog.funcs[i].ret2 || rc.ret_raw[i] || rc.ret_num[i] { continue }
         let scalar = |v: V| rc.scalar.contains(&v) || rc.raw.contains(&v);
         let Some(slot) = slot_of(&prog.funcs[i].body, i, &scalar) else { continue };
         let g = prog.funcs.len();
@@ -31,9 +31,11 @@ pub fn run(prog: &mut Program, rc: &mut Rc) {
         prog.funcs[i].body = entry;
         let mut params = prog.funcs[i].params.clone();
         params.push(dst);
-        prog.funcs.push(Func { name: format!("{}$dps", prog.funcs[i].name), params, body: dps_body, closure: false });
+        prog.funcs.push(Func { name: format!("{}$dps", prog.funcs[i].name), params, body: dps_body, closure: false, ret2: false });
         rc.ret_raw.push(false);
         rc.ret_num.push(false);
+        rc.ret2.push(false);
+        rc.ret2_raw.push([false, false]);
         let throws = rc.can_throw[i];
         rc.can_throw.push(throws);
         rc.cleanups.push(rc.cleanups[i].clone());
@@ -55,10 +57,10 @@ fn scan(t: &T, f: usize, scalar: &dyn Fn(V) -> bool, slots: &mut HashSet<usize>)
             None => false,
         },
         T::Let(_, Rhs::Block(b), k) => !calls(b, f) && scan(k, f, scalar, slots),
-        T::Let(_, _, k) | T::Dup(_, k) | T::Drop(_, k) | T::Cell(_, _, _, k) => scan(k, f, scalar, slots),
+        T::Let(_, _, k) | T::Let2(_, _, _, _, k) | T::Dup(_, k) | T::Drop(_, k) | T::Cell(_, _, _, k) => scan(k, f, scalar, slots),
         T::Tail(Rhs::Block(b)) => !calls(b, f),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => scan(a, f, scalar, slots) && scan(b, f, scalar, slots),
-        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => true,
+        T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => true,
     }
 }
 
@@ -81,10 +83,11 @@ fn calls(t: &T, f: usize) -> bool {
     let r = |x: &Rhs| match x { Rhs::Call(g, _) => *g == f, Rhs::Block(b) => calls(b, f), _ => false };
     match t {
         T::Let(_, x, b) => r(x) || calls(b, f),
+        T::Let2(_, _, g, _, b) => *g == f || calls(b, f),
         T::Tail(x) => r(x),
         T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => calls(b, f),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => calls(a, f) || calls(b, f),
-        T::Ret(_) | T::Jump(_) | T::Fail => false,
+        T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => false,
     }
 }
 
@@ -186,12 +189,13 @@ fn fill(t: T, dst: V, slot: usize, nv: &mut V) -> T {
 fn map_tails(t: T, go: &mut dyn FnMut(T, &mut V) -> T, nv: &mut V) -> T {
     match t {
         T::Let(v, r, b) => T::Let(v, r, bx(go(*b, nv))),
+        T::Let2(v0, v1, f, a, b) => T::Let2(v0, v1, f, a, bx(go(*b, nv))),
         T::Dup(v, b) => T::Dup(v, bx(go(*b, nv))),
         T::Drop(v, b) => T::Drop(v, bx(go(*b, nv))),
         T::Cell(x, tag, n, b) => T::Cell(x, tag, n, bx(go(*b, nv))),
         T::If(c, a, b) => { let a = go(*a, nv); T::If(c, bx(a), bx(go(*b, nv))) }
         T::IsCtor(x, tag, n, s, a, b) => { let a = go(*a, nv); T::IsCtor(x, tag, n, s, bx(a), bx(go(*b, nv))) }
         T::Join(j, jb, m) => { let jb = go(*jb, nv); T::Join(j, bx(jb), bx(go(*m, nv))) }
-        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => t,
+        T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => t,
     }
 }

@@ -24,12 +24,13 @@ pub struct Repr {
     /// Scalar Number variables: they hold the f64 bits, never a boxed cell (see `analyze`).
     pub num_raw: HashSet<V>,
     pub ret_num: Vec<bool>,
+    pub ret2_raw: Vec<[bool; 2]>,
     /// Bits of the Number literal statics.
     pub num_statics: HashMap<usize, i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Key { Var(V), Ret(usize), Fld(u16, u16, u16), RecFld(i64), RefVal(V), RefRet(usize) }
+enum Key { Var(V), Ret(usize), Ret2(usize, u8), Fld(u16, u16, u16), RecFld(i64), RefVal(V), RefRet(usize) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape { Unset, One(usize), Top }
@@ -90,13 +91,13 @@ fn collect_imms(t: &T, out: &mut HashMap<V, i64>) {
             collect_imms(bt, out);
             collect_imms(b, out);
         }
-        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_imms(b, out),
+        T::Let(_, _, b) | T::Let2(_, _, _, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_imms(b, out),
         T::Tail(Rhs::Block(bt)) => collect_imms(bt, out),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             collect_imms(a, out);
             collect_imms(b, out);
         }
-        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -171,7 +172,7 @@ pub fn analyze(p: &Program) -> Repr {
             g.imm_src(Key::Ret(i));
             g.pointer_src(Key::RefRet(i));
         }
-        g.walk(&f.body, Key::Ret(i), p);
+        g.walk(&f.body, Key::Ret(i), f.ret2.then_some(i), p);
     }
     for f in &p.funcs { scan_uses(&f.body, &mut g) }
     if g.disable_rec_scalar {
@@ -196,6 +197,7 @@ pub fn analyze(p: &Program) -> Repr {
     let mut r = Repr {
         ret_raw: (0..p.funcs.len()).map(|i| is_int(Key::Ret(i))).collect(),
         ret_num: (0..p.funcs.len()).map(|i| g.ids.get(&Key::Ret(i)).is_some_and(|&j| num_ok(j))).collect(),
+        ret2_raw: (0..p.funcs.len()).map(|i| [is_int(Key::Ret2(i, 0)), is_int(Key::Ret2(i, 1))]).collect(),
         num_statics: (0..p.statics.len()).filter_map(|si| num_static(p, si).map(|b| (si, b))).collect(),
         rec_shapes: g.shapes,
         ..Repr::default()
@@ -235,7 +237,7 @@ pub fn analyze(p: &Program) -> Repr {
                 }
             }
             Key::RefVal(v) => { if !pointer[i] { r.ref_scalar.insert(v); } }
-            Key::Ret(_) | Key::RefRet(_) => {}
+            Key::Ret(_) | Key::Ret2(..) | Key::RefRet(_) => {}
         }
     }
     r
@@ -388,18 +390,46 @@ impl Graph {
         id
     }
 
-    fn walk(&mut self, t: &T, dest: Key, p: &Program) {
+    fn walk(&mut self, t: &T, dest: Key, ret2_fn: Option<usize>, p: &Program) {
         match t {
-            T::Let(v, r, b) => { self.rhs(r, Key::Var(*v), p); self.walk(b, dest, p) }
+            T::Let(v, r, b) => { self.rhs(r, Key::Var(*v), p); self.walk(b, dest, ret2_fn, p) }
+            T::Let2(v0, v1, g, a, b) => {
+                for (x, q) in a.iter().zip(&p.funcs[*g].params) {
+                    self.edge_both(Key::Var(*x), Key::Var(*q));
+                    self.ref_alias(Key::RefVal(*x), Key::RefVal(*q));
+                }
+                self.edge_both(Key::Ret2(*g, 0), Key::Var(*v0));
+                self.edge_both(Key::Ret2(*g, 1), Key::Var(*v1));
+                self.poison_ref(*v0);
+                self.poison_ref(*v1);
+                self.walk(b, dest, ret2_fn, p);
+            }
             T::Ret(x) => {
                 self.edge_both(Key::Var(*x), dest);
                 if let Some(rk) = Self::ref_key(dest) {
                     self.ref_alias(Key::RefVal(*x), rk);
                 }
             }
+            T::Ret2(a, b) => {
+                if let Some(fi) = ret2_fn {
+                    self.edge_both(Key::Var(*a), Key::Ret2(fi, 0));
+                    self.edge_both(Key::Var(*b), Key::Ret2(fi, 1));
+                }
+                self.poison_ref(*a);
+                self.poison_ref(*b);
+            }
+            T::Tail(Rhs::Call(g, a)) if ret2_fn.is_some() && p.funcs[*g].ret2 => {
+                let fi = ret2_fn.unwrap();
+                for (x, q) in a.iter().zip(&p.funcs[*g].params) {
+                    self.edge_both(Key::Var(*x), Key::Var(*q));
+                    self.ref_alias(Key::RefVal(*x), Key::RefVal(*q));
+                }
+                self.edge_both(Key::Ret2(*g, 0), Key::Ret2(fi, 0));
+                self.edge_both(Key::Ret2(*g, 1), Key::Ret2(fi, 1));
+            }
             T::Tail(r) => self.rhs(r, dest, p),
-            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { self.walk(a, dest, p); self.walk(b, dest, p) }
-            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => self.walk(b, dest, p),
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { self.walk(a, dest, ret2_fn, p); self.walk(b, dest, ret2_fn, p) }
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => self.walk(b, dest, ret2_fn, p),
             T::Jump(_) | T::Fail => {}
         }
     }
@@ -562,7 +592,7 @@ impl Graph {
                     self.shape_top(dest);
                 }
             }
-            Rhs::Block(t) => self.walk(t, dest, p),
+            Rhs::Block(t) => self.walk(t, dest, None, p),
             other => {
                 match other {
                     Rhs::Clo(_, a) => for &x in a { self.poison_ref(x); },
@@ -590,9 +620,9 @@ impl Graph {
 fn scan_uses(t: &T, g: &mut Graph) {
     match t {
         T::Let(_, r, b) => { scan_rhs(r, g); scan_uses(b, g) }
-        T::Dup(_, b) | T::Drop(_, b) => scan_uses(b, g),
+        T::Let2(_, _, _, _, b) | T::Dup(_, b) | T::Drop(_, b) => scan_uses(b, g),
         T::Tail(r) => scan_rhs(r, g),
-        T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
         T::If(c, a, b) => { g.forbidden.insert(*c); scan_uses(a, g); scan_uses(b, g) }
         T::IsCtor(x, _, _, _, a, b) => { g.forbidden.insert(*x); scan_uses(a, g); scan_uses(b, g) }
         T::Cell(v, _, _, b) => { g.forbidden.insert(*v); scan_uses(b, g) }
@@ -682,8 +712,8 @@ mod tests {
         );
         let prog = Program {
             funcs: vec![
-                Func { name: "go".into(), params: vec![10, 11], body: go_body, closure: false },
-                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false },
+                Func { name: "go".into(), params: vec![10, 11], body: go_body, closure: false, ret2: false },
+                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false, ret2: false },
             ],
             statics: vec![],
             ncafs: 0,
@@ -740,9 +770,9 @@ mod tests {
         );
         let prog = Program {
             funcs: vec![
-                Func { name: "wr".into(), params: vec![10, 11], body: write_body, closure: false },
-                Func { name: "clo".into(), params: vec![30], body: clo_body, closure: true },
-                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false },
+                Func { name: "wr".into(), params: vec![10, 11], body: write_body, closure: false, ret2: false },
+                Func { name: "clo".into(), params: vec![30], body: clo_body, closure: true, ret2: false },
+                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false, ret2: false },
             ],
             statics: vec![],
             ncafs: 0,
@@ -806,7 +836,7 @@ mod tests {
             )),
         );
         let prog = Program {
-            funcs: vec![Func { name: "pursc_main".into(), params: vec![], body, closure: false }],
+            funcs: vec![Func { name: "pursc_main".into(), params: vec![], body, closure: false, ret2: false }],
             statics: vec![Static::Cell(NUM, vec![SVal::Imm(1.5_f64.to_bits() as i64)])],
             ncafs: 0,
             nvars: 12,
@@ -872,7 +902,7 @@ mod tests {
             )
         };
         let prog = Program {
-            funcs: vec![Func { name: "pursc_main".into(), params: vec![], body: mk_body(None), closure: false }],
+            funcs: vec![Func { name: "pursc_main".into(), params: vec![], body: mk_body(None), closure: false, ret2: false }],
             statics: vec![Static::Cell(NUM, vec![SVal::Imm(2.5_f64.to_bits() as i64)])],
             ncafs: 0,
             nvars: 10,
@@ -889,7 +919,7 @@ mod tests {
 
         let unsafe_get = ext_idx("rt_record_get");
         let prog_opaque = Program {
-            funcs: vec![Func { name: "pursc_main".into(), params: vec![], body: mk_body(Some(unsafe_get)), closure: false }],
+            funcs: vec![Func { name: "pursc_main".into(), params: vec![], body: mk_body(Some(unsafe_get)), closure: false, ret2: false }],
             statics: vec![Static::Cell(NUM, vec![SVal::Imm(2.5_f64.to_bits() as i64)])],
             ncafs: 0,
             nvars: 10,

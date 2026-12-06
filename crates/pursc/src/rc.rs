@@ -56,6 +56,8 @@ pub struct Rc {
     pub ret_raw: Vec<bool>,
     pub num_raw: HashSet<V>,
     pub ret_num: Vec<bool>,
+    pub ret2: Vec<bool>,
+    pub ret2_raw: Vec<[bool; 2]>,
     pub num_statics: HashMap<usize, i64>,
     pub rec_scalar: HashSet<i64>,
     pub rec_raw: HashSet<i64>,
@@ -89,6 +91,8 @@ impl Rc {
             ret_raw: repr.ret_raw,
             num_raw: repr.num_raw,
             ret_num: repr.ret_num,
+            ret2: funcs.iter().map(|f| f.ret2).collect(),
+            ret2_raw: repr.ret2_raw,
             num_statics: repr.num_statics,
             rec_scalar: repr.rec_scalar,
             rec_raw: repr.rec_raw,
@@ -186,7 +190,7 @@ impl Rc {
                 self.scan_tails(me, f, b, true, &mut empty, out);
                 self.scan_tails(me, f, k, in_block, field_parent, out);
             }
-            T::Let(_, _, k) | T::Dup(_, k) | T::Drop(_, k) | T::Cell(_, _, _, k) => {
+            T::Let(_, _, k) | T::Let2(_, _, _, _, k) | T::Dup(_, k) | T::Drop(_, k) | T::Cell(_, _, _, k) => {
                 self.scan_tails(me, f, k, in_block, field_parent, out);
             }
             T::Join(_, jb, m) => {
@@ -225,15 +229,22 @@ impl Rc {
                     }
                 }
             }
-            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+            T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
         }
     }
 
     fn consumed(&mut self, t: &T, alloc_arities: &HashSet<u16>, out: &mut S) {
         match t {
             T::Let(_, r, b) => { self.consumed_rhs(r, alloc_arities, out); self.consumed(b, alloc_arities, out) }
+            T::Let2(_, _, g, a, b) => {
+                for (x, &own) in a.iter().zip(&self.sig[*g]) {
+                    if own { out.insert(*x); }
+                }
+                self.consumed(b, alloc_arities, out);
+            }
             T::Tail(r) => self.consumed_rhs(r, alloc_arities, out),
             T::Ret(x) => { out.insert(*x); }
+            T::Ret2(x, y) => { out.insert(*x); out.insert(*y); }
             T::IsCtor(x, _, nf, _, a, b) => {
                 if *nf > 0 && alloc_arities.contains(nf) { out.insert(*x); }
                 self.consumed(a, alloc_arities, out);
@@ -347,6 +358,14 @@ impl Rc {
                 }
                 T::Let(x, r, Box::new(self.cl(*body, o, map, joins)))
             }
+            T::Let2(v0, v1, g, a, body) => {
+                let cons: Vec<V> = a.iter().zip(&self.sig[g]).filter(|(_, own)| **own).map(|(x, _)| *x).collect();
+                consume(&mut o, &cons);
+                if self.can_throw[g] { map.insert(v0, sorted(o.clone())); }
+                if self.own(v0) { o.push(Owned::Ref(v0)); }
+                if self.own(v1) { o.push(Owned::Ref(v1)); }
+                T::Let2(v0, v1, g, a, Box::new(self.cl(*body, o, map, joins)))
+            }
             T::Dup(x, b) => {
                 if self.own(x) { o.push(Owned::Ref(x)) }
                 T::Dup(x, Box::new(self.cl(*b, o, map, joins)))
@@ -361,9 +380,16 @@ impl Rc {
                 match r {
                     Rhs::Block(inner) => T::Tail(Rhs::Block(Box::new(self.cl(*inner, entry, map, joins)))),
                     r if self.may_unwind(&r) && !o.is_empty() && !matches!(r, Rhs::Call(g, _) if g == self.cur) => {
-                        let x = self.fresh();
-                        map.insert(x, sorted(o));
-                        T::Let(x, r, Box::new(T::Ret(x)))
+                        if self.ret2[self.cur] {
+                            let Rhs::Call(g, a) = r else { unreachable!("ret2 tail call") };
+                            let (x0, x1) = (self.fresh(), self.fresh());
+                            map.insert(x0, sorted(o));
+                            T::Let2(x0, x1, g, a, Box::new(T::Ret2(x0, x1)))
+                        } else {
+                            let x = self.fresh();
+                            map.insert(x, sorted(o));
+                            T::Let(x, r, Box::new(T::Ret(x)))
+                        }
                     }
                     r => {
                         debug_assert!(o.is_empty() || matches!(r, Rhs::Call(g, _) if g == self.cur) || !self.may_unwind(&r), "owned references across a self tail call");
@@ -384,6 +410,7 @@ impl Rc {
                 T::Jump(j)
             }
             T::Ret(v) => T::Ret(v),
+            T::Ret2(a, b) => T::Ret2(a, b),
             T::Fail => {
                 let mut k = T::Fail;
                 for it in o.into_iter().rev() {
@@ -410,9 +437,17 @@ impl Rc {
                 self.lets.insert(*v, s.clone());
                 s
             }
+            T::Let2(v0, v1, _, a, b) => {
+                let mut s = self.fv(b);
+                s.remove(v0);
+                s.remove(v1);
+                s.extend(a.iter().copied());
+                s
+            }
             T::Dup(v, b) | T::Drop(v, b) => { let mut s = self.fv(b); s.insert(*v); s }
             T::Cell(_, _, _, b) => self.fv(b),
             T::Ret(v) => S::from([*v]),
+            T::Ret2(a, b) => S::from([*a, *b]),
             T::Tail(r) => self.fv_rhs(r),
             T::If(v, a, b) | T::IsCtor(v, _, _, _, a, b) => { let mut s = self.fv(a); s.extend(self.fv(b)); s.insert(*v); s }
             T::Join(j, jb, m) => { let s = self.fv(jb); self.joins.insert(*j, s); self.fv(m) }
@@ -559,12 +594,47 @@ impl Rc {
                 let out = wraps.into_iter().rev().fold(self.rc(body, next, ctx, in_block), |k, w| w(k));
                 pre.into_iter().fold(T::Let(v, r, bx(out)), |k, d| T::Dup(d, bx(k)))
             }
+            T::Let2(v0, v1, g, a, body) => {
+                let mut body = *body;
+                let live = self.fv(&body);
+                let cons: Vec<V> = a.iter().zip(&self.sig[g]).filter(|(_, own)| **own).map(|(x, _)| *x).collect();
+                let mut pre = Self::dups(&cons, &live, &owned);
+                let needed = ctx.needed(&live);
+                let leaving: Vec<V> = cons.iter().filter(|c| owned.contains(c) && !live.contains(c)).copied().collect();
+                for c in &leaving {
+                    for (f, _) in ctx.fields.remove(c).unwrap_or_default() {
+                        ctx.parent.remove(&f);
+                        if needed.contains(&f) { pre.push(f); owned.insert(f); }
+                    }
+                }
+                let mut next: S = owned.intersection(&live).copied().collect();
+                let mut wraps = vec![];
+                for d in owned.iter().filter(|o| !live.contains(o) && !cons.contains(o)).copied().collect::<Vec<_>>() {
+                    next.extend(self.drop_reusing(d, &live, &mut ctx, &mut body, &mut wraps));
+                }
+                if live.contains(&v0) { next.insert(v0); } else if self.own(v0) { wraps.push(Box::new(move |k| T::Drop(v0, bx(k)))); }
+                if live.contains(&v1) { next.insert(v1); } else if self.own(v1) { wraps.push(Box::new(move |k| T::Drop(v1, bx(k)))); }
+                let out = wraps.into_iter().rev().fold(self.rc(body, next, ctx, in_block), |k, w| w(k));
+                pre.into_iter().fold(T::Let2(v0, v1, g, a, bx(out)), |k, d| T::Dup(d, bx(k)))
+            }
             T::Ret(x) => {
                 let live = S::from([x]);
                 let mut wraps = vec![];
                 for d in owned.iter().filter(|d| **d != x).copied().collect::<Vec<_>>() { self.drop_var(d, &live, &mut ctx, None, None, &mut wraps); }
                 let out = wraps.into_iter().rev().fold(T::Ret(x), |k, w| w(k));
                 if owned.contains(&x) { out } else { T::Dup(x, bx(out)) }
+            }
+            T::Ret2(x, y) => {
+                let live = S::from([x, y]);
+                let mut wraps = vec![];
+                let mut now_owned = owned.clone();
+                for d in owned.iter().filter(|d| !live.contains(d)).copied().collect::<Vec<_>>() {
+                    now_owned.retain(|v| *v != d);
+                    now_owned.extend(self.drop_var(d, &live, &mut ctx, None, None, &mut wraps));
+                }
+                let pre = Self::dups(&[x, y], &S::new(), &now_owned);
+                let out = wraps.into_iter().rev().fold(T::Ret2(x, y), |k, w| w(k));
+                pre.into_iter().fold(out, |k, d| T::Dup(d, bx(k)))
             }
             T::Tail(Rhs::Call(g, a)) if in_block => {
                 let tmp = self.fresh();
@@ -683,12 +753,12 @@ fn collect_alloc_arities(t: &T, out: &mut HashSet<u16>) {
     match t {
         T::Let(_, r, b) => { rhs(r, out); collect_alloc_arities(b, out); }
         T::Tail(r) => rhs(r, out),
-        T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_alloc_arities(b, out),
+        T::Let2(_, _, _, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_alloc_arities(b, out),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             collect_alloc_arities(a, out);
             collect_alloc_arities(b, out);
         }
-        T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -702,13 +772,13 @@ fn collect_field_src(t: &T, out: &mut HashMap<V, (V, u16)>) {
             collect_field_src(bt, out);
             collect_field_src(b, out);
         }
-        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_field_src(b, out),
+        T::Let(_, _, b) | T::Let2(_, _, _, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_field_src(b, out),
         T::Tail(Rhs::Block(bt)) => collect_field_src(bt, out),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             collect_field_src(a, out);
             collect_field_src(b, out);
         }
-        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -717,10 +787,11 @@ fn compute_can_throw(funcs: &[Func]) -> Vec<bool> {
         match t {
             T::Fail => true,
             T::Let(_, r, b) => scan_rhs(r, calls) | scan(b, calls),
+            T::Let2(_, _, g, _, b) => { calls.push(*g); scan(b, calls) }
             T::Tail(r) => scan_rhs(r, calls),
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => scan(b, calls),
             T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => scan(a, calls) | scan(b, calls),
-            T::Ret(_) | T::Jump(_) => false,
+            T::Ret(_) | T::Ret2(..) | T::Jump(_) => false,
         }
     }
     fn scan_rhs(r: &Rhs, calls: &mut Vec<usize>) -> bool {
@@ -787,7 +858,7 @@ fn assign_ex(t: &mut T, tok: V, nf: u16, live_jumps: &mut HashSet<Jn>) -> bool {
             let x = assign_ex(a, tok, nf, live_jumps);
             assign_ex(b, tok, nf, live_jumps) || x
         }
-        T::Cell(_, _, _, b) => assign_ex(b, tok, nf, live_jumps),
+        T::Cell(_, _, _, b) | T::Let2(_, _, _, _, b) => assign_ex(b, tok, nf, live_jumps),
         T::Jump(j) => {
             live_jumps.insert(*j);
             false
@@ -823,10 +894,11 @@ mod tests {
                 if let Rhs::Block(bt) = r { collect_defs(bt, defs); }
                 collect_defs(b, defs);
             }
+            T::Let2(v0, v1, _, _, b) => { defs.push(*v0); defs.push(*v1); collect_defs(b, defs); }
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_defs(b, defs),
             T::Tail(Rhs::Block(bt)) => collect_defs(bt, defs),
             T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { collect_defs(a, defs); collect_defs(b, defs); }
-            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+            T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
         }
     }
 
@@ -834,10 +906,10 @@ mod tests {
         match t {
             T::Let(lhs, Rhs::Set(..), b) => matches!(&**b, T::Drop(d, _) if d == lhs) && set_results_are_dropped(b),
             T::Let(_, r, b) => (match r { Rhs::Block(bt) => set_results_are_dropped(bt), _ => true }) && set_results_are_dropped(b),
-            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => set_results_are_dropped(b),
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) | T::Let2(_, _, _, _, b) => set_results_are_dropped(b),
             T::Tail(Rhs::Block(bt)) => set_results_are_dropped(bt),
             T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => set_results_are_dropped(a) && set_results_are_dropped(b),
-            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => true,
+            T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => true,
         }
     }
 
@@ -919,10 +991,10 @@ mod tests {
                 if let Rhs::Block(bt) = r { lets_of(bt, out); }
                 lets_of(b, out);
             }
-            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => lets_of(b, out),
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) | T::Let2(_, _, _, _, b) => lets_of(b, out),
             T::Tail(Rhs::Block(bt)) => lets_of(bt, out),
             T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { lets_of(a, out); lets_of(b, out); }
-            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+            T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
         }
     }
 
@@ -1044,7 +1116,7 @@ mod tests {
             bx(T::IsCtor(2, 0, 0, false, leaf_case, node_case)),
         );
         let funcs = vec![
-            Func { name: "lookup".into(), params: vec![1, 2], body, closure: false },
+            Func { name: "lookup".into(), params: vec![1, 2], body, closure: false, ret2: false },
             Func {
                 name: "caller".into(),
                 params: vec![],
@@ -1074,6 +1146,7 @@ mod tests {
                     )),
                 ),
                 closure: false,
+                ret2: false,
             },
         ];
         let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 30, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None };
@@ -1094,10 +1167,58 @@ mod tests {
             Rhs::Alloc(0, vec![1]),
             bx(T::Tail(Rhs::Call(0, vec![2]))),
         );
-        let funcs = vec![Func { name: "loop_alloc".into(), params: vec![1], body, closure: false }];
+        let funcs = vec![Func { name: "loop_alloc".into(), params: vec![1], body, closure: false, ret2: false }];
         let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 4, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None };
         let repr = crate::repr::analyze(&prog);
         let rc = Rc::new(prog.nvars, repr, &prog.funcs);
         assert!(rc.sig[0][0], "self-tail receiving fresh alloc must own parameter");
+    }
+
+    #[test]
+    fn ret2_duplicates_same_var_and_drops_unused_owned_let2() {
+        let f_dup = Func { name: "dup_pair".into(), params: vec![1], body: T::Ret2(1, 1), closure: false, ret2: true };
+        let f_borrow = Func {
+            name: "dup_field".into(),
+            params: vec![10],
+            body: T::Cell(10, 0, 1, bx(T::Let(11, Rhs::Field(10, 0, Some((0, 1))), bx(T::Ret2(11, 11))))),
+            closure: false,
+            ret2: true,
+        };
+        let caller = Func {
+            name: "caller".into(),
+            params: vec![2],
+            body: T::Let(
+                3,
+                Rhs::Int(9),
+                bx(T::Let(
+                    4,
+                    Rhs::Alloc(0, vec![3]),
+                    bx(T::Let2(
+                        5,
+                        6,
+                        0,
+                        vec![4],
+                        bx(T::Ret(5)),
+                    )),
+                )),
+            ),
+            closure: false,
+            ret2: false,
+        };
+        let prog = Program { funcs: vec![f_dup, f_borrow, caller], statics: vec![], ncafs: 0, nvars: 12, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None };
+        let repr = crate::repr::analyze(&prog);
+        let mut rc = Rc::new(prog.nvars, repr, &prog.funcs);
+        assert!(rc.sig[0][0], "returned param must be owned");
+        assert!(!rc.sig[1][0], "read-only cell param should stay borrowed");
+        let mut it = prog.funcs.into_iter();
+        let lowered_dup = rc.func(0, it.next().unwrap());
+        let dup_s = format!("{:?}", lowered_dup.body);
+        assert_eq!(dup_s.matches("Dup(1,").count(), 1, "Ret2(1, 1) on owned 1 must dup once: {dup_s}");
+        let lowered_borrow = rc.func(1, it.next().unwrap());
+        let bor_s = format!("{:?}", lowered_borrow.body);
+        assert_eq!(bor_s.matches("Dup(11,").count(), 2, "Ret2(11, 11) on borrowed field 11 must dup twice: {bor_s}");
+        let lowered_caller = rc.func(2, it.next().unwrap());
+        let caller_s = format!("{:?}", lowered_caller.body);
+        assert!(!caller_s.contains("Drop(4,") && caller_s.contains("Drop(6,"), "caller moves 4 and drops unused ret2 result 6: {caller_s}");
     }
 }

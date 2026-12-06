@@ -96,6 +96,10 @@ pub enum T {
     Dup(V, Box<T>),
     Drop(V, Box<T>),
     Ret(V),
+    /// Returns two words directly from an unboxed worker function.
+    Ret2(V, V),
+    /// Calls an unboxed two-word worker function and binds both return words.
+    Let2(V, V, usize, Vec<V>, Box<T>),
     Tail(Rhs),
     If(V, Box<T>, Box<T>),
     IsCtor(V, u16, u16, bool, Box<T>, Box<T>),
@@ -107,7 +111,8 @@ pub enum T {
     Fail,
 }
 
-pub struct Func { pub name: String, pub params: Vec<V>, pub body: T, pub closure: bool }
+/// If `ret2` is true, returns two words via `Ret2` instead of boxing a single heap value.
+pub struct Func { pub name: String, pub params: Vec<V>, pub body: T, pub closure: bool, pub ret2: bool }
 /// A word of static data: an immediate, the address of another static cell, or a function address.
 #[derive(Clone, Copy, Debug)]
 pub enum SVal { Imm(i64), Int(i64), Ref(usize), Code(usize) }
@@ -153,9 +158,9 @@ pub fn each_child(t: &mut T, f: &mut dyn FnMut(&mut T)) {
     match t {
         T::Let(_, r, b) => { if let Rhs::Block(bt) = r { f(&mut **bt) } f(&mut **b) }
         T::Tail(Rhs::Block(bt)) => f(&mut **bt),
-        T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => f(&mut **b),
+        T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) | T::Let2(_, _, _, _, b) => f(&mut **b),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { f(&mut **a); f(&mut **b) }
-        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -163,10 +168,10 @@ pub fn each_child(t: &mut T, f: &mut dyn FnMut(&mut T)) {
 pub fn has_self_tail(t: &T, fi: usize) -> bool {
     match t {
         T::Tail(Rhs::Call(g, _)) => *g == fi,
-        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => has_self_tail(b, fi),
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) | T::Let2(_, _, _, _, b) => has_self_tail(b, fi),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             has_self_tail(a, fi) || has_self_tail(b, fi)
         }
-        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => false,
+        T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => false,
     }
 }

@@ -82,10 +82,10 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     flags.set("unwind_info", "true")?;
     let isa = cranelift_native::builder().map_err(|e| anyhow!(e))?.finish(settings::Flags::new(flags))?;
     let mut m = ObjectModule::new(ObjectBuilder::new(isa, "pursc", default_libcall_names())?);
-    let sig = |m: &ObjectModule, n: usize| -> Signature {
+    let sig = |m: &ObjectModule, n: usize, nrets: usize| -> Signature {
         let mut s = m.make_signature();
         s.params.extend((0..n).map(|_| AbiParam::new(I64)));
-        s.returns.push(AbiParam::new(I64));
+        s.returns.extend((0..nrets).map(|_| AbiParam::new(I64)));
         s
     };
     let exts_count = foreign::exts().count();
@@ -94,10 +94,10 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         .copied()
         .chain(foreign::exts().map(|e| (e.sym, e.runtime_arity())))
         .chain(p.user_exts.iter().map(|u| (u.symbol.as_str(), u.arity)));
-    let rt = names.map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, a))).collect::<Result<Vec<_>, _>>()?;
+    let rt = names.map(|(n, a)| m.declare_function(n, Linkage::Import, &sig(&m, a, 1))).collect::<Result<Vec<_>, _>>()?;
     let fns = p.funcs.iter().map(|f| {
         let link = if f.name == "pursc_main" { Linkage::Export } else { Linkage::Local };
-        m.declare_function(&f.name, link, &sig(&m, f.params.len()))
+        m.declare_function(&f.name, link, &sig(&m, f.params.len(), if f.ret2 { 2 } else { 1 }))
     }).collect::<Result<Vec<_>, _>>()?;
     let statics = (0..p.statics.len()).map(|i| m.declare_data(&format!("pursc_static{i}"), Linkage::Local, true, false)).collect::<Result<Vec<_>, _>>()?;
     for (id, st) in statics.iter().zip(&p.statics) {
@@ -169,13 +169,13 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     let bump_data = m.declare_data("BUMP", Linkage::Import, true, false)?;
     let hints_data = m.declare_data("HINTS", Linkage::Import, true, false)?;
     let mut fctx = FunctionBuilderContext::new();
-    let resume_sig = sig(&m, 1);
+    let resume_sig = sig(&m, 1, 1);
     let resume = m.declare_function("_Unwind_Resume", Linkage::Import, &resume_sig)?;
     let mut unwind = vec![];
     let mut pads: Vec<Vec<(u32, u32)>> = vec![];
     for (i, f) in p.funcs.iter().enumerate() {
         let mut ctx = m.make_context();
-        ctx.func.signature = sig(&m, f.params.len());
+        ctx.func.signature = sig(&m, f.params.len(), if f.ret2 { 2 } else { 1 });
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
         let free = inline_alloc.then(|| m.declare_data_in_func(free_lists, b.func));
         let bump = inline_alloc.then(|| m.declare_data_in_func(bump_data, b.func));
@@ -226,7 +226,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         lsdas[i] = Some(id);
     }
     let personality = match lsdas.iter().any(Option::is_some) {
-        true => Some(m.declare_function("pursc_personality", Linkage::Import, &sig(&m, 5))?),
+        true => Some(m.declare_function("pursc_personality", Linkage::Import, &sig(&m, 5, 1))?),
         false => None,
     };
     let cie = m.isa().create_systemv_cie().ok_or_else(|| anyhow!("target has no System V CIE"))?;
@@ -296,10 +296,10 @@ pub(crate) fn collect_allocs(t: &T, out: &mut HashMap<V, Vec<V>>) {
     match t {
         T::Let(v, Rhs::Alloc(_, fs) | Rhs::AllocAt(_, _, fs), b) => { out.insert(*v, fs.clone()); collect_allocs(b, out) }
         T::Let(_, Rhs::Block(bt), b) => { collect_allocs(bt, out); collect_allocs(b, out) }
-        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_allocs(b, out),
+        T::Let(_, _, b) | T::Let2(_, _, _, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_allocs(b, out),
         T::Tail(Rhs::Block(bt)) => collect_allocs(bt, out),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { collect_allocs(a, out); collect_allocs(b, out) }
-        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -313,13 +313,13 @@ pub(crate) fn collect_const_imms(t: &T, out: &mut HashMap<V, i64>) {
             collect_const_imms(bt, out);
             collect_const_imms(b, out);
         }
-        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_const_imms(b, out),
+        T::Let(_, _, b) | T::Let2(_, _, _, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_const_imms(b, out),
         T::Tail(Rhs::Block(bt)) => collect_const_imms(bt, out),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             collect_const_imms(a, out);
             collect_const_imms(b, out);
         }
-        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -333,13 +333,13 @@ pub(crate) fn collect_const_ints(t: &T, out: &mut HashMap<V, i64>) {
             collect_const_ints(bt, out);
             collect_const_ints(b, out);
         }
-        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_const_ints(b, out),
+        T::Let(_, _, b) | T::Let2(_, _, _, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_const_ints(b, out),
         T::Tail(Rhs::Block(bt)) => collect_const_ints(bt, out),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
             collect_const_ints(a, out);
             collect_const_ints(b, out);
         }
-        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -363,13 +363,10 @@ impl Cg<'_, '_> {
 
     fn rt(&mut self, i: usize, args: &[Value]) -> Value { let f = self.rt_ref(i); self.call(f, args) }
 
-    /// A call that can unwind, with the references the frame owns across it. Its exception edge goes to a landing pad
-    /// that releases `cl` and resumes the unwind.
-    fn call_pad(&mut self, f: FuncRef, args: &[Value], cl: &[Owned]) -> Value {
-        if cl.is_empty() { return self.call(f, args) }
+    fn pad_block(&mut self, cl: &[Owned]) -> Block {
         let mut key = cl.to_vec();
         key.sort();
-        let pad = match self.pads.get(&key) {
+        match self.pads.get(&key) {
             Some(b) => *b,
             None => {
                 let b = self.b.create_block();
@@ -379,7 +376,14 @@ impl Cg<'_, '_> {
                 self.pending.push((b, key));
                 b
             }
-        };
+        }
+    }
+
+    /// A call that can unwind, with the references the frame owns across it. Its exception edge goes to a landing pad
+    /// that releases `cl` and resumes the unwind.
+    fn call_pad(&mut self, f: FuncRef, args: &[Value], cl: &[Owned]) -> Value {
+        if cl.is_empty() { return self.call(f, args) }
+        let pad = self.pad_block(cl);
         let sig = self.b.func.dfg.ext_funcs[f].signature;
         let ok = self.b.create_block();
         self.b.append_block_param(ok, I64);
@@ -389,6 +393,29 @@ impl Cg<'_, '_> {
         self.b.ins().try_call(f, args, table);
         self.b.switch_to_block(ok);
         self.b.block_params(ok)[0]
+    }
+
+    fn call2(&mut self, f: usize, args: &[V], cl: &[Owned]) -> (Value, Value) {
+        let want: Vec<bool> = self.funcs[f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
+        let xs = self.call_vals(args, &want);
+        let c = self.callee(f);
+        if cl.is_empty() {
+            let call = self.b.ins().call(c, &xs);
+            let rs = self.b.inst_results(call);
+            return (rs[0], rs[1]);
+        }
+        let pad = self.pad_block(cl);
+        let sig = self.b.func.dfg.ext_funcs[c].signature;
+        let ok = self.b.create_block();
+        self.b.append_block_param(ok, I64);
+        self.b.append_block_param(ok, I64);
+        let normal = BlockCall::new(ok, [BlockArg::TryCallRet(0), BlockArg::TryCallRet(1)], &mut self.b.func.dfg.value_lists);
+        let exn = BlockCall::new(pad, [BlockArg::TryCallExn(0), BlockArg::TryCallExn(1)], &mut self.b.func.dfg.value_lists);
+        let table = self.b.func.dfg.exception_tables.push(ExceptionTableData::new(sig, normal, [ExceptionTableItem::Default(exn)]));
+        self.b.ins().try_call(c, &xs, table);
+        self.b.switch_to_block(ok);
+        let ps = self.b.block_params(ok);
+        (ps[0], ps[1])
     }
 
     fn rt_pad(&mut self, i: usize, args: &[Value], cl: &[Owned]) -> Value { let f = self.rt_ref(i); self.call_pad(f, args, cl) }
@@ -456,6 +483,13 @@ impl Cg<'_, '_> {
         });
     }
 
+    fn conv_ret2_word(&mut self, v: Value, from_raw: bool, to_raw: bool) -> Value {
+        if from_raw == to_raw { return v; }
+        let t = if from_raw { self.b.ins().ireduce(I32, v) } else { v };
+        let c = self.conv(t, from_raw, to_raw);
+        if to_raw { self.b.ins().sextend(I64, c) } else { c }
+    }
+
     fn ret(&mut self, mut x: Value, k: Option<Block>) {
         match k {
             None => {
@@ -506,6 +540,19 @@ impl Cg<'_, '_> {
                 self.b.def_var(var, x);
                 self.t(body, k);
             }
+            T::Let2(v0, v1, f, args, body) => {
+                self.cond = None;
+                let (mut r0, mut r1) = self.call2(*f, args, &self.cleanup(*v0));
+                let [raw0, raw1] = self.rc.ret2_raw[*f];
+                if raw0 { r0 = self.b.ins().ireduce(I32, r0); }
+                if raw1 { r1 = self.b.ins().ireduce(I32, r1); }
+                let r0 = self.conv(r0, raw0, self.rc.raw.contains(v0));
+                let r1 = self.conv(r1, raw1, self.rc.raw.contains(v1));
+                let (var0, var1) = (self.var(*v0), self.var(*v1));
+                self.b.def_var(var0, r0);
+                self.b.def_var(var1, r1);
+                self.t(body, k);
+            }
             T::Dup(v, body) => {
                 if !self.rc.scalar.contains(v) { let x = self.nat(*v); self.inc(x); }
                 self.t(body, k);
@@ -519,12 +566,31 @@ impl Cg<'_, '_> {
                 let x = self.conv(x, self.rc.raw.contains(v), self.ret_raw(k));
                 self.ret(x, k);
             }
+            T::Ret2(a, b) => {
+                debug_assert!(k.is_none() && self.funcs[self.me].ret2);
+                let [r0, r1] = self.rc.ret2_raw[self.me];
+                let va = self.nat(*a);
+                let va = self.conv(va, self.rc.raw.contains(a), r0);
+                let va = if r0 { self.b.ins().sextend(I64, va) } else { va };
+                let vb = self.nat(*b);
+                let vb = self.conv(vb, self.rc.raw.contains(b), r1);
+                let vb = if r1 { self.b.ins().sextend(I64, vb) } else { vb };
+                self.b.ins().return_(&[va, vb]);
+            }
             T::Tail(Rhs::Call(f, args)) if *f == self.me && k.is_none() => {
                 let params = self.params;
                 let want: Vec<bool> = params.iter().map(|p| self.rc.raw.contains(p)).collect();
                 let xs = self.vals(args, &want);
                 for (p, x) in params.iter().zip(xs) { let var = self.var(*p); self.b.def_var(var, x); }
                 self.b.ins().jump(self.lp, &[]);
+            }
+            T::Tail(Rhs::Call(f, args)) if k.is_none() && self.funcs[self.me].ret2 => {
+                let (r0, r1) = self.call2(*f, args, &[]);
+                let [fr0, fr1] = self.rc.ret2_raw[*f];
+                let [mr0, mr1] = self.rc.ret2_raw[self.me];
+                let r0 = self.conv_ret2_word(r0, fr0, mr0);
+                let r1 = self.conv_ret2_word(r1, fr1, mr1);
+                self.b.ins().return_(&[r0, r1]);
             }
             T::Tail(Rhs::Block(bt)) => { self.cond = None; self.t(bt, k); }
             T::Tail(r) => {

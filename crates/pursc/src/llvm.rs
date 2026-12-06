@@ -171,12 +171,12 @@ fn collect_escaping(p: &Program) -> HashSet<usize> {
                 out.insert(*f);
             }
             T::Tail(Rhs::Block(bt)) => walk_t(bt, out),
-            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => walk_t(b, out),
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) | T::Let2(_, _, _, _, b) => walk_t(b, out),
             T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
                 walk_t(a, out);
                 walk_t(b, out);
             }
-            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+            T::Tail(_) | T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
         }
     }
     let mut escaping = HashSet::new();
@@ -239,6 +239,10 @@ fn compute_nounwind(p: &Program) -> Vec<bool> {
                 walk_rhs(r, direct, calls);
                 walk_t(b, direct, calls);
             }
+            T::Let2(_, _, g, _, b) => {
+                calls.push(*g);
+                walk_t(b, direct, calls);
+            }
             T::Tail(r) => walk_rhs(r, direct, calls),
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => walk_t(b, direct, calls),
             T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
@@ -246,7 +250,7 @@ fn compute_nounwind(p: &Program) -> Vec<bool> {
                 walk_t(b, direct, calls);
             }
             T::Fail => *direct = true,
-            T::Ret(_) | T::Jump(_) => {}
+            T::Ret(_) | T::Ret2(..) | T::Jump(_) => {}
         }
     }
     let n = p.funcs.len();
@@ -308,7 +312,8 @@ fn emit_func(
         .map(|k| format!("i64 %arg{k}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let _ = writeln!(out, "define {link}{cc}i64 {}({params_sig}){attrs}{pers} {{", sym(&f.name));
+    let ret_ty = if f.ret2 { "{ i64, i64 }" } else { "i64" };
+    let _ = writeln!(out, "define {link}{cc}{ret_ty} {}({params_sig}){attrs}{pers} {{", sym(&f.name));
 
     let mut cg = LlvmCg {
         entry_allocas: String::new(),
@@ -545,13 +550,10 @@ impl LlvmCg<'_> {
         t
     }
 
-    fn call_pad(&mut self, target_sym: &str, args: &[String], cl: &[Owned], cc: &str) -> String {
-        if cl.is_empty() {
-            return self.call_sym(target_sym, args, false, cc);
-        }
+    fn ensure_pad(&mut self, cl: &[Owned]) -> String {
         let mut key = cl.to_vec();
         key.sort();
-        let pad = match self.pads.get(&key) {
+        match self.pads.get(&key) {
             Some(b) => b.clone(),
             None => {
                 let b = self.blk("pad");
@@ -559,7 +561,14 @@ impl LlvmCg<'_> {
                 self.pending.push((b.clone(), key));
                 b
             }
-        };
+        }
+    }
+
+    fn call_pad(&mut self, target_sym: &str, args: &[String], cl: &[Owned], cc: &str) -> String {
+        if cl.is_empty() {
+            return self.call_sym(target_sym, args, false, cc);
+        }
+        let pad = self.ensure_pad(cl);
         let ok = self.blk("ok");
         let arg_list = args.iter().map(|a| format!("i64 {a}")).collect::<Vec<_>>().join(", ");
         let r = self.tmp();
@@ -570,6 +579,79 @@ impl LlvmCg<'_> {
         );
         self.label(&ok);
         r
+    }
+
+    fn call2_sym(&mut self, target_sym: &str, args: &[String], tail: bool, cc: &str) -> String {
+        let arg_list = args.iter().map(|a| format!("i64 {a}")).collect::<Vec<_>>().join(", ");
+        let t = self.tmp();
+        let prefix = if tail { "tail call" } else { "call" };
+        let _ = writeln!(self.body, "  {t} = {prefix} {cc}{{ i64, i64 }} {}({arg_list})", sym(target_sym));
+        t
+    }
+
+    fn call2_pad(&mut self, f: usize, args: &[String], cl: &[Owned]) -> (String, String) {
+        let cc = if self.fastcc[f] { "fastcc " } else { "" };
+        let target_sym = self.funcs[f].name.clone();
+        let pair = if cl.is_empty() {
+            self.call2_sym(&target_sym, args, false, cc)
+        } else {
+            let pad = self.ensure_pad(cl);
+            let ok = self.blk("ok");
+            let arg_list = args.iter().map(|a| format!("i64 {a}")).collect::<Vec<_>>().join(", ");
+            let r = self.tmp();
+            let _ = writeln!(
+                self.body,
+                "  {r} = invoke {cc}{{ i64, i64 }} {}({arg_list})\n          to label %{ok} unwind label %{pad}",
+                sym(&target_sym)
+            );
+            self.label(&ok);
+            r
+        };
+        let (v0, v1) = (self.tmp(), self.tmp());
+        let _ = writeln!(self.body, "  {v0} = extractvalue {{ i64, i64 }} {pair}, 0");
+        let _ = writeln!(self.body, "  {v1} = extractvalue {{ i64, i64 }} {pair}, 1");
+        (v0, v1)
+    }
+
+    fn conv_ret2_word(&mut self, mut v: String, from_raw: bool, to_raw: bool) -> String {
+        if from_raw == to_raw {
+            return v;
+        }
+        if from_raw {
+            let t = self.tmp();
+            let _ = writeln!(self.body, "  {t} = trunc i64 {v} to i32");
+            v = t;
+        }
+        v = self.conv(v, from_raw, to_raw);
+        if to_raw {
+            let t = self.tmp();
+            let _ = writeln!(self.body, "  {t} = sext i32 {v} to i64");
+            v = t;
+        }
+        v
+    }
+
+    fn ret2_pair(&mut self, v0: &str, v1: &str) {
+        if self.terminated {
+            return;
+        }
+        let (p0, p1) = (self.tmp(), self.tmp());
+        let _ = writeln!(self.body, "  {p0} = insertvalue {{ i64, i64 }} undef, i64 {v0}, 0");
+        let _ = writeln!(self.body, "  {p1} = insertvalue {{ i64, i64 }} {p0}, i64 {v1}, 1");
+        let _ = writeln!(self.body, "  ret {{ i64, i64 }} {p1}");
+        self.terminated = true;
+    }
+
+    fn abi_i64(&mut self, v: V, to_raw: bool) -> String {
+        let x = self.nat(v);
+        let c = self.conv(x, self.rc.raw.contains(&v), to_raw);
+        if to_raw {
+            let ext = self.tmp();
+            let _ = writeln!(self.body, "  {ext} = sext i32 {c} to i64");
+            ext
+        } else {
+            c
+        }
     }
 
     fn rt(&mut self, i: usize, args: &[String]) -> String {
@@ -798,6 +880,29 @@ impl LlvmCg<'_> {
                 self.def_var(*v, &x);
                 self.t(body, k);
             }
+            T::Let2(v0, v1, f, args, body) => {
+                self.cond = None;
+                let want: Vec<bool> = self.funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
+                let xs = self.call_vals(args, &want);
+                let cl = self.cleanup(*v0);
+                let (mut r0, mut r1) = self.call2_pad(*f, &xs, &cl);
+                let [raw0, raw1] = self.rc.ret2_raw[*f];
+                if raw0 {
+                    let t = self.tmp();
+                    let _ = writeln!(self.body, "  {t} = trunc i64 {r0} to i32");
+                    r0 = t;
+                }
+                if raw1 {
+                    let t = self.tmp();
+                    let _ = writeln!(self.body, "  {t} = trunc i64 {r1} to i32");
+                    r1 = t;
+                }
+                let r0 = self.conv(r0, raw0, self.rc.raw.contains(v0));
+                let r1 = self.conv(r1, raw1, self.rc.raw.contains(v1));
+                self.def_var(*v0, &r0);
+                self.def_var(*v1, &r1);
+                self.t(body, k);
+            }
             T::Dup(v, body) => {
                 if !self.rc.scalar.contains(v) {
                     let x = self.nat(*v);
@@ -820,6 +925,12 @@ impl LlvmCg<'_> {
                 let x = self.conv(x, self.rc.raw.contains(v), self.ret_raw(k));
                 self.ret(x, k);
             }
+            T::Ret2(a, b) => {
+                let [r0, r1] = self.rc.ret2_raw[self.me];
+                let va = self.abi_i64(*a, r0);
+                let vb = self.abi_i64(*b, r1);
+                self.ret2_pair(&va, &vb);
+            }
             T::Tail(Rhs::Call(f, args)) if *f == self.me && k.is_none() => {
                 let params = self.params;
                 let want: Vec<bool> = params.iter().map(|p| self.rc.raw.contains(p)).collect();
@@ -829,7 +940,29 @@ impl LlvmCg<'_> {
                 }
                 self.br("lp");
             }
-            T::Tail(Rhs::Call(f, args)) if k.is_none() && self.rc.ret_raw[*f] == self.rc.ret_raw[self.me] => {
+            T::Tail(Rhs::Call(f, args))
+                if k.is_none()
+                    && self.funcs[self.me].ret2
+                    && self.rc.ret2_raw[*f] == self.rc.ret2_raw[self.me] =>
+            {
+                let want: Vec<bool> = self.funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
+                let xs = self.call_vals(args, &want);
+                let cc = if self.fastcc[*f] { "fastcc " } else { "" };
+                let pair = self.call2_sym(&self.funcs[*f].name, &xs, true, cc);
+                let _ = writeln!(self.body, "  ret {{ i64, i64 }} {pair}");
+                self.terminated = true;
+            }
+            T::Tail(Rhs::Call(f, args)) if k.is_none() && self.funcs[self.me].ret2 => {
+                let want: Vec<bool> = self.funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
+                let xs = self.call_vals(args, &want);
+                let (r0, r1) = self.call2_pad(*f, &xs, &[]);
+                let [fr0, fr1] = self.rc.ret2_raw[*f];
+                let [mr0, mr1] = self.rc.ret2_raw[self.me];
+                let r0 = self.conv_ret2_word(r0, fr0, mr0);
+                let r1 = self.conv_ret2_word(r1, fr1, mr1);
+                self.ret2_pair(&r0, &r1);
+            }
+            T::Tail(Rhs::Call(f, args)) if k.is_none() && !self.funcs[self.me].ret2 && self.rc.ret_raw[*f] == self.rc.ret_raw[self.me] => {
                 let want: Vec<bool> = self.funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
                 let xs = self.call_vals(args, &want);
                 let cc = if self.fastcc[*f] { "fastcc " } else { "" };
@@ -1873,8 +2006,8 @@ mod tests {
         );
         let prog = Program {
             funcs: vec![
-                Func { name: "go$cold0".into(), params: vec![10, 11], body: loop_body, closure: false },
-                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false },
+                Func { name: "go$cold0".into(), params: vec![10, 11], body: loop_body, closure: false, ret2: false },
+                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false, ret2: false },
             ],
             statics: vec![
                 Static::Str(vec![b'h' as u16, b'i' as u16]),
@@ -1930,8 +2063,8 @@ mod tests {
         );
         let prog = Program {
             funcs: vec![
-                Func { name: "helper".into(), params: vec![1], body: helper_body, closure: false },
-                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false },
+                Func { name: "helper".into(), params: vec![1], body: helper_body, closure: false, ret2: false },
+                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false, ret2: false },
             ],
             statics: vec![],
             ncafs: 0,
@@ -1970,6 +2103,7 @@ mod tests {
                 params: vec![1, 2],
                 body: apply_body,
                 closure: false,
+                ret2: false,
             }],
             statics: vec![],
             ncafs: 0,
@@ -1994,5 +2128,46 @@ mod tests {
 
         let ll_checked = emit(&prog, &rc, false).unwrap();
         assert!(ll_checked.contains("declare i64 @\"rt_alloc\"(i64, i64) nounwind"));
+    }
+
+    #[test]
+    fn emits_two_word_ret2_signature_extract_and_tail_call() {
+        let leaf = T::Let(3, Rhs::Imm(FALSE), bx(T::Let(4, Rhs::Int(0), bx(T::Ret2(3, 4)))));
+        let worker = T::If(1, bx(leaf), bx(T::Let(5, Rhs::Imm(TRUE), bx(T::Ret2(5, 2)))));
+        let tail_helper = T::Tail(Rhs::Call(0, vec![6, 7]));
+        let caller = T::Let(
+            8,
+            Rhs::Int(1),
+            bx(T::Let(
+                9,
+                Rhs::Int(42),
+                bx(T::Let2(10, 11, 1, vec![8, 9], bx(T::If(10, bx(T::Ret(11)), bx(T::Ret(8)))))),
+            )),
+        );
+        let prog = Program {
+            funcs: vec![
+                Func { name: "w$unboxed".into(), params: vec![1, 2], body: worker, closure: false, ret2: true },
+                Func { name: "h$unboxed".into(), params: vec![6, 7], body: tail_helper, closure: false, ret2: true },
+                Func { name: "pursc_main".into(), params: vec![], body: caller, closure: false, ret2: false },
+            ],
+            statics: vec![],
+            ncafs: 0,
+            nvars: 12,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+        };
+        let r = repr::analyze(&prog);
+        let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
+        let prog = Program {
+            funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(),
+            ..prog
+        };
+        let ll = emit(&prog, &rc, true).unwrap();
+        assert!(ll.contains("define internal fastcc { i64, i64 } @\"w$unboxed\"(i64 %arg0, i64 %arg1) nounwind"));
+        assert!(ll.contains("insertvalue { i64, i64 } undef"));
+        assert!(ll.contains("tail call fastcc { i64, i64 } @\"w$unboxed\"("));
+        assert!(ll.contains("extractvalue { i64, i64 }"));
     }
 }

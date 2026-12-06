@@ -83,8 +83,9 @@ fn t_reads(t: &T, gs: &mut Vec<usize>, calls: &mut Vec<usize>) {
         T::Let(_, r, b) => { rhs_reads(r, gs, calls); t_reads(b, gs, calls) }
         T::Tail(r) => rhs_reads(r, gs, calls),
         T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => t_reads(b, gs, calls),
+        T::Let2(_, _, f, _, b) => { calls.push(*f); t_reads(b, gs, calls) }
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { t_reads(a, gs, calls); t_reads(b, gs, calls) }
-        T::Ret(_) | T::Jump(_) | T::Fail => {}
+        T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => {}
     }
 }
 
@@ -260,14 +261,14 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         let u = lw.fresh();
         cb.push((u, Rhs::Imm(UNIT)));
         let g = lw.funcs.len();
-        lw.funcs.push(Func { name: format!("pursc_init{i}"), params: vec![], body: wrap(cb, T::Ret(u)), closure: false });
+        lw.funcs.push(Func { name: format!("pursc_init{i}"), params: vec![], body: wrap(cb, T::Ret(u)), closure: false, ret2: false });
         let r = lw.fresh();
         all.push((r, Rhs::Call(g, vec![])));
     }
     all.extend(b);
     let u = lw.fresh();
     all.push((u, Rhs::Imm(UNIT)));
-    lw.funcs.push(Func { name: "pursc_main".into(), params: vec![], body: wrap(all, T::Ret(u)), closure: false });
+    lw.funcs.push(Func { name: "pursc_main".into(), params: vec![], body: wrap(all, T::Ret(u)), closure: false, ret2: false });
     if let Some(t) = lw.table {
         let mut labels: Vec<(String, i64)> = lw.labels.iter().map(|(s, &l)| (s.clone(), l)).collect();
         labels.sort();
@@ -294,7 +295,7 @@ impl Lw {
     }
 
     fn reserve(&mut self) -> usize {
-        self.funcs.push(Func { name: String::new(), params: vec![], body: T::Fail, closure: false });
+        self.funcs.push(Func { name: String::new(), params: vec![], body: T::Fail, closure: false, ret2: false });
         self.funcs.len() - 1
     }
 
@@ -307,7 +308,7 @@ impl Lw {
             while let Ex::Abs(a, x) = b { let v = self.fresh(); env.insert(a.clone(), Local::Val(v)); params.push(v); b = x; }
             let body = self.tail(b, &env, false).map_err(|err| anyhow!("in {k}: {err}"))?;
             let name = format!("ps{i}_{}", k.chars().take(48).map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>());
-            self.funcs[i] = Func { name, params, body, closure: false };
+            self.funcs[i] = Func { name, params, body, closure: false, ret2: false };
         }
         Ok(())
     }
@@ -658,7 +659,7 @@ impl Lw {
         }
         inner.insert(x.to_string(), Local::Val(xv));
         let t = self.tail(body, &inner, false)?;
-        self.funcs[idx] = Func { name: format!("pursc_lam{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true };
+        self.funcs[idx] = Func { name: format!("pursc_lam{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true, ret2: false };
         Ok(self.bind(b, Rhs::Clo(idx, caps.into_iter().map(|(_, l)| l.cell()).collect())))
     }
 
@@ -699,7 +700,7 @@ impl Lw {
             let (mut body, mut k) = (e, capv.len());
             while let Ex::Abs(x, inner) = body { scope.insert(x.clone(), Local::Val(params[k])); k += 1; body = inner; }
             let t = self.tail(body, &scope, false)?;
-            self.funcs[lfn.idx] = Func { name: format!("pursc_local{}", lfn.idx), params, body: t, closure: false };
+            self.funcs[lfn.idx] = Func { name: format!("pursc_local{}", lfn.idx), params, body: t, closure: false, ret2: false };
         }
         Ok(lfns)
     }
@@ -723,7 +724,7 @@ impl Lw {
             Callee::Ctor(t, _) => T::Tail(Rhs::Alloc(t, args)),
             Callee::Op(op) => { let p = self.prim(op, args, &mut loads); loads.push((r, p)); T::Ret(r) }
         };
-        self.funcs[idx] = Func { name: format!("pursc_stage{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true };
+        self.funcs[idx] = Func { name: format!("pursc_stage{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true, ret2: false };
         idx
     }
 

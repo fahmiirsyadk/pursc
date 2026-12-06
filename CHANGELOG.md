@@ -7,6 +7,14 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.35: worker-wrapper two-word return unboxing
+
+- **Two-word returns in Native IR (`crates/pursc/src/{ir,lower/mod}.rs`):** Added `Func::ret2: bool`, `T::Ret2(V, V)`, and `T::Let2(V, V, usize, Vec<V>, Box<T>)` to pass and bind two scalar/reference words directly in registers instead of allocating a heap cell.
+- **Optimizer prerequisites (`crates/pursc/src/opt.rs`):** Extended `straight_block` to flatten blocks ending in non-block `T::Tail(r)` (exposing `Let(v, Call(..), IsCtor(..))` directly) and devirtualized `Rhs::Apply` on known `Static::Cell(CLO, [SVal::Code(_)])` closures in `Path::sub_rhs`.
+- **Return unboxing worker/wrapper pass (`crates/pursc/src/unbox.rs`):** Classifies functions whose return exits form a `Maybe` (with `raw_payload` `Int` tracking), `Tuple`, or `Either`, emits `$unboxed` `ret2` workers alongside boxing wrappers for indirect/escaping callers, and rewrites non-escaping call sites (including recursive calls and `Rhs::Block` bodies) to `T::Let2`.
+- **Analysis, Perceus RC, TRMC/outlining, and codegen (`crates/pursc/src/{repr,rc,trmc,outline,codegen,llvm}.rs`):** Tracked `ret2_raw` per return slot, handled `Ret2`/`Let2` refcounting (including `Ret2(x, x)` duplication) and landing-pad cleanups, skipped `ret2` functions in TRMC while propagating `ret2` metadata to `$cold` functions, and emitted Cranelift multi-return `call`/`try_call` and LLVM `{ i64, i64 }` `define`, `insertvalue`/`extractvalue`, `invoke`, and `tail call fastcc { i64, i64 }`.
+- **Verification:** `RUSTFLAGS="-D warnings" cargo test --workspace` (`54` passed: `40 pursc + 13 pursrt + 1 pursrt-ext`), `-D warnings` release build, `MapBench` (`--checked`, `PURSC_STATS=1`) under Cranelift and `--llvm` dropping allocations from `600,004` to `300,004` (`0` allocations inside `lookups`, `live at exit=0`), and all 8 example suites (`Tests`..`IoTests`) matching Node output under Cranelift and `--llvm` (`--checked`, `live at exit=0`).
+
 ## 4.34: `pursc add` and unboxed scalar record fields
 
 - **Package management (`crates/pursc/src/cli.rs`, `crates/pursc/src/pkg/{mod,manifest}.rs`, `.github/workflows/ci.yml`, `docs/TOOLCHAIN.md`):** Added `pursc add [--test] <pkg>...` to validate packages against the workspace package set, update `pursc.lock` first, and insert sorted deduplicated dependencies into `spago.yaml` or `purs.json`.
