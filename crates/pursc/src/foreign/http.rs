@@ -15,6 +15,7 @@ pub const EXT: &[Foreign] = &[
     rt("Pursc.HTTP.acceptWebSocketFx", "rt_accept_websocket", 4),
     rt("Pursc.HTTP.sendText", "rt_ws_send", 2),
     rt("Pursc.HTTP.closeWebSocket", "rt_ws_close", 1),
+    rt("Pursc.HTTP.onSocketDrain", "rt_ws_on_drain", 2),
     rt("Pursc.HTTP.fetchTextFx", "rt_fetch_text", 3),
     rt("Pursc.HTTP.fetchFx", "rt_fetch", 6),
     rt("Pursc.HTTP.runAffFx", "rt_run_aff", 2),

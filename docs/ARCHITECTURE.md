@@ -214,7 +214,7 @@ Writes can't block, because the program's thread is also the loop that sends wha
 holds at most `PURSC_SEND_BUFFER` bytes (4 MiB), plus one item of any size when it is otherwise empty. A write past
 that empties it, fails, and wakes the connection's abort `Notify`, which drops the connection without waiting on the
 client, so a client that stops reading costs bounded memory. A producer that sends more than the cap paces itself
-with `onDrain`, whose callback runs on a later loop turn once the outbox has emptied into the connection. Incoming
+with `onDrain` (`onSocketDrain` for a WebSocket), whose callback runs on a later loop turn once the outbox has emptied into the connection. Incoming
 WebSocket messages and frames are capped at `PURSC_MAX_BODY`.
 
 `fetchText` is a GET of an `http://` URL on the same loop, over keep-alive connections pooled per worker: at most 8

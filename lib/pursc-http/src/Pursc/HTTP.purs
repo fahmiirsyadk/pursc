@@ -27,6 +27,7 @@ module Pursc.HTTP
   , acceptWebSocket
   , sendText
   , closeWebSocket
+  , onSocketDrain
   , fetchText
   , fetch
   , runAffFx
@@ -140,6 +141,10 @@ foreign import sendText :: WebSocket -> String -> Effect Boolean
 
 -- | Closes the socket; its `close` handler runs when the closing handshake is done.
 foreign import closeWebSocket :: WebSocket -> Effect Unit
+
+-- | Like `onDrain` for a socket: runs the effect once every message sent so far has gone to the connection, on a
+-- | later turn of the event loop, and never if the socket closes first.
+foreign import onSocketDrain :: WebSocket -> Effect Unit -> Effect Unit
 
 foreign import fetchTextFx :: String -> (String -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
 

@@ -3,6 +3,7 @@ PURSC_SEND_BUFFER and PURSC_MAX_BODY. Each mode prints one line for the script t
   download  reads /download slowly through a small receive window and prints the body size, which must be the
             whole 16 MiB.
   flood     opens /flood, reads nothing for a while, then prints whether the body was cut off before its end.
+  ws-download  reads /ws-download slowly and prints the messages received before the close, which must be 256.
   ws-flood  opens /ws-flood, reads nothing for a while, then prints whether the socket was dropped without a close.
   ws-big    sends /ws a message over PURSC_MAX_BODY and prints whether the server closed the socket."""
 import base64, os, socket, struct, sys, time
@@ -64,6 +65,13 @@ elif mode == "flood":
     s.sendall(b"GET /flood HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); time.sleep(1)
     data = rest(s) if head(s) else b""
     print("cut off" if not data.endswith(b"0\r\n\r\n") and len(data) < 1024 * 65536 else f"whole: {len(data)}")
+elif mode == "ws-download":
+    upgrade(s, "/ws-download")
+    data = bytearray()
+    while (b := s.recv(65536)):
+        data += b; time.sleep(0.005)
+    ops, _ = frames(bytes(data))
+    print(f"{ops.count(1)} messages, close={8 in ops}")
 elif mode == "ws-flood":
     upgrade(s, "/ws-flood"); time.sleep(1)
     ops, _ = frames(rest(s))

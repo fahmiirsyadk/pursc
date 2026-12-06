@@ -5,11 +5,11 @@ import Prelude
 import Data.Foldable (for_)
 import Data.Monoid (power)
 import Effect (Effect)
-import Pursc.HTTP (BodyWriter, Reply, Request, WebSocket, acceptWebSocket, closeWebSocket, end, eventStream, onDrain, reply, sendEvent, sendText, serveReply, stream, write)
+import Pursc.HTTP (BodyWriter, Reply, Request, WebSocket, acceptWebSocket, closeWebSocket, end, eventStream, onDrain, onSocketDrain, reply, sendEvent, sendText, serveReply, stream, write)
 
 -- | `/events` sends three server-sent events, `/chunks` streams a plain body in pieces, and `/ws` echoes each
--- | WebSocket message back with a prefix, closing on "bye". `/download` sends 256 chunks of 64 KiB at the
--- | client's pace, while `/flood` and `/ws-flood` write as many as 1024 without waiting, which overflows the send
+-- | WebSocket message back with a prefix, closing on "bye". `/download` and `/ws-download` send 256 chunks of
+-- | 64 KiB at the client's pace, while `/flood` and `/ws-flood` write as many as 1024 without waiting, which overflows the send
 -- | buffer of a client that doesn't keep up.
 handle :: Request -> Reply -> Effect Unit
 handle req r = case req.path of
@@ -32,6 +32,17 @@ handle req r = case req.path of
   "/flood" -> do
     w <- stream r 200 []
     flood w 1024
+  "/ws-download" -> acceptWebSocket r
+    { open: \ws ->
+        let
+          send n = if n == 0 then closeWebSocket ws else do
+            _ <- sendText ws chunk
+            onSocketDrain ws (send (n - 1))
+        in
+          send 256
+    , message: \_ _ -> pure unit
+    , close: pure unit
+    }
   "/ws-flood" -> acceptWebSocket r
     { open: \ws -> floodSocket ws 1024
     , message: \_ _ -> pure unit

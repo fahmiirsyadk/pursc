@@ -601,6 +601,17 @@ extern "C-unwind" fn ws_send_code(f: u64, _: u64) -> u64 {
     }
 }
 
+/// `onSocketDrain ws k`: runs `k` once every message sent so far has gone to the connection.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_ws_on_drain(ws: u64, k: u64) -> u64 { effect(ws_on_drain_code, &[ws, k]) }
+
+extern "C-unwind" fn ws_on_drain_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        if let Some(b) = SOCKETS.get(&id_of(cap(f, 0))) { b.borrow_mut().on_drain(Own::share(cap(f, 1))) }
+    }
+    UNIT
+}
+
 /// `closeWebSocket ws`: starts the closing handshake; `close` runs once it is done.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_ws_close(ws: u64) -> u64 { effect(ws_close_code, &[ws]) }

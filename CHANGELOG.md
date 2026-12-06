@@ -7,6 +7,11 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.41: `onSocketDrain`
+
+- **WebSocket pacing (`crates/pursrt-ext/src/http.rs`, `lib/pursc-http`, `crates/pursc/src/foreign/http.rs`):** `onSocketDrain ws k` is `onDrain` for a socket, on the same outbox: `k` runs on a later loop turn once every message sent so far has gone to the connection, and never if the socket closes first. The Node reference, which has no WebSockets, makes it a no-op.
+- **Tests (`StreamServer.purs`, `scripts/{stream-test.sh,backpressure-client.py}`):** `/ws-download` sends 256 messages of 64 KiB through `onSocketDrain` and then closes; a client reading slowly through a 64 KiB window must get all 256 and the close frame, under the 256 KiB send buffer. `stream-test.sh` serves 8 requests, still `live at exit=0`.
+
 ## 4.40: backpressure for streamed bodies and WebSockets
 
 - **Send buffers (`crates/pursrt-ext/src/http.rs`):** The unbounded channels behind `BodyWriter` and `WebSocket` become an `Outbox`: a queue on the program's thread with a byte count, the sender's waker and its connection's abort `Notify`. It holds at most `PURSC_SEND_BUFFER` bytes (4 MiB by default), plus one item of any size when it is otherwise empty. A `write` or `sendText` past the cap empties the outbox, returns false and aborts the connection. A streamed body's connection future is raced against the abort, and a WebSocket skips its closing handshake, so neither waits on a client that isn't reading. A writer whose reply was already answered, or whose connection had gone, is closed at once instead of buffering forever.

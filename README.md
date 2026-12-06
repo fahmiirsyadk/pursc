@@ -87,7 +87,7 @@ handle req r = case req.path of
 main = serveReply 8080 handle
 ```
 
-A streamed body or WebSocket buffers at most `PURSC_SEND_BUFFER` bytes (4 MiB) for a client that is behind; a write past that drops the client. To send more than that, write a chunk and continue in `onDrain w`, which runs once the client has taken everything written so far.
+A streamed body or WebSocket buffers at most `PURSC_SEND_BUFFER` bytes (4 MiB) for a client that is behind; a write past that drops the client. To send more than that, write a chunk and continue in `onDrain w` (`onSocketDrain ws` for a WebSocket), which runs once the client has taken everything written so far.
 
 ## Cross-compiling
 
