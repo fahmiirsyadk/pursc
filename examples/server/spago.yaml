@@ -6,6 +6,10 @@ package:
     - effect
     - exceptions
     - prelude
+    - pursc-http
 workspace:
   packageSet:
     registry: 77.10.1
+  extraPackages:
+    pursc-http:
+      path: ../../lib/pursc-http

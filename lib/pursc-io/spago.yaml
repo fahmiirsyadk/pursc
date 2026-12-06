@@ -1,0 +1,11 @@
+package:
+  name: pursc-io
+  dependencies:
+    - aff
+    - effect
+    - either
+    - exceptions
+    - prelude
+workspace:
+  packageSet:
+    registry: 77.10.1

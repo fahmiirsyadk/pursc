@@ -71,6 +71,8 @@ Built so far: pursc runs on Linux `x86_64`/`aarch64` (glibc) and macOS `arm64`. 
 
 The manifest is `spago.yaml` (or `purs.json` in the same shape). Resolution uses the package set only, the lock is `pursc.lock` (JSON), and the cache is `~/.cache/pursc` or `PURSC_HOME`. Decisions taken: option 1a (read spago.yaml, lock our own), no user FFI (option 2c), purs first (option 3). Test entry is `Test.Main`, and every module with `main` in `src/` is built into `bin/`.
 
+Since then, pursc ships its own packages (`pkg/builtin.rs`): `pursc-http` and `pursc-io`, the PureScript halves of `Pursc.HTTP` and `Pursc.IO`, whose sources live in `lib/`. A dependency with one of these names resolves to the embedded copy ahead of the package set. It is unpacked into the cache as `<name>-<pursc version>+<hash>`, and its own dependencies come from the set at whatever version the set has.
+
 ## Order of work
 
 1. `pursc install` / `build` / `run` against package sets, with the managed purs binary. The examples and benchmarks then build with no spago and no Node.

@@ -6,7 +6,8 @@
     "datetime",
     "effect",
     "exceptions",
-    "prelude"
+    "prelude",
+    "pursc-http"
   ],
   "packages": {
     "aff": {
@@ -136,6 +137,10 @@
     "profunctor": {
       "version": "6.0.1",
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
+    },
+    "pursc-http": {
+      "version": "0.1.0+9a5c01a9f957",
+      "sha256": "9a5c01a9f95701f8543efa6908ebe95b0928170bad43874f8c92f447ba132688"
     },
     "refs": {
       "version": "6.0.0",

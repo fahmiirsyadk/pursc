@@ -179,6 +179,9 @@ channel all see Node's errno text. A file stream is an emitter cell (tag `0xFFB7
 its path and an open descriptor; `Node.EventEmitter` and `Node.Stream` both address that cell, so `pipe` is a copy
 of the file on the event loop followed by `finish` on the target and `end` on the source.
 
+`Pursc.IO` and `Pursc.HTTP` are the PureScript halves of these libraries. They live in `lib/pursc-io` and
+`lib/pursc-http`, and pursc embeds them (`pkg/builtin.rs`), so a project depends on them by name like any package.
+
 `Pursc.IO` is the surface that is not Node-shaped: `readFile`, `writeFile`, `appendFile`, the directory calls, the
 three standard streams and TCP sockets, each an `Aff`. Its foreigns take a result callback and an error callback,
 and `Pursc.IO`'s PureScript half turns the pair into `makeAff`, so a failure arrives in Aff's error channel and

@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.38: built-in `pursc-http` and `pursc-io` packages
+
+- **Library overlays (`crates/pursc/src/pkg/{builtin,mod}.rs`, `crates/pursc/src/cli.rs`, `lib/`):** `Pursc.HTTP` and `Pursc.IO` move from `examples/` to `lib/pursc-http` and `lib/pursc-io`, each with a `spago.yaml`, and pursc embeds them. A dependency with one of these names resolves to the embedded copy ahead of the package set, at version `<pursc version>+<sha256 prefix>`. It is unpacked into the cache, its dependencies come from the set, and `pursc add pursc-http` works. A lock is rewritten when its built-in package versions are stale.
+- **Examples (`examples/{,server/}spago.yaml`, `pursc.lock`):** The examples depend on the packages by name. For spago, `extraPackages` points it at `lib/`.
+- **Verification:** `cargo test --workspace` (`41 pursc`, adding the unpack test), and CI's example and HTTP server steps run locally: `IoTests` matches Node's stdout and stderr, and the servers pass with 1 and 4 workers, `live at exit=0`.
+
 ## 4.37: `Error` stack traces
 
 - **Declaration table (`crates/pursc/src/{lower/mod,ir,codegen,llvm}.rs`):** Lowering records the PureScript declaration each function comes from in `Program::origins`. Closures, local functions and floated helpers take their enclosing declaration, and `$cold`/`$unboxed` copies share their source's entry. Both backends export `pursc_frames`, a table of `(function start, name)` pairs.

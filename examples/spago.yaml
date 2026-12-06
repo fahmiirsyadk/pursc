@@ -14,6 +14,7 @@ package:
     - maybe
     - ordered-collections
     - prelude
+    - pursc-io
     - strings
     - enums
     - foldable-traversable
@@ -22,3 +23,6 @@ package:
 workspace:
   packageSet:
     registry: 77.10.1
+  extraPackages:
+    pursc-io:
+      path: ../lib/pursc-io

@@ -147,7 +147,7 @@ fn add(dir: &Path, args: &[String]) -> Result<()> {
     let home = pkg::home()?;
     let set = pkg::package_set(&m.set, &home)?;
     for p in &pkgs {
-        ensure!(set.contains_key(p), "{p} is not in package set {}", m.set);
+        ensure!(set.contains_key(p) || pkg::builtin::get(p).is_some(), "{p} is not in package set {}", m.set);
     }
     m.direct = m.direct.into_iter().chain(pkgs.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
     let lock = pkg::install(dir, &m, &home)?;

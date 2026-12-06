@@ -58,7 +58,7 @@ target/release/pursc init hello && cd hello
 | Command | Purpose |
 |---|---|
 | `pursc init [dir]` | Scaffold a new PureScript project (`spago.yaml`, `src/Main.purs`, `test/Main.purs`) |
-| `pursc add [--test] <pkg>...` | Add package-set dependencies to `spago.yaml` / `purs.json` and update `pursc.lock` |
+| `pursc add [--test] <pkg>...` | Add package-set dependencies, or pursc's own `pursc-http` / `pursc-io`, to `spago.yaml` / `purs.json` and update `pursc.lock` |
 | `pursc install` | Resolve dependencies from the package set and write `pursc.lock` |
 | `pursc check` | Type-check modules into `output/` using managed `purs` |
 | `pursc build [--release] [-o dir]` | Compile every `src/` module with `main` into `bin/` (`--release` uses LLVM `-O3`) |

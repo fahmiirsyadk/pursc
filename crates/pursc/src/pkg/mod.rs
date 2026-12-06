@@ -1,5 +1,6 @@
 //! Packages from the PureScript registry: resolve a project's dependencies against a package set, fetch the
 //! tarballs into the global cache, and record what was used in `pursc.lock`.
+pub mod builtin;
 pub mod http;
 pub mod manifest;
 pub mod purs;
@@ -58,7 +59,10 @@ pub fn home() -> Result<PathBuf> {
 /// version is used as it is, so a cached project builds with no network. Otherwise the packages are resolved
 /// again and the lock is rewritten.
 pub fn install(dir: &Path, m: &Manifest, home: &Path) -> Result<Lock> {
-    let fresh = read_lock(dir)?.filter(|l| l.purs == purs::VERSION && l.package_set == m.set && l.direct == m.direct);
+    let fresh = read_lock(dir)?.filter(|l| {
+        let builtins_current = l.packages.iter().all(|(name, p)| builtin::get(name).is_none_or(|b| b.version() == p.version));
+        l.purs == purs::VERSION && l.package_set == m.set && l.direct == m.direct && builtins_current
+    });
     if let Some(lock) = fresh {
         par_map(lock.packages.iter().collect(), |(name, l)| ensure_package(home, name, &l.version, &l.sha256))?;
         return Ok(lock);
@@ -76,7 +80,8 @@ fn read_lock(dir: &Path) -> Result<Option<Lock>> {
 }
 
 /// Breadth-first over the package set: each wave fetches its packages in parallel, and each package's purs.json
-/// names the next wave. A dependency must be in the set, at a version that its range allows.
+/// names the next wave. A dependency must be in the set, at a version that its range allows. pursc's builtin
+/// packages give no ranges, and take whatever the set has.
 fn resolve(m: &Manifest, home: &Path) -> Result<Lock> {
     let set = package_set(&m.set, home)?;
     let mut seen: BTreeSet<String> = m.direct.iter().cloned().collect();
@@ -84,6 +89,11 @@ fn resolve(m: &Manifest, home: &Path) -> Result<Lock> {
     let mut packages = BTreeMap::new();
     while !wave.is_empty() {
         let fetched = par_map(std::mem::take(&mut wave), |name| {
+            if let Some(b) = builtin::get(&name) {
+                let (version, sha256) = (b.version(), b.sha256());
+                ensure_package(home, &name, &version, &sha256)?;
+                return Ok((name, version, sha256, b.dependencies().into_iter().map(|d| (d, String::new())).collect()));
+            }
             let version = set.get(&name).with_context(|| format!("{name} is not in package set {}", m.set))?;
             let sha256 = registry_sha256(&name, version)?;
             ensure_package(home, &name, version, &sha256)?;
@@ -93,8 +103,10 @@ fn resolve(m: &Manifest, home: &Path) -> Result<Lock> {
         for (name, version, sha256, deps) in fetched {
             for (dep, range) in deps {
                 let have = set.get(&dep).with_context(|| format!("{name} needs {dep}, which is not in package set {}", m.set))?;
-                let req = semver::VersionReq::parse(&range.split_whitespace().collect::<Vec<_>>().join(", "))?;
-                ensure!(req.matches(&semver::Version::parse(have)?), "{name} needs {dep} {range}, but package set {} has {have}", m.set);
+                if !range.is_empty() {
+                    let req = semver::VersionReq::parse(&range.split_whitespace().collect::<Vec<_>>().join(", "))?;
+                    ensure!(req.matches(&semver::Version::parse(have)?), "{name} needs {dep} {range}, but package set {} has {have}", m.set);
+                }
                 if seen.insert(dep.clone()) { wave.push(dep) }
             }
             packages.insert(name, Locked { version, sha256 });
@@ -127,6 +139,7 @@ fn registry_sha256(name: &str, version: &str) -> Result<String> {
 
 fn ensure_package(home: &Path, name: &str, version: &str, sha256: &str) -> Result<()> {
     let dir = package_dir(home, name, version);
+    if let Some(b) = builtin::get(name) { return b.unpack(&dir) }
     if dir.exists() { return Ok(()) }
     let archive = home.join("archives").join(format!("{name}-{version}.tar.gz"));
     download(&format!("{}/{name}/{version}.tar.gz", packages_url()), &archive, sha256)?;
