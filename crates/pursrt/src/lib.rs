@@ -36,6 +36,7 @@ mod registry {
 use registry::*;
 
 const CLASSES: usize = 16;
+#[no_mangle]
 pub static mut FREE: [*mut u64; CLASSES] = [std::ptr::null_mut(); CLASSES];
 #[no_mangle]
 pub static mut HINTS: [u64; 4096] = [0; 4096];
