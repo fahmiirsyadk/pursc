@@ -7,7 +7,7 @@
 - **Small, fast native binaries:** Compiles PureScript straight to native machine code, with fast default dev builds and `--release` (LLVM `-O3`) optimization.
 - **Low memory & no GC pauses:** Memory is freed deterministically without a tracing garbage collector, keeping tail latency predictable and memory usage ~5–10× lower than Node.js.
 - **Standalone toolchain:** Downloads and manages `purs` (`0.15.16`), resolves PureScript registry package sets (`pursc.lock`), and links only modules reachable from `main`.
-- **Batteries-included runtime:** `Aff` / `ParAff`, native `argonaut-core` JSON, `Foreign.Object`, UTF-16 strings & regex, `Pursc.IO` (files & TCP with cancellation), multi-worker `Pursc.HTTP` server + `https://` client, and Node-compatible stdlib modules (`Node.FS`, `Node.Buffer`, `Node.Process`, `Node.Path`, `Node.EventEmitter`).
+- **Batteries-included runtime:** `Aff` / `ParAff`, native `argonaut-core` JSON, `Foreign.Object`, UTF-16 strings & regex, `Pursc.IO` (files & TCP with cancellation), multi-worker `Pursc.HTTP` server with streamed bodies, server-sent events and WebSockets, an `https://` client, and Node-compatible stdlib modules (`Node.FS`, `Node.Buffer`, `Node.Process`, `Node.Path`, `Node.EventEmitter`).
 - **Stack traces:** every `Error` records the PureScript declarations it was created in, shown by `Effect.Exception.stack` and on uncaught exceptions, even in stripped binaries.
 - **Linux and macOS:** runs on Linux `x86_64` and `aarch64` and on macOS `arm64`, and `--target` cross-compiles.
 - **Custom C / staticlib FFI:** Link project `.c` sources or `.a`/`.o` archives from `spago.yaml` or `--ffi` via [`include/pursc.h`](include/pursc.h).
@@ -65,6 +65,27 @@ target/release/pursc init hello && cd hello
 | `pursc run [--release] [-- args]` | Build and run `Main` |
 | `pursc test [--release] [-- args]` | Build and run `Test.Main` |
 | `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--release` / `--llvm`, `--target <triple>`, `--ffi`, `--checked`, `--debug`) |
+
+## HTTP
+
+`pursc add pursc-http` brings in `Pursc.HTTP`, which ships with pursc. `serveAff` answers each request with a whole response; `serveReply` hands the handler the request's `Reply`, which can also stream:
+
+```purescript
+handle :: Request -> Reply -> Effect Unit
+handle req r = case req.path of
+  "/events" -> do
+    w <- eventStream r
+    _ <- sendEvent w { event: "tick", data: "hello" }
+    end w
+  "/ws" -> acceptWebSocket r
+    { open: \ws -> void (sendText ws "hi")
+    , message: \ws text -> void (sendText ws text)
+    , close: pure unit
+    }
+  _ -> reply r { status: 200, headers: [], body: "Hello, World!" }
+
+main = serveReply 8080 handle
+```
 
 ## Cross-compiling
 

@@ -142,3 +142,5 @@ jobs:
             serve_and_check examples/server/bin/async.checked $w examples/server/bin/stats-async-$w.txt / /work /sleep /proxy /par /boom /syncboom
           done
 
+      - name: Streamed bodies and WebSockets
+        run: scripts/stream-test.sh

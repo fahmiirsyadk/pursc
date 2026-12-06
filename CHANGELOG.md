@@ -7,6 +7,13 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.39: streamed responses, server-sent events and WebSockets
+
+- **`Reply` (`crates/pursrt-ext/src/http.rs`, `crates/pursc/src/foreign/http.rs`, `lib/pursc-http`):** `serveReply` hands each handler its request's `Reply`, an immediate id. A reply settles to a whole response (`reply`), a streamed body (`stream` returns a `BodyWriter`, with `write` and `end`), or a WebSocket (`acceptWebSocket` with `open`/`message`/`close` handlers, plus `sendText` and `closeWebSocket`). Writers and sockets are unbounded channels into the connection's task. `eventStream` and `sendEvent` are server-sent events in PureScript. `serveAsync` and `serveAff` are now PureScript over `serveReply`.
+- **WebSockets (`tokio-tungstenite`, `futures-util`):** Connections are served `with_upgrades`. An accepted upgrade answers `101` with `Sec-WebSocket-Accept`, and tungstenite runs the socket. Handlers run through `run_callback`, which drops a throw. An open socket counts as an open connection, so `PURSC_MAX_REQUESTS` waits for it to close.
+- **Tests (`examples/server/src/StreamServer.purs`, `scripts/{stream-test.sh,ws-client.py}`, CI):** A `--checked` server answers an event stream, a chunked body and a WebSocket echo session, then exits with `live at exit=0`.
+- **Verification:** `RUSTFLAGS="-D warnings" cargo test --workspace`, `scripts/stream-test.sh`, and CI's HTTP server suites, with 1 and 4 workers through the new `serveAsync`, all `live at exit=0`.
+
 ## 4.38: built-in `pursc-http` and `pursc-io` packages
 
 - **Library overlays (`crates/pursc/src/pkg/{builtin,mod}.rs`, `crates/pursc/src/cli.rs`, `lib/`):** `Pursc.HTTP` and `Pursc.IO` move from `examples/` to `lib/pursc-http` and `lib/pursc-io`, each with a `spago.yaml`, and pursc embeds them. A dependency with one of these names resolves to the embedded copy ahead of the package set, at version `<pursc version>+<sha256 prefix>`. It is unpacked into the cache, its dependencies come from the set, and `pursc add pursc-http` works. A lock is rewritten when its built-in package versions are stale.

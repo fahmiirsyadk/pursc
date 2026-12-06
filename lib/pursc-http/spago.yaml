@@ -2,10 +2,12 @@ package:
   name: pursc-http
   dependencies:
     - aff
+    - arrays
     - effect
     - either
     - exceptions
     - prelude
+    - strings
 workspace:
   packageSet:
     registry: 77.10.1

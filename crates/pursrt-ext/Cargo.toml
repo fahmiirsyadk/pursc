@@ -8,10 +8,12 @@ name = "pursrt_ext"
 crate-type = ["rlib"]
 
 [dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 socket2 = "0.6"
 tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time", "io-util"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }

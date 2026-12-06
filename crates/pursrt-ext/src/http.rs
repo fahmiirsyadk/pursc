@@ -1,12 +1,19 @@
 //! `Pursc.HTTP`: an HTTP/1 server on hyper, on the program's event loop (the core runtime's aff.rs). `serve` answers synchronously
-//! from its handler's effect. `serveAsync` hands the handler a respond callback, and the connection waits on a
-//! oneshot until the callback runs, which can be after the handler awaits. Only the program's thread touches
+//! from its handler's effect. `serveReply` hands the handler the request's `Reply`, and the connection waits on a
+//! oneshot until the handler answers, which can be after it awaits. Only the program's thread touches
 //! PureScript values: a request is read off the socket, turned into a record and handled there, and its response is
 //! copied out before the connection task awaits again. With `PURSC_WORKERS` > 1 the program runs as that many such
 //! servers, one per process, each with its own heap.
+//!
+//! An async handler answers through its `Reply`, an id into `RESPONDERS`, in one of three ways: a whole response; a
+//! streamed one, whose body chunks the program writes through a `BodyWriter` (an id into `WRITERS`) until it ends
+//! it; or a WebSocket, which takes over the connection after a `101` and talks through a `WebSocket` (an id into
+//! `SOCKETS`). Writers and sockets are channels into the connection's task, so writing never blocks the program.
 use super::*;
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Empty, Full};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Frame, Incoming};
+use hyper::upgrade::OnUpgrade;
 use hyper::client::conn::http1 as client;
 use hyper::header::{CONNECTION, HOST};
 use hyper::server::conn::http1;
@@ -23,24 +30,63 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, Notify};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::spawn_local;
+use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role, Message};
+use tokio_tungstenite::WebSocketStream;
 
 const MAX_WORKERS: usize = 64;
 /// Pids of the forked workers, zeroed once reaped, so the signal handler only signals live workers.
 static KIDS: [AtomicI32; MAX_WORKERS] = [const { AtomicI32::new(0) }; MAX_WORKERS];
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
+type Headers = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// Status, headers and body of a response.
-type Out = (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>);
+type Out = (u16, Headers, Vec<u8>);
+
+/// How a handler answered.
+enum Reply {
+    Whole(Out),
+    /// Status and headers, and the chunks the program writes.
+    Stream(u16, Headers, mpsc::UnboundedReceiver<Bytes>),
+    /// A WebSocket's callbacks: `open socket`, `message socket text` and `close`.
+    WebSocket([Own; 3]),
+}
+
+/// A response body: whole, or the chunks of a `Reply::Stream`, sent as they are written.
+type ResBody = http_body_util::Either<Full<Bytes>, Chunks>;
+
+struct Chunks(mpsc::UnboundedReceiver<Bytes>);
+
+impl Body for Chunks {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0.poll_recv(cx).map(|chunk| chunk.map(|b| Ok(Frame::data(b))))
+    }
+}
 
 /// Labels of the request and response fields.
 const LABELS: [u64; 8] = [label::METHOD, label::PATH, label::QUERY, label::BODY, label::STATUS, label::HEADERS, label::NAME, label::VALUE];
 /// Respond callbacks by id: open until answered, then holding the response until its connection takes it, or
 /// holding the connection's sender when it waits for the response.
-enum Responder { Open, Done(Out), Waiting(oneshot::Sender<Out>) }
+enum Responder { Open, Done(Reply), Waiting(oneshot::Sender<Reply>) }
 static mut RESPONDERS: BTreeMap<i64, Responder> = BTreeMap::new();
+/// Open streamed bodies, by `BodyWriter` id.
+static mut WRITERS: BTreeMap<i64, mpsc::UnboundedSender<Bytes>> = BTreeMap::new();
+/// Open WebSockets, by `WebSocket` id.
+static mut SOCKETS: BTreeMap<i64, mpsc::UnboundedSender<Message>> = BTreeMap::new();
+/// The last id given to a reply, writer or socket; they share one sequence.
 static mut NEXT_ID: i64 = 0;
+
+unsafe fn next_id() -> i64 {
+    NEXT_ID += 1;
+    NEXT_ID
+}
 
 struct Server {
     handler: u64,
@@ -58,8 +104,8 @@ pub unsafe extern "C-unwind" fn rt_serve(port: u64, handler: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_serve_async(port: u64, handler: u64) -> u64 {
-    effect(serve_async_code, &[port, handler])
+pub unsafe extern "C-unwind" fn rt_serve_reply(port: u64, handler: u64) -> u64 {
+    effect(serve_reply_code, &[port, handler])
 }
 
 extern "C-unwind" fn serve_code(f: u64, _: u64) -> u64 {
@@ -67,7 +113,7 @@ extern "C-unwind" fn serve_code(f: u64, _: u64) -> u64 {
     UNIT
 }
 
-extern "C-unwind" fn serve_async_code(f: u64, _: u64) -> u64 {
+extern "C-unwind" fn serve_reply_code(f: u64, _: u64) -> u64 {
     unsafe { serve(f, true) }
     UNIT
 }
@@ -172,6 +218,15 @@ fn watch(workers: usize) {
     }
 }
 
+impl Server {
+    /// Counts a connection or WebSocket as done, and stops the server once `max` requests are answered and none
+    /// is left.
+    fn close_one(&self) {
+        self.open.set(self.open.get() - 1);
+        if self.served.get() >= self.max && self.open.get() == 0 { self.stop.notify_one() }
+    }
+}
+
 fn run(server: Rc<Server>, listener: StdListener) { block_on(accept(listener, server)) }
 
 async fn accept(listener: StdListener, server: Rc<Server>) {
@@ -184,9 +239,8 @@ async fn accept(listener: StdListener, server: Rc<Server>) {
                 let server = server.clone();
                 server.open.set(server.open.get() + 1);
                 spawn_local(async move {
-                    let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), service_fn(|req| request(server.clone(), req))).await;
-                    server.open.set(server.open.get() - 1);
-                    if server.served.get() >= server.max && server.open.get() == 0 { server.stop.notify_one() }
+                    let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), service_fn(|req| request(server.clone(), req))).with_upgrades().await;
+                    server.close_one();
                 });
             }
             _ = server.stop.notified() => return,
@@ -195,9 +249,10 @@ async fn accept(listener: StdListener, server: Rc<Server>) {
 }
 
 /// Reads the body (capped at `server.max_body`), then answers. The request that reaches `max` closes its connection.
-async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
+async fn request(server: Rc<Server>, mut req: Request<Incoming>) -> Result<Response<ResBody>, Infallible> {
     let trace_on = unsafe { rt_trace_enabled() != 0 };
     let t0 = trace_on.then(std::time::Instant::now);
+    let upgrade = req.headers().get(hyper::header::UPGRADE).is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket")).then(|| hyper::upgrade::on(&mut req));
     let (parts, body) = req.into_parts();
     let body = match http_body_util::Limited::new(body, server.max_body).collect().await {
         Ok(c) => c.to_bytes(),
@@ -212,27 +267,49 @@ async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<
     if trace_on {
         unsafe { rt_trace_http_start(served, method.as_ptr(), method.len() as u64, path.as_ptr(), path.len() as u64, u64::from(server.asynchronous)) };
     }
-    let (status, headers, out) = if server.asynchronous {
+    let reply = if server.asynchronous {
         match unsafe { call_async(&server, method, path, query, &parts.headers, &body) } {
-            Ok(out) => out,
+            Ok(reply) => reply,
             Err((id, rx)) => {
                 struct DropResponder(i64);
                 impl Drop for DropResponder {
                     fn drop(&mut self) { unsafe { RESPONDERS.remove(&self.0); } }
                 }
                 let _guard = DropResponder(id);
-                rx.await.unwrap_or((500, vec![], b"Internal Server Error".to_vec()))
+                rx.await.unwrap_or_else(|_| internal_error())
             }
         }
     } else {
-        unsafe { call(&server, method, path, query, &parts.headers, &body) }
+        Reply::Whole(unsafe { call(&server, method, path, query, &parts.headers, &body) })
     };
     if served == server.max { drain_pool() }
+    let last = served == server.max;
+    let res = match reply {
+        Reply::Whole((status, headers, out)) => respond(status, headers, out, last),
+        Reply::Stream(status, headers, chunks) => head(status, headers, last).body(http_body_util::Either::Right(Chunks(chunks))).unwrap_or_else(|_| server_error()),
+        Reply::WebSocket(callbacks) => match (upgrade, parts.headers.get(hyper::header::SEC_WEBSOCKET_KEY)) {
+            (Some(on), Some(key)) => {
+                let accept = derive_accept_key(key.as_bytes());
+                server.open.set(server.open.get() + 1);
+                let server = server.clone();
+                spawn_local(async move {
+                    websocket(on, callbacks).await;
+                    server.close_one();
+                });
+                head(101, vec![(b"upgrade".to_vec(), b"websocket".to_vec()), (b"connection".to_vec(), b"Upgrade".to_vec()), (b"sec-websocket-accept".to_vec(), accept.into_bytes())], false)
+                    .body(http_body_util::Either::Left(Full::default()))
+                    .unwrap_or_else(|_| server_error())
+            }
+            _ => respond(400, vec![], b"Expected a WebSocket upgrade".to_vec(), last),
+        },
+    };
     if let Some(start) = t0 {
-        unsafe { rt_trace_http_end(served, status as u64, start.elapsed().as_nanos() as u64) };
+        unsafe { rt_trace_http_end(served, res.status().as_u16() as u64, start.elapsed().as_nanos() as u64) };
     }
-    Ok(respond(status, headers, out, served == server.max))
+    Ok(res)
 }
+
+fn internal_error() -> Reply { Reply::Whole((500, vec![], b"Internal Server Error".to_vec())) }
 
 unsafe fn request_record(method: &str, path: &str, query: &str, headers: &hyper::HeaderMap, body: &[u8]) -> u64 {
     let [m, p, q, b, _, hs, nm, vl] = LABELS;
@@ -278,26 +355,24 @@ unsafe fn call(server: &Server, method: &str, path: &str, query: &str, headers: 
     out
 }
 
-/// Runs the handler with a respond callback. A handler that answers before it returns gives its response
-/// directly; otherwise the response comes later, and the connection waits for it.
-unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, headers: &hyper::HeaderMap, body: &[u8]) -> Result<Out, (i64, oneshot::Receiver<Out>)> {
+/// Runs the handler with the request's `Reply`. A handler that answers before it returns gives its reply
+/// directly; otherwise the reply comes later, and the connection waits for it.
+unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, headers: &hyper::HeaderMap, body: &[u8]) -> Result<Reply, (i64, oneshot::Receiver<Reply>)> {
     let req = request_record(method, path, query, headers, body);
-    let id = NEXT_ID + 1;
-    NEXT_ID = id;
+    let id = next_id();
     RESPONDERS.insert(id, Responder::Open);
-    let respond = Own(effect(respond_code, &[imm(id)]));
     inc(server.handler);
     let (mut f, mut eff, mut res) = (0u64, 0u64, 0u64);
     let ok = rt_try_apply(server.handler, req, &mut f) == 1
-        && rt_try_apply(f, respond.into_raw(), &mut eff) == 1
+        && rt_try_apply(f, imm(id), &mut eff) == 1
         && rt_try_apply(eff, UNIT, &mut res) == 1;
     if !ok {
         RESPONDERS.remove(&id);
-        return Ok((500, vec![], b"Internal Server Error".to_vec()));
+        return Ok(internal_error());
     }
     dec(res);
     match RESPONDERS.remove(&id) {
-        Some(Responder::Done(out)) => Ok(out),
+        Some(Responder::Done(reply)) => Ok(reply),
         _ => {
             let (tx, rx) = oneshot::channel();
             RESPONDERS.insert(id, Responder::Waiting(tx));
@@ -306,44 +381,175 @@ unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, hea
     }
 }
 
-extern "C-unwind" fn respond_code(f: u64, res: u64) -> u64 {
-    unsafe {
-        let res = Own(res);
-        effect(respond_eff, &[cap(f, 0), res.raw()])
+/// Answers request `id` with `reply`, unless it was answered already or its connection is gone.
+unsafe fn settle(id: i64, reply: Reply) {
+    match RESPONDERS.remove(&id) {
+        Some(Responder::Open) => { RESPONDERS.insert(id, Responder::Done(reply)); }
+        Some(Responder::Waiting(tx)) => { let _ = tx.send(reply); }
+        Some(done) => { RESPONDERS.insert(id, done); }
+        None => {}
     }
 }
 
-extern "C-unwind" fn respond_eff(f: u64, _: u64) -> u64 {
+fn id_of(v: u64) -> i64 { v as i64 >> 1 }
+
+/// `reply r res`: answers with the whole response `res`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_reply(r: u64, res: u64) -> u64 { effect(reply_code, &[r, res]) }
+
+extern "C-unwind" fn reply_code(f: u64, _: u64) -> u64 {
+    unsafe { settle(id_of(cap(f, 0)), Reply::Whole(response(cap(f, 1)))) }
+    UNIT
+}
+
+/// `stream r status headers`: answers with a streamed body and gives its `BodyWriter`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_stream(r: u64, status: u64, headers: u64) -> u64 { effect(stream_code, &[r, status, headers]) }
+
+extern "C-unwind" fn stream_code(f: u64, _: u64) -> u64 {
     unsafe {
-        let id = cap(f, 0) as i64 >> 1;
-        match RESPONDERS.get(&id) {
-            Some(Responder::Open) => { RESPONDERS.insert(id, Responder::Done(response(cap(f, 1)))); }
-            Some(Responder::Waiting(_)) => {
-                if let Some(Responder::Waiting(tx)) = RESPONDERS.remove(&id) { let _ = tx.send(response(cap(f, 1))); }
-            }
-            _ => {}
-        }
-        UNIT
+        let (tx, rx) = mpsc::unbounded_channel();
+        let w = next_id();
+        WRITERS.insert(w, tx);
+        settle(id_of(cap(f, 0)), Reply::Stream(id_of(cap(f, 1)) as u16, header_list(cap(f, 2)), rx));
+        imm(w)
     }
+}
+
+/// `write w chunk`: sends a chunk of the body; false once the client is gone or the body has ended.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_write(w: u64, chunk: u64) -> u64 { effect(write_code, &[w, chunk]) }
+
+extern "C-unwind" fn write_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        let w = id_of(cap(f, 0));
+        let sent = WRITERS.get(&w).is_some_and(|tx| tx.send(Bytes::from(utf8(cap(f, 1)).to_vec())).is_ok());
+        if !sent { WRITERS.remove(&w); }
+        if sent { TRUE } else { FALSE }
+    }
+}
+
+/// `end w`: ends the body, which completes the response.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_end(w: u64) -> u64 { effect(end_code, &[w]) }
+
+extern "C-unwind" fn end_code(f: u64, _: u64) -> u64 {
+    unsafe { WRITERS.remove(&id_of(cap(f, 0))); }
+    UNIT
+}
+
+/// `acceptWebSocket r open message close`: answers a WebSocket upgrade request with `101`, then runs the socket.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_accept_websocket(r: u64, open: u64, message: u64, close: u64) -> u64 {
+    effect(accept_websocket_code, &[r, open, message, close])
+}
+
+extern "C-unwind" fn accept_websocket_code(f: u64, _: u64) -> u64 {
+    unsafe { settle(id_of(cap(f, 0)), Reply::WebSocket([Own::share(cap(f, 1)), Own::share(cap(f, 2)), Own::share(cap(f, 3))])) }
+    UNIT
+}
+
+/// `sendText ws text`: queues a text message; false once the socket is closed.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_ws_send(ws: u64, text: u64) -> u64 { effect(ws_send_code, &[ws, text]) }
+
+extern "C-unwind" fn ws_send_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        let message = Message::text(String::from_utf8_lossy(&utf8(cap(f, 1))).into_owned());
+        if SOCKETS.get(&id_of(cap(f, 0))).is_some_and(|tx| tx.send(message).is_ok()) { TRUE } else { FALSE }
+    }
+}
+
+/// `closeWebSocket ws`: starts the closing handshake; `close` runs once it is done.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_ws_close(ws: u64) -> u64 { effect(ws_close_code, &[ws]) }
+
+extern "C-unwind" fn ws_close_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        if let Some(tx) = SOCKETS.get(&id_of(cap(f, 0))) { let _ = tx.send(Message::Close(None)); }
+    }
+    UNIT
+}
+
+/// Runs an accepted WebSocket: `open` with its id once upgraded, `message` for each text (or UTF-8 decoded binary)
+/// message, and `close` when either side closes it. Pings are answered by tungstenite. The server counts it as an
+/// open connection, so `PURSC_MAX_REQUESTS` waits for it.
+async fn websocket(on: OnUpgrade, [open, message, close]: [Own; 3]) {
+    let Ok(io) = on.await else { return };
+    let (mut sink, mut incoming) = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, None).await.split();
+    let (tx, mut outgoing) = mpsc::unbounded_channel();
+    let id = unsafe { next_id() };
+    unsafe {
+        SOCKETS.insert(id, tx);
+        run_callback(open.raw(), &[imm(id)]);
+    }
+    loop {
+        tokio::select! {
+            m = incoming.next() => match m {
+                Some(Ok(Message::Text(t))) => unsafe { run_callback(message.raw(), &[imm(id), new_str(&[t.as_bytes()])]) },
+                Some(Ok(Message::Binary(b))) => unsafe { run_callback(message.raw(), &[imm(id), new_str(&[&b])]) },
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+            m = outgoing.recv() => {
+                let Some(m) = m else { break };
+                let closing = matches!(m, Message::Close(_));
+                if sink.send(m).await.is_err() || closing { break }
+            }
+        }
+    }
+    let _ = sink.close().await;
+    unsafe {
+        SOCKETS.remove(&id);
+        run_callback(close.raw(), &[]);
+    }
+}
+
+/// Runs the effect `f a..` for a borrowed callback `f` and owned arguments. A throw is dropped, so a failing
+/// callback ends neither the connection nor the worker.
+unsafe fn run_callback(f: u64, args: &[u64]) {
+    inc(f);
+    let mut v = f;
+    for (i, &a) in args.iter().enumerate() {
+        let mut out = 0;
+        if rt_try_apply(v, a, &mut out) == 0 {
+            for &rest in &args[i + 1..] { dec(rest) }
+            return;
+        }
+        v = out;
+    }
+    let mut res = 0;
+    if rt_try_apply(v, UNIT, &mut res) == 1 { dec(res) }
 }
 
 /// Reads status, headers and body of a response record, which is borrowed.
 unsafe fn response(res: u64) -> Out {
-    let [_, _, _, b, st, hs, nm, vl] = LABELS;
-    let status = (field(res, st) as i64 >> 1) as u16;
-    let headers = elems(field(res, hs)).iter().map(|&h| (utf8(field(h, nm)).to_vec(), utf8(field(h, vl)).to_vec())).collect();
-    (status, headers, utf8(field(res, b)).to_vec())
+    let [_, _, _, b, st, hs, _, _] = LABELS;
+    (id_of(field(res, st)) as u16, header_list(field(res, hs)), utf8(field(res, b)).to_vec())
 }
 
-fn respond(status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>, body: Vec<u8>, close: bool) -> Response<Full<Bytes>> {
+/// The name and value of each `Header` record in a borrowed array.
+unsafe fn header_list(hs: u64) -> Headers {
+    let [.., nm, vl] = LABELS;
+    elems(hs).iter().map(|&h| (utf8(field(h, nm)).to_vec(), utf8(field(h, vl)).to_vec())).collect()
+}
+
+/// A response's status line and headers; `close` asks the client to close the connection after it.
+fn head(status: u16, headers: Headers, close: bool) -> hyper::http::response::Builder {
     let mut b = Response::builder().status(status);
     for (k, v) in headers { b = b.header(k, v) }
     if close { b = b.header(CONNECTION, "close") }
-    b.body(Full::new(Bytes::from(body))).unwrap_or_else(|_| {
-        let mut r = Response::new(Full::default());
-        *r.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-        r
-    })
+    b
+}
+
+fn respond(status: u16, headers: Headers, body: Vec<u8>, close: bool) -> Response<ResBody> {
+    head(status, headers, close).body(http_body_util::Either::Left(Full::new(Bytes::from(body)))).unwrap_or_else(|_| server_error())
+}
+
+fn server_error() -> Response<ResBody> {
+    let mut r = Response::new(http_body_util::Either::Left(Full::default()));
+    *r.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+    r
 }
 
 /// `fetchText url`, with `ok` and `err` taking the body or the failure message as strings.

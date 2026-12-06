@@ -139,8 +139,8 @@
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
     },
     "pursc-http": {
-      "version": "0.1.0+9a5c01a9f957",
-      "sha256": "9a5c01a9f95701f8543efa6908ebe95b0928170bad43874f8c92f447ba132688"
+      "version": "0.1.0+2f6ee463fc7f",
+      "sha256": "2f6ee463fc7ff78643872e75d7243640309f20802f44f03707f0bcab6294ac64"
     },
     "refs": {
       "version": "6.0.0",
@@ -153,6 +153,10 @@
     "st": {
       "version": "6.2.0",
       "sha256": "588e0c12493051de299f0650dc6f15296817e6dd5148d265b9d9b97bd6e8691a"
+    },
+    "strings": {
+      "version": "6.0.1",
+      "sha256": "14db68da1a0d5b90dae96e9cac893bed85cc6a006f3861d913590eede675bcb3"
     },
     "tailrec": {
       "version": "6.1.0",

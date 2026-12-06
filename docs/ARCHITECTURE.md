@@ -197,9 +197,18 @@ foreign import serve :: Int -> (Request -> Effect Response) -> Effect Unit
 
 `serve` is a foreign op. Each worker runs hyper's HTTP/1 server on its own single-threaded event loop, on the program's own thread. Reference counts and the allocator aren't thread-safe, so PureScript values only ever exist on that thread of one process. A value may be held across an `await`, because Aff tasks run on that same thread.
 
-`serveAsync` is the same server for an effect that may await. The runtime passes the handler a respond callback and
-waits on a oneshot only when the callback comes after the handler has returned; a response given during the call is returned
-directly. `serveAff` in `Pursc.HTTP` runs an `Aff` handler with `runAffFx`, and an uncaught error becomes a 500.
+`serveReply` is the same server for a handler that may answer later. The runtime passes the handler the request's
+`Reply`, an immediate id, and waits on a oneshot only when the answer comes after the handler has returned; an answer
+given during the call is used directly. `serveAsync` and `serveAff` in `Pursc.HTTP` are PureScript over it: `serveAff`
+runs an `Aff` handler with `runAffFx`, and an uncaught error becomes a 500.
+
+A `Reply` takes one of three answers. `reply` gives a whole response. `stream` gives the status and headers and
+returns a `BodyWriter`, the sending end of a channel whose receiving end is the response body, so each `write` goes
+out as a chunk without blocking the program, and `end` drops the sender to finish the body. `eventStream` and
+`sendEvent` are server-sent events on top of it. `acceptWebSocket` answers an `Upgrade: websocket` request with `101`;
+hyper hands over the connection, and a task runs it with tungstenite, calling the handlers' `open`, `message` and
+`close` on the program's thread. `sendText` and `closeWebSocket` go through the socket's channel. An open WebSocket
+counts as an open connection, so `PURSC_MAX_REQUESTS` waits for it to close.
 
 `fetchText` is a GET of an `http://` URL on the same loop, over keep-alive connections pooled per worker: at most 8
 idle connections per address, TCP_NODELAY, and one retry on a new connection when a reused one fails before it
