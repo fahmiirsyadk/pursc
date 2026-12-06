@@ -8,7 +8,8 @@
 //! An async handler answers through its `Reply`, an id into `RESPONDERS`, in one of three ways: a whole response; a
 //! streamed one, whose body chunks the program writes through a `BodyWriter` (an id into `WRITERS`) until it ends
 //! it; or a WebSocket, which takes over the connection after a `101` and talks through a `WebSocket` (an id into
-//! `SOCKETS`). Writers and sockets are channels into the connection's task, so writing never blocks the program.
+//! `SOCKETS`). Writers and sockets queue into the connection's `Outbox`, so writing never blocks the program; the
+//! outbox is capped at `PURSC_SEND_BUFFER` bytes, and a write past the cap drops the connection.
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Empty, Full};
@@ -21,8 +22,8 @@ use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use socket2::{Domain, Socket, Type};
-use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::io;
 use std::net::{SocketAddr, TcpListener as StdListener};
@@ -31,10 +32,10 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 use tokio::net::{TcpListener, TcpStream};
 use std::pin::Pin;
-use std::task::{Context, Poll};
-use tokio::sync::{mpsc, oneshot, Notify};
+use std::task::{Context, Poll, Waker};
+use tokio::sync::{oneshot, Notify};
 use tokio::task::spawn_local;
-use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role, Message};
+use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::{Role, WebSocketConfig}, Message};
 use tokio_tungstenite::WebSocketStream;
 
 const MAX_WORKERS: usize = 64;
@@ -51,7 +52,7 @@ type Out = (u16, Headers, Vec<u8>);
 enum Reply {
     Whole(Out),
     /// Status and headers, and the chunks the program writes.
-    Stream(u16, Headers, mpsc::UnboundedReceiver<Bytes>),
+    Stream(u16, Headers, i64, Rc<RefCell<Outbox<Bytes>>>),
     /// A WebSocket's callbacks: `open socket`, `message socket text` and `close`.
     WebSocket([Own; 3]),
 }
@@ -59,15 +60,118 @@ enum Reply {
 /// A response body: whole, or the chunks of a `Reply::Stream`, sent as they are written.
 type ResBody = http_body_util::Either<Full<Bytes>, Chunks>;
 
-struct Chunks(mpsc::UnboundedReceiver<Bytes>);
+/// A streamed body: writer `id`'s outbox. Dropping it (the response is done or the client is gone) closes the
+/// writer.
+struct Chunks(i64, Rc<RefCell<Outbox<Bytes>>>);
 
 impl Body for Chunks {
     type Data = Bytes;
-    type Error = Infallible;
+    type Error = io::Error;
 
-    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        self.0.poll_recv(cx).map(|chunk| chunk.map(|b| Ok(Frame::data(b))))
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        self.1.borrow_mut().poll_pop(cx).map(|chunk| match chunk {
+            Ok(chunk) => chunk.map(|b| Ok(Frame::data(b))),
+            Err(Overflow) => Some(Err(io::Error::other("the client fell PURSC_SEND_BUFFER bytes behind"))),
+        })
     }
+}
+
+impl Drop for Chunks {
+    fn drop(&mut self) {
+        self.1.borrow_mut().close();
+        unsafe { WRITERS.remove(&self.0); }
+    }
+}
+
+/// What the program has queued on a streamed body or WebSocket and its connection has not sent yet. It holds at
+/// most `PURSC_SEND_BUFFER` bytes, plus one item of any size when it is otherwise empty: a push past that empties
+/// and closes it and wakes `abort`, which drops the connection, so a client that stops reading costs bounded memory.
+struct Outbox<T> {
+    queue: VecDeque<(T, usize)>,
+    bytes: usize,
+    /// No more items will come, and the sending side finishes once the queue is empty.
+    ended: bool,
+    /// Closed: pushes fail and queued items are gone. With `overflow`, because the buffer passed its cap.
+    closed: bool,
+    overflow: bool,
+    waker: Option<Waker>,
+    /// `onDrain` callbacks, run once the queue empties.
+    drained: Vec<Own>,
+    abort: Option<Rc<Notify>>,
+}
+
+/// The sending side found the outbox over its cap.
+struct Overflow;
+
+fn send_buffer() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| std::env::var("PURSC_SEND_BUFFER").ok().and_then(|n| n.parse().ok()).unwrap_or(4 * 1024 * 1024))
+}
+
+impl<T> Outbox<T> {
+    fn new(abort: Option<Rc<Notify>>) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Outbox { queue: VecDeque::new(), bytes: 0, ended: false, closed: false, overflow: false, waker: None, drained: vec![], abort }))
+    }
+
+    /// Queues `item` of `len` bytes; false when the outbox is closed or ended, or when `item` overflows it.
+    fn push(&mut self, item: T, len: usize) -> bool {
+        if self.closed || self.ended { return false }
+        if !self.queue.is_empty() && self.bytes + len > send_buffer() {
+            self.overflow = true;
+            self.close();
+            if let Some(abort) = &self.abort { abort.notify_one() }
+            return false;
+        }
+        self.bytes += len;
+        self.queue.push_back((item, len));
+        self.wake();
+        true
+    }
+
+    fn end(&mut self) {
+        self.ended = true;
+        self.wake();
+    }
+
+    /// Empties the outbox for good, dropping its items and `onDrain` callbacks.
+    fn close(&mut self) {
+        self.closed = true;
+        self.queue.clear();
+        self.bytes = 0;
+        self.drained.clear();
+        self.wake();
+    }
+
+    fn wake(&mut self) {
+        if let Some(w) = self.waker.take() { w.wake() }
+    }
+
+    /// The next item; `None` once ended and empty or closed. Emptying the queue schedules the `onDrain` callbacks.
+    fn poll_pop(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<T>, Overflow>> {
+        if self.overflow { return Poll::Ready(Err(Overflow)) }
+        if let Some((item, len)) = self.queue.pop_front() {
+            self.bytes -= len;
+            if self.queue.is_empty() { run_later(std::mem::take(&mut self.drained)) }
+            return Poll::Ready(Ok(Some(item)));
+        }
+        if self.ended || self.closed { return Poll::Ready(Ok(None)) }
+        self.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+
+    /// Runs `k` once the queue is empty, now if it is already; never if the outbox closes first.
+    fn on_drain(&mut self, k: Own) {
+        if self.closed { return }
+        if self.queue.is_empty() { run_later(vec![k]) } else { self.drained.push(k) }
+    }
+}
+
+/// Runs effects `ks` on a later turn of the event loop, so a callback that writes again doesn't recurse.
+fn run_later(ks: Vec<Own>) {
+    if ks.is_empty() { return }
+    spawn_local(async move {
+        for k in ks { unsafe { run_callback(k.raw(), &[]) } }
+    });
 }
 
 /// Labels of the request and response fields.
@@ -77,9 +181,9 @@ const LABELS: [u64; 8] = [label::METHOD, label::PATH, label::QUERY, label::BODY,
 enum Responder { Open, Done(Reply), Waiting(oneshot::Sender<Reply>) }
 static mut RESPONDERS: BTreeMap<i64, Responder> = BTreeMap::new();
 /// Open streamed bodies, by `BodyWriter` id.
-static mut WRITERS: BTreeMap<i64, mpsc::UnboundedSender<Bytes>> = BTreeMap::new();
+static mut WRITERS: BTreeMap<i64, Rc<RefCell<Outbox<Bytes>>>> = BTreeMap::new();
 /// Open WebSockets, by `WebSocket` id.
-static mut SOCKETS: BTreeMap<i64, mpsc::UnboundedSender<Message>> = BTreeMap::new();
+static mut SOCKETS: BTreeMap<i64, Rc<RefCell<Outbox<Message>>>> = BTreeMap::new();
 /// The last id given to a reply, writer or socket; they share one sequence.
 static mut NEXT_ID: i64 = 0;
 
@@ -239,7 +343,12 @@ async fn accept(listener: StdListener, server: Rc<Server>) {
                 let server = server.clone();
                 server.open.set(server.open.get() + 1);
                 spawn_local(async move {
-                    let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), service_fn(|req| request(server.clone(), req))).with_upgrades().await;
+                    let abort = Rc::new(Notify::new());
+                    let conn = http1::Builder::new().serve_connection(TokioIo::new(stream), service_fn(|req| request(server.clone(), abort.clone(), req))).with_upgrades();
+                    tokio::select! {
+                        _ = conn => {}
+                        _ = abort.notified() => {}
+                    }
                     server.close_one();
                 });
             }
@@ -249,7 +358,8 @@ async fn accept(listener: StdListener, server: Rc<Server>) {
 }
 
 /// Reads the body (capped at `server.max_body`), then answers. The request that reaches `max` closes its connection.
-async fn request(server: Rc<Server>, mut req: Request<Incoming>) -> Result<Response<ResBody>, Infallible> {
+/// Waking `abort` drops the connection, which a streamed body does when its client falls too far behind.
+async fn request(server: Rc<Server>, abort: Rc<Notify>, mut req: Request<Incoming>) -> Result<Response<ResBody>, Infallible> {
     let trace_on = unsafe { rt_trace_enabled() != 0 };
     let t0 = trace_on.then(std::time::Instant::now);
     let upgrade = req.headers().get(hyper::header::UPGRADE).is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket")).then(|| hyper::upgrade::on(&mut req));
@@ -286,14 +396,20 @@ async fn request(server: Rc<Server>, mut req: Request<Incoming>) -> Result<Respo
     let last = served == server.max;
     let res = match reply {
         Reply::Whole((status, headers, out)) => respond(status, headers, out, last),
-        Reply::Stream(status, headers, chunks) => head(status, headers, last).body(http_body_util::Either::Right(Chunks(chunks))).unwrap_or_else(|_| server_error()),
+        Reply::Stream(status, headers, id, outbox) => {
+            {
+                let mut b = outbox.borrow_mut();
+                if b.overflow { abort.notify_one() } else { b.abort = Some(abort) }
+            }
+            head(status, headers, last).body(http_body_util::Either::Right(Chunks(id, outbox))).unwrap_or_else(|_| server_error())
+        }
         Reply::WebSocket(callbacks) => match (upgrade, parts.headers.get(hyper::header::SEC_WEBSOCKET_KEY)) {
             (Some(on), Some(key)) => {
                 let accept = derive_accept_key(key.as_bytes());
                 server.open.set(server.open.get() + 1);
                 let server = server.clone();
                 spawn_local(async move {
-                    websocket(on, callbacks).await;
+                    websocket(on, callbacks, server.max_body).await;
                     server.close_one();
                 });
                 head(101, vec![(b"upgrade".to_vec(), b"websocket".to_vec()), (b"connection".to_vec(), b"Upgrade".to_vec()), (b"sec-websocket-accept".to_vec(), accept.into_bytes())], false)
@@ -386,8 +502,16 @@ unsafe fn settle(id: i64, reply: Reply) {
     match RESPONDERS.remove(&id) {
         Some(Responder::Open) => { RESPONDERS.insert(id, Responder::Done(reply)); }
         Some(Responder::Waiting(tx)) => { let _ = tx.send(reply); }
-        Some(done) => { RESPONDERS.insert(id, done); }
-        None => {}
+        Some(done) => { RESPONDERS.insert(id, done); close_unsent(reply) }
+        None => close_unsent(reply),
+    }
+}
+
+/// Closes the writer of a streamed reply that no connection will send, so its writes fail.
+unsafe fn close_unsent(reply: Reply) {
+    if let Reply::Stream(_, _, w, outbox) = reply {
+        outbox.borrow_mut().close();
+        WRITERS.remove(&w);
     }
 }
 
@@ -408,22 +532,24 @@ pub unsafe extern "C-unwind" fn rt_stream(r: u64, status: u64, headers: u64) -> 
 
 extern "C-unwind" fn stream_code(f: u64, _: u64) -> u64 {
     unsafe {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let outbox = Outbox::new(None);
         let w = next_id();
-        WRITERS.insert(w, tx);
-        settle(id_of(cap(f, 0)), Reply::Stream(id_of(cap(f, 1)) as u16, header_list(cap(f, 2)), rx));
+        WRITERS.insert(w, outbox.clone());
+        settle(id_of(cap(f, 0)), Reply::Stream(id_of(cap(f, 1)) as u16, header_list(cap(f, 2)), w, outbox));
         imm(w)
     }
 }
 
-/// `write w chunk`: sends a chunk of the body; false once the client is gone or the body has ended.
+/// `write w chunk`: queues a chunk of the body; false once the client is gone, the body has ended, or the chunk
+/// overflowed the send buffer, which drops the connection.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_write(w: u64, chunk: u64) -> u64 { effect(write_code, &[w, chunk]) }
 
 extern "C-unwind" fn write_code(f: u64, _: u64) -> u64 {
     unsafe {
         let w = id_of(cap(f, 0));
-        let sent = WRITERS.get(&w).is_some_and(|tx| tx.send(Bytes::from(utf8(cap(f, 1)).to_vec())).is_ok());
+        let chunk = utf8(cap(f, 1));
+        let sent = WRITERS.get(&w).is_some_and(|b| b.borrow_mut().push(Bytes::from(chunk.to_vec()), chunk.len()));
         if !sent { WRITERS.remove(&w); }
         if sent { TRUE } else { FALSE }
     }
@@ -434,7 +560,20 @@ extern "C-unwind" fn write_code(f: u64, _: u64) -> u64 {
 pub unsafe extern "C-unwind" fn rt_end(w: u64) -> u64 { effect(end_code, &[w]) }
 
 extern "C-unwind" fn end_code(f: u64, _: u64) -> u64 {
-    unsafe { WRITERS.remove(&id_of(cap(f, 0))); }
+    unsafe {
+        if let Some(b) = WRITERS.remove(&id_of(cap(f, 0))) { b.borrow_mut().end() }
+    }
+    UNIT
+}
+
+/// `onDrain w k`: runs `k` once every chunk written so far has gone to the connection.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_on_drain(w: u64, k: u64) -> u64 { effect(on_drain_code, &[w, k]) }
+
+extern "C-unwind" fn on_drain_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        if let Some(b) = WRITERS.get(&id_of(cap(f, 0))) { b.borrow_mut().on_drain(Own::share(cap(f, 1))) }
+    }
     UNIT
 }
 
@@ -449,14 +588,16 @@ extern "C-unwind" fn accept_websocket_code(f: u64, _: u64) -> u64 {
     UNIT
 }
 
-/// `sendText ws text`: queues a text message; false once the socket is closed.
+/// `sendText ws text`: queues a text message; false once the socket is closed, or when the message overflowed the
+/// send buffer, which drops the connection.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_ws_send(ws: u64, text: u64) -> u64 { effect(ws_send_code, &[ws, text]) }
 
 extern "C-unwind" fn ws_send_code(f: u64, _: u64) -> u64 {
     unsafe {
         let message = Message::text(String::from_utf8_lossy(&utf8(cap(f, 1))).into_owned());
-        if SOCKETS.get(&id_of(cap(f, 0))).is_some_and(|tx| tx.send(message).is_ok()) { TRUE } else { FALSE }
+        let len = message.len();
+        if SOCKETS.get(&id_of(cap(f, 0))).is_some_and(|b| b.borrow_mut().push(message, len)) { TRUE } else { FALSE }
     }
 }
 
@@ -466,39 +607,51 @@ pub unsafe extern "C-unwind" fn rt_ws_close(ws: u64) -> u64 { effect(ws_close_co
 
 extern "C-unwind" fn ws_close_code(f: u64, _: u64) -> u64 {
     unsafe {
-        if let Some(tx) = SOCKETS.get(&id_of(cap(f, 0))) { let _ = tx.send(Message::Close(None)); }
+        if let Some(b) = SOCKETS.get(&id_of(cap(f, 0))) { b.borrow_mut().push(Message::Close(None), 0); }
     }
     UNIT
 }
 
 /// Runs an accepted WebSocket: `open` with its id once upgraded, `message` for each text (or UTF-8 decoded binary)
-/// message, and `close` when either side closes it. Pings are answered by tungstenite. The server counts it as an
-/// open connection, so `PURSC_MAX_REQUESTS` waits for it.
-async fn websocket(on: OnUpgrade, [open, message, close]: [Own; 3]) {
+/// message, and `close` when either side closes it. Pings are answered by tungstenite. Incoming messages are capped
+/// at `max_message` bytes, and a larger one closes the socket. A client that falls `PURSC_SEND_BUFFER` bytes behind
+/// is dropped without a closing handshake. The server counts the socket as an open connection, so
+/// `PURSC_MAX_REQUESTS` waits for it.
+async fn websocket(on: OnUpgrade, [open, message, close]: [Own; 3], max_message: usize) {
     let Ok(io) = on.await else { return };
-    let (mut sink, mut incoming) = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, None).await.split();
-    let (tx, mut outgoing) = mpsc::unbounded_channel();
+    let config = WebSocketConfig::default().max_message_size(Some(max_message)).max_frame_size(Some(max_message));
+    let (mut sink, mut incoming) = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(config)).await.split();
+    let abort = Rc::new(Notify::new());
+    let outbox = Outbox::new(Some(abort.clone()));
     let id = unsafe { next_id() };
     unsafe {
-        SOCKETS.insert(id, tx);
+        SOCKETS.insert(id, outbox.clone());
         run_callback(open.raw(), &[imm(id)]);
     }
-    loop {
-        tokio::select! {
-            m = incoming.next() => match m {
-                Some(Ok(Message::Text(t))) => unsafe { run_callback(message.raw(), &[imm(id), new_str(&[t.as_bytes()])]) },
-                Some(Ok(Message::Binary(b))) => unsafe { run_callback(message.raw(), &[imm(id), new_str(&[&b])]) },
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => {}
-            },
-            m = outgoing.recv() => {
-                let Some(m) = m else { break };
-                let closing = matches!(m, Message::Close(_));
-                if sink.send(m).await.is_err() || closing { break }
+    let run = async {
+        loop {
+            tokio::select! {
+                m = incoming.next() => match m {
+                    Some(Ok(Message::Text(t))) => unsafe { run_callback(message.raw(), &[imm(id), new_str(&[t.as_bytes()])]) },
+                    Some(Ok(Message::Binary(b))) => unsafe { run_callback(message.raw(), &[imm(id), new_str(&[&b])]) },
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                },
+                m = std::future::poll_fn(|cx| outbox.borrow_mut().poll_pop(cx)) => {
+                    let Ok(Some(m)) = m else { break };
+                    let closing = matches!(m, Message::Close(_));
+                    if sink.send(m).await.is_err() || closing { break }
+                }
             }
         }
+    };
+    tokio::select! {
+        _ = run => {}
+        _ = abort.notified() => {}
     }
-    let _ = sink.close().await;
+    let dropped = outbox.borrow().overflow;
+    outbox.borrow_mut().close();
+    if !dropped { let _ = sink.close().await; }
     unsafe {
         SOCKETS.remove(&id);
         run_callback(close.raw(), &[]);

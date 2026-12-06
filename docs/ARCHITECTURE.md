@@ -203,12 +203,19 @@ given during the call is used directly. `serveAsync` and `serveAff` in `Pursc.HT
 runs an `Aff` handler with `runAffFx`, and an uncaught error becomes a 500.
 
 A `Reply` takes one of three answers. `reply` gives a whole response. `stream` gives the status and headers and
-returns a `BodyWriter`, the sending end of a channel whose receiving end is the response body, so each `write` goes
-out as a chunk without blocking the program, and `end` drops the sender to finish the body. `eventStream` and
+returns a `BodyWriter`, an id for an outbox whose items the response body yields as chunks, so each `write` queues
+a chunk without blocking the program, and `end` marks the body finished once the outbox empties. `eventStream` and
 `sendEvent` are server-sent events on top of it. `acceptWebSocket` answers an `Upgrade: websocket` request with `101`;
 hyper hands over the connection, and a task runs it with tungstenite, calling the handlers' `open`, `message` and
-`close` on the program's thread. `sendText` and `closeWebSocket` go through the socket's channel. An open WebSocket
+`close` on the program's thread. `sendText` and `closeWebSocket` queue on the socket's own outbox. An open WebSocket
 counts as an open connection, so `PURSC_MAX_REQUESTS` waits for it to close.
+
+Writes can't block, because the program's thread is also the loop that sends what it queued. Instead each outbox
+holds at most `PURSC_SEND_BUFFER` bytes (4 MiB), plus one item of any size when it is otherwise empty. A write past
+that empties it, fails, and wakes the connection's abort `Notify`, which drops the connection without waiting on the
+client, so a client that stops reading costs bounded memory. A producer that sends more than the cap paces itself
+with `onDrain`, whose callback runs on a later loop turn once the outbox has emptied into the connection. Incoming
+WebSocket messages and frames are capped at `PURSC_MAX_BODY`.
 
 `fetchText` is a GET of an `http://` URL on the same loop, over keep-alive connections pooled per worker: at most 8
 idle connections per address, TCP_NODELAY, and one retry on a new connection when a reused one fails before it

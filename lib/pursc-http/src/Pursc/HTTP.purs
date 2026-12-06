@@ -21,6 +21,7 @@ module Pursc.HTTP
   , stream
   , write
   , end
+  , onDrain
   , eventStream
   , sendEvent
   , acceptWebSocket
@@ -81,9 +82,22 @@ foreign import data BodyWriter :: Type
 -- | Answers with a status and headers, and returns the writer for the body that follows.
 foreign import stream :: Reply -> Int -> Array Header -> Effect BodyWriter
 
--- | Sends one chunk of the body. It is false when the client has gone or the body has ended, so a producer
--- | knows when to stop.
+-- | Queues one chunk of the body. It is false when the client has gone or the body has ended, so a producer
+-- | knows when to stop. Chunks wait in a send buffer of `PURSC_SEND_BUFFER` bytes (4 MiB by default) until the
+-- | client takes them; a write that would overflow it drops the connection and is false, so a client that stops
+-- | reading costs bounded memory. A producer of more than that paces itself with `onDrain`.
 foreign import write :: BodyWriter -> String -> Effect Boolean
+
+-- | Runs the effect once every chunk written so far has gone to the client's connection, on a later turn of the
+-- | event loop. It never runs if the connection is gone first. Writing a chunk and continuing in `onDrain` sends a
+-- | body of any size at the client's pace:
+-- |
+-- | ```purescript
+-- | send w n = when (n > 0) do
+-- |   _ <- write w chunk
+-- |   onDrain w (send w (n - 1))
+-- | ```
+foreign import onDrain :: BodyWriter -> Effect Unit -> Effect Unit
 
 -- | Ends the body, which completes the response.
 foreign import end :: BodyWriter -> Effect Unit
@@ -105,7 +119,8 @@ sendEvent w e = write w (named <> intercalate "\n" (map ("data: " <> _) (split (
 foreign import data WebSocket :: Type
 
 -- | What a WebSocket does as it runs. `open` runs once the handshake is done, `message` for each message (binary
--- | messages are decoded as UTF-8), and `close` once, after either side closes it.
+-- | messages are decoded as UTF-8), and `close` once, after either side closes it. A message over `PURSC_MAX_BODY`
+-- | bytes closes the socket.
 type WebSocketHandlers =
   { open :: WebSocket -> Effect Unit
   , message :: WebSocket -> String -> Effect Unit
@@ -119,7 +134,8 @@ foreign import acceptWebSocketFx :: Reply -> (WebSocket -> Effect Unit) -> (WebS
 acceptWebSocket :: Reply -> WebSocketHandlers -> Effect Unit
 acceptWebSocket r h = acceptWebSocketFx r h.open h.message h.close
 
--- | Sends a text message. It is false once the socket is closed.
+-- | Queues a text message. It is false once the socket is closed. Like `write`, messages wait in a send buffer of
+-- | `PURSC_SEND_BUFFER` bytes, and one that would overflow it drops the connection and is false.
 foreign import sendText :: WebSocket -> String -> Effect Boolean
 
 -- | Closes the socket; its `close` handler runs when the closing handshake is done.
