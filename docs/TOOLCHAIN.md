@@ -1,6 +1,6 @@
 # Toolchain design: pursc without spago or Node (draft)
 
-Status: steps 1 and 4 are built (5.0 in CHANGELOG.md): `pursc install`, `build`, `check`, `run` and `test` work with no Node, npm or spago. User FFI is built (4.7 in CHANGELOG.md). `add` and the analyzer frontend are not started. Goal: one `pursc` binary takes a PureScript project from source to native executable. It needs no Node, npm, or spago at any step: fetching, resolving, compiling, testing, or running.
+Status: steps 1 and 4 are built (5.0 in CHANGELOG.md): `pursc install`, `add`, `build`, `check`, `run` and `test` work with no Node, npm or spago. User FFI is built (4.7 in CHANGELOG.md). The analyzer frontend is not started. Goal: one `pursc` binary takes a PureScript project from source to native executable. It needs no Node, npm, or spago at any step: fetching, resolving, compiling, testing, or running.
 
 ## What exists today, and what each step depends on
 

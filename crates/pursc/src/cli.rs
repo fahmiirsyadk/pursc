@@ -3,11 +3,11 @@
 use crate::pkg::{self, Lock, manifest::{self, Manifest}, purs};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::{collections::HashSet, fs, path::{Path, PathBuf}, process::Command};
+use std::{collections::{BTreeSet, HashSet}, fs, path::{Path, PathBuf}, process::Command};
 
-pub const COMMANDS: [&str; 6] = ["init", "install", "build", "run", "test", "check"];
+pub const COMMANDS: [&str; 7] = ["init", "add", "install", "build", "run", "test", "check"];
 
-const USAGE: &str = "usage: pursc <init [dir]|install|build|check|run|test> [--release] [--debug] [--llvm] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [dir]|add [--test] <pkg>...|install|build|check|run|test> [--release] [--debug] [--llvm] [-o <dir>] [-- args]";
 
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let dir = std::env::current_dir()?;
@@ -22,6 +22,9 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             _ => bail!(USAGE),
         };
         return init(&target);
+    }
+    if cmd == "add" {
+        return add(&dir, args);
     }
     let (out, debug, llvm, rest) = parse(args)?;
     match cmd {
@@ -124,6 +127,38 @@ fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>, debug: b
         eprintln!("pursc: built {}", bin.join(&m).display());
         Ok(())
     })?;
+    Ok(())
+}
+
+fn add(dir: &Path, args: &[String]) -> Result<()> {
+    let mut test = false;
+    let mut pkgs = vec![];
+    for arg in args {
+        if arg == "--test" {
+            test = true;
+        } else if arg.starts_with('-') {
+            bail!("unknown argument {arg}\nusage: pursc add [--test] <pkg>...");
+        } else {
+            pkgs.push(arg.clone());
+        }
+    }
+    ensure!(!pkgs.is_empty(), "usage: pursc add [--test] <pkg>...");
+    let mut m = manifest::load(dir)?;
+    let home = pkg::home()?;
+    let set = pkg::package_set(&m.set, &home)?;
+    for p in &pkgs {
+        ensure!(set.contains_key(p), "{p} is not in package set {}", m.set);
+    }
+    m.direct = m.direct.into_iter().chain(pkgs.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
+    let lock = pkg::install(dir, &m, &home)?;
+    let (added, already) = manifest::add_deps(&m.file, &pkgs, test)?;
+    if added.is_empty() {
+        eprintln!("pursc: {} already has {}; {} packages locked", m.name, already.join(", "), lock.packages.len());
+    } else if already.is_empty() {
+        eprintln!("pursc: {} added {}; {} packages locked", m.name, added.join(", "), lock.packages.len());
+    } else {
+        eprintln!("pursc: {} added {} (already had {}); {} packages locked", m.name, added.join(", "), already.join(", "), lock.packages.len());
+    }
     Ok(())
 }
 

@@ -15,6 +15,8 @@ pub struct Repr {
     pub field_num: HashSet<(u16, u16, u16)>,
     pub ret_raw: Vec<bool>,
     pub rec_scalar: HashSet<i64>,
+    pub rec_raw: HashSet<i64>,
+    pub rec_num: HashSet<i64>,
     pub rec_shapes: Vec<Vec<i64>>,
     pub rec_shape: HashMap<V, usize>,
     /// `Ref`/`STRef` variables whose slot only ever holds scalar values (never heap pointers).
@@ -44,6 +46,8 @@ fn join_shape(a: Shape, b: Shape) -> Shape {
 const RESERVED: u16 = 0xFF00;
 /// Constructors that the runtime builds itself (`Left`, `Right` of Aff's `attempt`), so their fields are unknown.
 const RUNTIME_SHAPES: [(u16, u16); 2] = [(0, 1), (1, 1)];
+
+fn rec_label_ok(k: i64) -> bool { k > 0 && ((k as u64) >> 1) < 4096 }
 
 #[derive(Default)]
 struct Graph {
@@ -119,8 +123,10 @@ pub fn analyze(p: &Program) -> Repr {
                     match c[1] {
                         SVal::Int(_) => g.int_src(Key::RecFld(k)),
                         SVal::Imm(_) => g.imm_src(Key::RecFld(k)),
+                        SVal::Ref(j) if num_static(p, j).is_some() => g.num_root_src(Key::RecFld(k)),
                         _ => g.pointer_src(Key::RecFld(k)),
                     }
+                    if !rec_label_ok(k) { g.pointer_src(Key::RecFld(k)); }
                 }
                 if labels.windows(2).all(|w| w[0] < w[1]) {
                     g.static_shapes[si] = Some(g.intern_shape(labels));
@@ -168,6 +174,10 @@ pub fn analyze(p: &Program) -> Repr {
         g.walk(&f.body, Key::Ret(i), p);
     }
     for f in &p.funcs { scan_uses(&f.body, &mut g) }
+    if g.disable_rec_scalar {
+        let rec_keys: Vec<Key> = g.ids.keys().copied().filter(|k| matches!(k, Key::RecFld(_))).collect();
+        for k in rec_keys { g.pointer_src(k); }
+    }
     let n = g.succ.len();
     let roots: Vec<usize> = (0..n).map(|i| g.find(i)).collect();
     let mut num_root = vec![false; n];
@@ -178,10 +188,6 @@ pub fn analyze(p: &Program) -> Repr {
         if let Key::Var(v) = k { if g.forbidden.contains(&v) { bad_root[roots[i]] = true } }
     }
     let num_ok = |i: usize| num_root[roots[i]] && !bad_root[roots[i]];
-    if g.disable_rec_scalar {
-        let rec_keys: Vec<Key> = g.ids.keys().copied().filter(|k| matches!(k, Key::RecFld(_))).collect();
-        for k in rec_keys { g.pointer_src(k); }
-    }
     let pointer = spread(&g.succ, &g.pointers);
     let imm = spread(&g.succ, &g.immediates);
     let int = spread(&g.succ, &g.ints);
@@ -217,7 +223,17 @@ pub fn analyze(p: &Program) -> Repr {
                     }
                 }
             }
-            Key::RecFld(l) => { if !pointer[i] { r.rec_scalar.insert(l); } }
+            Key::RecFld(l) => {
+                if !g.disable_rec_scalar && rec_label_ok(l) && num_ok(i) {
+                    r.rec_scalar.insert(l);
+                    r.rec_num.insert(l);
+                } else if !pointer[i] {
+                    r.rec_scalar.insert(l);
+                    if !g.disable_rec_scalar && rec_label_ok(l) && is_int(k) {
+                        r.rec_raw.insert(l);
+                    }
+                }
+            }
             Key::RefVal(v) => { if !pointer[i] { r.ref_scalar.insert(v); } }
             Key::Ret(_) | Key::RefRet(_) => {}
         }
@@ -480,6 +496,7 @@ impl Graph {
                             let k = self.imm_vals[&c[0]];
                             labels.push(k);
                             self.edge_both(Key::Var(c[1]), Key::RecFld(k));
+                            if !rec_label_ok(k) { self.imm_src(Key::RecFld(k)); }
                         }
                         if labels.windows(2).all(|w| w[0] < w[1]) {
                             let sid = self.intern_shape(labels);
@@ -516,8 +533,10 @@ impl Graph {
                 self.poison_ref(*x);
                 self.poison_ref_key(dest);
                 self.edge_both(Key::RecFld(*k), dest);
-                let di = self.id(dest);
-                self.bads.push(di);
+                if !rec_label_ok(*k) {
+                    let di = self.id(dest);
+                    self.bads.push(di);
+                }
             }
             Rhs::Copy(r) => {
                 self.poison_ref(*r);
@@ -530,6 +549,7 @@ impl Graph {
                 self.poison_ref(*v);
                 self.poison_ref_key(dest);
                 self.edge_both(Key::Var(*v), Key::RecFld(*k));
+                if !rec_label_ok(*k) { self.imm_src(Key::RecFld(*k)); }
                 self.shape_edge(Key::Var(*r), dest);
                 self.pointer_src(dest);
             }
@@ -590,6 +610,13 @@ fn scan_rhs(r: &Rhs, g: &mut Graph) {
         }
         Rhs::Block(t) => scan_uses(t, g),
         Rhs::Clo(_, a) => g.forbidden.extend(a.iter().copied()),
+        Rhs::Alloc(tag, a) if *tag == REC => {
+            if !g.disable_rec_scalar && a.len() % 2 == 0 && a.chunks_exact(2).all(|c| g.imm_vals.get(&c[0]).is_some_and(|&k| rec_label_ok(k))) {
+                for c in a.chunks_exact(2) { g.forbidden.insert(c[0]); }
+            } else {
+                g.forbidden.extend(a.iter().copied());
+            }
+        }
         Rhs::Alloc(tag, a) => {
             if !g.unbox_ctors || *tag >= 16 || a.len() >= 16 {
                 g.forbidden.extend(a.iter().copied());
@@ -601,7 +628,10 @@ fn scan_rhs(r: &Rhs, g: &mut Graph) {
         }
         Rhs::Apply(f, x) => { g.forbidden.insert(*f); g.forbidden.insert(*x); }
         Rhs::Field(x, ..) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::Print(x) | Rhs::FreeToken(x) => { g.forbidden.insert(*x); }
-        Rhs::Set(x, _, v) => { g.forbidden.insert(*x); g.forbidden.insert(*v); }
+        Rhs::Set(x, k, v) => {
+            g.forbidden.insert(*x);
+            if g.disable_rec_scalar || !rec_label_ok(*k) { g.forbidden.insert(*v); }
+        }
         Rhs::SetGlobal(_, v) => { g.forbidden.insert(*v); }
         Rhs::DropSpec { x, kept, .. } => {
             g.forbidden.insert(*x);
@@ -792,5 +822,86 @@ mod tests {
         assert!(r.num_raw.contains(&6));
         assert!(!r.field_raw.contains(&(3, 1, 0)));
         assert!(!r.field_num.contains(&(3, 1, 0)));
+    }
+
+    #[test]
+    fn unboxes_monomorphic_int_and_number_record_fields() {
+        let l_count = imm(64);
+        let l_x = imm(65);
+        let mk_body = |extra: Option<Op>| {
+            let tail = match extra {
+                Some(op) => bx(T::Let(
+                    9,
+                    Rhs::Prim(op, vec![1, 5]),
+                    bx(T::Ret(9)),
+                )),
+                None => bx(T::Ret(8)),
+            };
+            T::Let(
+                1,
+                Rhs::Imm(l_count),
+                bx(T::Let(
+                    2,
+                    Rhs::Int(7),
+                    bx(T::Let(
+                        3,
+                        Rhs::Imm(l_x),
+                        bx(T::Let(
+                            4,
+                            Rhs::Static(0),
+                            bx(T::Let(
+                                5,
+                                Rhs::Alloc(REC, vec![1, 2, 3, 4]),
+                                bx(T::Let(
+                                    6,
+                                    Rhs::Select(5, l_count),
+                                    bx(T::Let(
+                                        7,
+                                        Rhs::Select(5, l_x),
+                                        bx(T::Let(
+                                            8,
+                                            Rhs::Prim(Op::NumAdd, vec![7, 4]),
+                                            tail,
+                                        )),
+                                    )),
+                                )),
+                            )),
+                        )),
+                    )),
+                )),
+            )
+        };
+        let prog = Program {
+            funcs: vec![Func { name: "pursc_main".into(), params: vec![], body: mk_body(None), closure: false }],
+            statics: vec![Static::Cell(NUM, vec![SVal::Imm(2.5_f64.to_bits() as i64)])],
+            ncafs: 0,
+            nvars: 10,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+        };
+        let r = analyze(&prog);
+        assert!(r.rec_raw.contains(&l_count));
+        assert!(r.rec_num.contains(&l_x));
+        assert!(r.raw.contains(&6));
+        assert!(r.num_raw.contains(&7));
+
+        let unsafe_get = ext_idx("rt_record_get");
+        let prog_opaque = Program {
+            funcs: vec![Func { name: "pursc_main".into(), params: vec![], body: mk_body(Some(unsafe_get)), closure: false }],
+            statics: vec![Static::Cell(NUM, vec![SVal::Imm(2.5_f64.to_bits() as i64)])],
+            ncafs: 0,
+            nvars: 10,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+        };
+        let r_opaque = analyze(&prog_opaque);
+        assert!(!r_opaque.rec_raw.contains(&l_count));
+        assert!(!r_opaque.rec_num.contains(&l_x));
+        assert!(!r_opaque.rec_scalar.contains(&l_count));
+        assert!(!r_opaque.rec_scalar.contains(&l_x));
     }
 }

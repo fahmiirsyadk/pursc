@@ -58,6 +58,8 @@ pub struct Rc {
     pub ret_num: Vec<bool>,
     pub num_statics: HashMap<usize, i64>,
     pub rec_scalar: HashSet<i64>,
+    pub rec_raw: HashSet<i64>,
+    pub rec_num: HashSet<i64>,
     pub rec_shapes: Vec<Vec<i64>>,
     pub rec_shape: HashMap<V, usize>,
     pub ref_scalar: HashSet<V>,
@@ -89,6 +91,8 @@ impl Rc {
             ret_num: repr.ret_num,
             num_statics: repr.num_statics,
             rec_scalar: repr.rec_scalar,
+            rec_raw: repr.rec_raw,
+            rec_num: repr.rec_num,
             rec_shapes: repr.rec_shapes,
             rec_shape: repr.rec_shape,
             ref_scalar: repr.ref_scalar,
@@ -274,6 +278,27 @@ impl Rc {
             }
         }
         masks
+    }
+
+    pub fn rec_field_kind(&self, label: i64) -> FieldKind {
+        if self.rec_raw.contains(&label) {
+            FieldKind::RawInt
+        } else if self.rec_num.contains(&label) {
+            FieldKind::RawNum
+        } else {
+            FieldKind::Tagged
+        }
+    }
+
+    pub fn rec_raw_bits(&self) -> [u64; 64] {
+        let mut bits = [0u64; 64];
+        for &l in self.rec_raw.iter().chain(&self.rec_num) {
+            let id = (l >> 1) as usize;
+            if l > 0 && id < 4096 {
+                bits[id >> 6] |= 1u64 << (id & 63);
+            }
+        }
+        bits
     }
 
     pub fn func(&mut self, i: usize, f: Func) -> Func {

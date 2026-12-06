@@ -11,7 +11,7 @@ pub fn rebind(k: &str) -> Option<Ex> {
 }
 
 pub const EXT: &[Foreign] = &[
-    rt("Pursc.Object.fromRecord", "rt_obj_from_record", 1).table(),
+    rt("Pursc.Object.fromRecord", "rt_obj_from_record", 1).table().opaque_record(),
     rt("Foreign.Object.empty", "rt_obj_empty", 0),
     rt("Foreign.Object.size", "rt_obj_size", 1),
     rt("Foreign.Object._lookup", "rt_obj_lookup", 4),

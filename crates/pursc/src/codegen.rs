@@ -109,7 +109,15 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
                 let mut v = header(IMMORTAL_RC, *tag, ws.len()).to_le_bytes().to_vec();
                 for (k, w) in ws.iter().enumerate() {
                     let off = 8 + 8 * k as u32;
-                    let fk = rc.field_kind(*tag, ws.len() as u16, k as u16);
+                    let fk = if *tag == REC {
+                        if k % 2 == 1 {
+                            match ws[k - 1] { SVal::Imm(lbl) => rc.rec_field_kind(lbl), _ => FieldKind::Tagged }
+                        } else {
+                            FieldKind::Tagged
+                        }
+                    } else {
+                        rc.field_kind(*tag, ws.len() as u16, k as u16)
+                    };
                     match (fk, *w) {
                         (FieldKind::RawInt, SVal::Int(n)) => { v.extend((((n >> 1) as i32) as i64).to_le_bytes()); continue }
                         (FieldKind::RawNum, SVal::Ref(j)) if rc.num_statics.contains_key(&j) => {
@@ -148,6 +156,15 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     for w in rc.raw_masks() { mask_bytes.extend(w.to_le_bytes()); }
     md.define(mask_bytes.into_boxed_slice());
     m.define_data(masks_id, &md)?;
+    let rec_bits_id = m.declare_data("pursc_rec_raw_bits", Linkage::Export, false, false)?;
+    let mut rd = DataDescription::new();
+    rd.set_align(8);
+    let mut rec_bytes = Vec::with_capacity(512);
+    for w in rc.rec_raw_bits() { rec_bytes.extend(w.to_le_bytes()); }
+    rd.define(rec_bytes.into_boxed_slice());
+    m.define_data(rec_bits_id, &rd)?;
+    let mut const_imms = HashMap::new();
+    for f in &p.funcs { collect_const_imms(&f.body, &mut const_imms); }
     let free_lists = m.declare_data("FREE", Linkage::Import, true, false)?;
     let bump_data = m.declare_data("BUMP", Linkage::Import, true, false)?;
     let hints_data = m.declare_data("HINTS", Linkage::Import, true, false)?;
@@ -174,7 +191,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let mut cg = Cg {
             b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
             rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
-            joins: HashMap::new(), num_blocks: HashSet::new(), raw_blocks: HashSet::new(), rc, me: i, params: &f.params, has_self_loop: has_self_tail(&f.body, i), lp, free, bump, hints, cond: None, conds: HashMap::new(), int_cmps: HashMap::new(), range_cmps: HashMap::new(), const_ints, allocs, resume, pads: HashMap::new(), pending: vec![],
+            joins: HashMap::new(), num_blocks: HashSet::new(), raw_blocks: HashSet::new(), rc, me: i, params: &f.params, has_self_loop: has_self_tail(&f.body, i), lp, free, bump, hints, cond: None, conds: HashMap::new(), int_cmps: HashMap::new(), range_cmps: HashMap::new(), const_ints, const_imms: &const_imms, allocs, resume, pads: HashMap::new(), pending: vec![],
         };
         for (k, v) in f.params.iter().enumerate() {
             let mut x = cg.b.block_params(entry)[k];
@@ -261,6 +278,7 @@ struct Cg<'a, 'p> {
     int_cmps: HashMap<V, (V, Op, i32)>,
     range_cmps: HashMap<V, (V, i32, u32, bool)>,
     const_ints: HashMap<V, i64>,
+    const_imms: &'p HashMap<V, i64>,
     allocs: HashMap<V, Vec<V>>,
 }
 
@@ -281,6 +299,26 @@ pub(crate) fn collect_allocs(t: &T, out: &mut HashMap<V, Vec<V>>) {
         T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_allocs(b, out),
         T::Tail(Rhs::Block(bt)) => collect_allocs(bt, out),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { collect_allocs(a, out); collect_allocs(b, out) }
+        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+    }
+}
+
+pub(crate) fn collect_const_imms(t: &T, out: &mut HashMap<V, i64>) {
+    match t {
+        T::Let(v, Rhs::Imm(n), b) => {
+            out.insert(*v, *n);
+            collect_const_imms(b, out);
+        }
+        T::Let(_, Rhs::Block(bt), b) => {
+            collect_const_imms(bt, out);
+            collect_const_imms(b, out);
+        }
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => collect_const_imms(b, out),
+        T::Tail(Rhs::Block(bt)) => collect_const_imms(bt, out),
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
+            collect_const_imms(a, out);
+            collect_const_imms(b, out);
+        }
         T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
     }
 }
@@ -715,8 +753,8 @@ impl Cg<'_, '_> {
         self.b.block_params(done)[0]
     }
 
-    fn store_ctor_field(&mut self, p: Value, tag: u16, nf: u16, i: usize, arg: V) {
-        let x = match self.rc.field_kind(tag, nf, i as u16) {
+    fn encode_field(&mut self, fk: FieldKind, arg: V) -> Value {
+        match fk {
             FieldKind::RawInt => {
                 let v32 = self.rw(arg);
                 self.b.ins().sextend(I64, v32)
@@ -726,11 +764,25 @@ impl Cg<'_, '_> {
                 self.get(arg)
             }
             FieldKind::Tagged => self.get(arg),
-        };
+        }
+    }
+
+    fn store_ctor_field(&mut self, p: Value, tag: u16, nf: u16, i: usize, arg: V) {
+        let x = self.encode_field(self.rc.field_kind(tag, nf, i as u16), arg);
         self.b.ins().store(F, x, p, 8 + 8 * i as i32);
     }
 
     fn store_ctor_fields(&mut self, p: Value, tag: u16, args: &[V]) {
+        if tag == REC && args.len() % 2 == 0 {
+            for (j, pair) in args.chunks_exact(2).enumerate() {
+                let kv = self.get(pair[0]);
+                self.b.ins().store(F, kv, p, 8 + 16 * j as i32);
+                let fk = self.const_imms.get(&pair[0]).map_or(FieldKind::Tagged, |&lbl| self.rc.rec_field_kind(lbl));
+                let x = self.encode_field(fk, pair[1]);
+                self.b.ins().store(F, x, p, 16 + 16 * j as i32);
+            }
+            return;
+        }
         let nf = args.len() as u16;
         for (i, a) in args.iter().enumerate() {
             self.store_ctor_field(p, tag, nf, i, *a);
@@ -858,15 +910,26 @@ impl Cg<'_, '_> {
             }
             Rhs::Select(x, k) => {
                 let xv = self.get(*x);
-                let v = match self.known_rec_offset(*x, *k) {
-                    Some(off) => self.b.ins().load(I64, F, xv, off),
-                    None => {
-                        let s = self.field_slot(xv, *k);
-                        self.b.ins().load(I64, F, s, 0)
-                    }
-                };
-                if !self.rc.rec_scalar.contains(k) { self.inc(v); }
-                (v, false)
+                if self.rc.rec_raw.contains(k) {
+                    let v = match self.known_rec_offset(*x, *k) {
+                        Some(off) => self.b.ins().load(I32, F, xv, off),
+                        None => {
+                            let s = self.field_slot(xv, *k);
+                            self.b.ins().load(I32, F, s, 0)
+                        }
+                    };
+                    (v, true)
+                } else {
+                    let v = match self.known_rec_offset(*x, *k) {
+                        Some(off) => self.b.ins().load(I64, F, xv, off),
+                        None => {
+                            let s = self.field_slot(xv, *k);
+                            self.b.ins().load(I64, F, s, 0)
+                        }
+                    };
+                    if !self.rc.rec_scalar.contains(k) { self.inc(v); }
+                    (v, false)
+                }
             }
             Rhs::Copy(x) => {
                 let xv = self.get(*x);
@@ -885,7 +948,8 @@ impl Cg<'_, '_> {
                 (self.b.block_params(done)[0], false)
             }
             Rhs::Set(r, k, v) => {
-                let (rv, vv) = (self.get(*r), self.get(*v));
+                let rv = self.get(*r);
+                let vv = self.encode_field(self.rc.rec_field_kind(*k), *v);
                 if let Some(off) = self.known_rec_offset(*r, *k) {
                     if !self.rc.rec_scalar.contains(k) {
                         let old = self.b.ins().load(I64, F, rv, off);

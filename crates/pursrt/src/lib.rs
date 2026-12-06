@@ -261,7 +261,7 @@ unsafe fn put(p: *mut u64) {
 unsafe fn release_children(p: *mut u64) {
     let mask = raw_mask(p);
     for i in children(p) {
-        if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
+        if skip_child(p, mask, i) { continue }
         let f = *p.add(i);
         if f & 1 == 0 {
             let rc = f as *mut u32;
@@ -341,7 +341,7 @@ pub unsafe extern "C-unwind" fn rt_copy(r: u64) -> u64 {
     std::ptr::copy_nonoverlapping(p.add(1), q.add(1), n);
     let mask = raw_mask(q);
     for i in children(q) {
-        if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
+        if skip_child(q, mask, i) { continue }
         inc(*q.add(i));
     }
     q as u64
@@ -359,7 +359,7 @@ unsafe fn immortal_cells() -> HashSet<*mut u64> {
     while let Some(p) = stack.pop() {
         let mask = raw_mask(p);
         for i in children(p) {
-            if mask != 0 && i <= 16 && ((mask >> (i - 1)) & 1) != 0 { continue }
+            if skip_child(p, mask, i) { continue }
             let f = *p.add(i) as *mut u64;
             if f as u64 & 1 == 0 && !immortal(f) && seen.insert(f) { stack.push(f) }
         }
@@ -435,10 +435,13 @@ extern "C-unwind" { fn pursc_main() -> u64; }
 extern "C" {
     static pursc_inline_alloc: u8;
     static pursc_raw_masks: [u16; 256];
+    static pursc_rec_raw_bits: [u64; 64];
 }
 
 #[cfg(test)]
 static mut PURSC_RAW_MASKS: [u16; 256] = [0; 256];
+#[cfg(test)]
+static mut PURSC_REC_RAW_BITS: [u64; 64] = [0; 64];
 
 #[inline(always)]
 pub(crate) unsafe fn raw_mask(p: *mut u64) -> u16 {
@@ -453,6 +456,29 @@ pub(crate) unsafe fn raw_mask(p: *mut u64) -> u16 {
         { PURSC_RAW_MASKS[idx] }
     } else {
         0
+    }
+}
+
+#[inline(always)]
+unsafe fn rec_raw_label(lbl: u64) -> bool {
+    let id = (lbl >> 1) as usize;
+    if id < 4096 {
+        #[cfg(not(test))]
+        let word = *(&raw const pursc_rec_raw_bits).cast::<u64>().add(id >> 6);
+        #[cfg(test)]
+        let word = PURSC_REC_RAW_BITS[id >> 6];
+        ((word >> (id & 63)) & 1) != 0
+    } else {
+        false
+    }
+}
+
+#[inline(always)]
+pub(crate) unsafe fn skip_child(p: *mut u64, mask: u16, i: usize) -> bool {
+    if mask != 0 {
+        i <= 16 && ((mask >> (i - 1)) & 1) != 0
+    } else {
+        tag(p) == REC && (i & 1) == 0 && rec_raw_label(*p.add(i - 1))
     }
 }
 
@@ -702,6 +728,38 @@ mod tests {
             dec(p as u64);
             dec(q);
             PURSC_RAW_MASKS[idx] = 0;
+            let after = STATS[1] as i64 - STATS[2] as i64;
+            assert_eq!(after - base, 0, "leaked {} cell(s)", after - base);
+        }
+    }
+
+    #[test]
+    fn rec_raw_bits_skips_raw_record_fields_on_free_and_copy() {
+        let _g = TEST_LOCK.lock().unwrap();
+        unsafe {
+            let l_int = imm(64);
+            let l_num = imm(65);
+            let l_str = imm(66);
+            PURSC_REC_RAW_BITS[64 >> 6] |= 1u64 << (64 & 63);
+            PURSC_REC_RAW_BITS[65 >> 6] |= 1u64 << (65 & 63);
+            let base = STATS[1] as i64 - STATS[2] as i64;
+            let s = string::new_str(&[b"world"]);
+            let r = rt_alloc(REC, 6);
+            *r.add(1) = l_int;
+            *r.add(2) = 0; // even raw Int 0
+            *r.add(3) = l_num;
+            *r.add(4) = 0x4000_0000_0000_0000u64; // even raw f64 bits (2.0)
+            *r.add(5) = l_str;
+            *r.add(6) = s;
+            inc(r as u64);
+            let q = rt_copy(r as u64);
+            assert_ne!(q, r as u64);
+            assert_eq!(*(q as *mut u64).add(2), 0);
+            assert_eq!(*(q as *mut u64).add(4), 0x4000_0000_0000_0000u64);
+            dec(r as u64);
+            dec(q);
+            PURSC_REC_RAW_BITS[64 >> 6] = 0;
+            PURSC_REC_RAW_BITS[65 >> 6] = 0;
             let after = STATS[1] as i64 - STATS[2] as i64;
             assert_eq!(after - base, 0, "leaked {} cell(s)", after - base);
         }

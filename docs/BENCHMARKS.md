@@ -6,20 +6,20 @@ Every number here was measured on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8
 
 `scripts/bench-suite.sh` (pass `--llvm` for the LLVM backend) builds the eight programs in `examples/bench`, runs each 3 times on `pursc` and on Node, reports the median wall time and peak RSS, diffs the outputs and checks that a `--checked` build leaks no cells.
 
-### Current Compute Snapshot (Milestone 4.32, median of 3 runs)
+### Current Compute Snapshot (Milestone 4.33, median of 3 runs)
 
 Measured with `--llvm` (`clang -O3`), Cranelift default, `mimalloc`, and `trim_heaps`: all 8 programs match Node output and exit with `0` live cells under `--checked`.
 
 | program | Cranelift s | Cranelift MB | LLVM s | LLVM MB | Node s | Node MB | output | leaks |
 |---|---:|---:|---:|---:|---:|---:|:---:|:---:|
-| Hello | 0.01 | 7 | 0.01 | 7 | 0.14 | 47 | ok | none |
-| Fib | 0.06 | 7 | 0.05 | 7 | 0.23 | 52 | ok | none |
-| ListOps | 0.16 | 53 | 0.20 | 53 | 2.21 | 448 | ok | none |
-| MapBench | 0.70 | 25 | 0.67 | 25 | 2.62 | 225 | ok | none |
-| RBTree | 0.61 | 49 | 0.57 | 49 | 5.05 | 239 | ok | none |
-| Records | 0.05 | 7 | 0.05 | 7 | 1.21 | 55 | ok | none |
-| NumBench | 0.12 | 7 | 0.05 | 7 | 0.28 | 56 | ok | none |
-| EffBench | 0.03 | 7 | 0.01 | 7 | 1.56 | 60 | ok | none |
+| Hello | 0.01 | 6 | 0.01 | 7 | 0.09 | 47 | ok | none |
+| Fib | 0.04 | 6 | 0.04 | 6 | 0.16 | 52 | ok | none |
+| ListOps | 0.15 | 52 | 0.15 | 52 | 1.88 | 444 | ok | none |
+| MapBench | 0.34 | 22 | 0.35 | 22 | 2.08 | 227 | ok | none |
+| RBTree | 0.67 | 44 | 0.62 | 44 | 4.57 | 239 | ok | none |
+| Records | 0.05 | 7 | 0.05 | 7 | 1.06 | 55 | ok | none |
+| NumBench | 0.11 | 7 | 0.05 | 6 | 0.26 | 56 | ok | none |
+| EffBench | 0.02 | 7 | 0.01 | 7 | 1.36 | 60 | ok | none |
 
 ## HTTP
 

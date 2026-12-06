@@ -103,7 +103,7 @@ fn resolve(m: &Manifest, home: &Path) -> Result<Lock> {
     Ok(Lock { purs: purs::VERSION.into(), package_set: m.set.clone(), direct: m.direct.clone(), packages })
 }
 
-fn package_set(set: &str, home: &Path) -> Result<BTreeMap<String, String>> {
+pub fn package_set(set: &str, home: &Path) -> Result<BTreeMap<String, String>> {
     #[derive(Deserialize)]
     struct Set { packages: BTreeMap<String, String> }
     let file = home.join("registry").join(format!("{set}.json"));

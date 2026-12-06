@@ -1,10 +1,10 @@
 //! Native IR -> textual LLVM IR (`clang -O3`), sharing value representation and ABI with `codegen.rs`.
 use crate::codegen::{
-    collect_allocs, collect_const_ints, find_int_const_cmp, find_range_cmp, header, is_cold_tail,
-    known_rec_offset, static_str_bytes, APPLY, ARR_BIND, ARR_CONCAT, ARR_EQ, ARR_MAP, ARR_ORD,
-    ALLOC, BIND_E, CANDIDATE, COPY, FOR_E, FREE, FREE_RAW, HINTS, IMMORTAL, IMMORTAL_RC, LOG_E,
-    PATTERN_FAIL, PRINT, PURE_E, RUNTIME, SERVE, SHOW_ARR, SHOW_INT, SHOW_STR, STR_APPEND,
-    STR_CMP, STR_EQ, UNTIL_E, WHILE_E,
+    collect_allocs, collect_const_imms, collect_const_ints, find_int_const_cmp, find_range_cmp,
+    header, is_cold_tail, known_rec_offset, static_str_bytes, APPLY, ARR_BIND, ARR_CONCAT,
+    ARR_EQ, ARR_MAP, ARR_ORD, ALLOC, BIND_E, CANDIDATE, COPY, FOR_E, FREE, FREE_RAW, HINTS,
+    IMMORTAL, IMMORTAL_RC, LOG_E, PATTERN_FAIL, PRINT, PURE_E, RUNTIME, SERVE, SHOW_ARR,
+    SHOW_INT, SHOW_STR, STR_APPEND, STR_CMP, STR_EQ, UNTIL_E, WHILE_E,
 };
 use crate::foreign;
 use crate::ir::*;
@@ -51,6 +51,8 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
     let _ = writeln!(out, "@pursc_inline_alloc = global i8 {}, align 1", u8::from(inline_alloc));
     let masks: Vec<String> = rc.raw_masks().iter().map(|m| format!("i16 {}", *m as i16)).collect();
     let _ = writeln!(out, "@pursc_raw_masks = constant [256 x i16] [{}], align 2", masks.join(", "));
+    let rec_bits: Vec<String> = rc.rec_raw_bits().iter().map(|w| format!("i64 {}", *w as i64)).collect();
+    let _ = writeln!(out, "@pursc_rec_raw_bits = constant [64 x i64] [{}], align 8", rec_bits.join(", "));
     let _ = writeln!(out, "@FREE = external global [16 x i64]");
     let _ = writeln!(out, "@BUMP = external global [2 x i64]");
     let _ = writeln!(out, "@HINTS = external global [{HINTS} x i64]");
@@ -102,7 +104,15 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
                 let mut words = Vec::with_capacity(1 + ws.len());
                 words.push(format!("i64 {}", header(IMMORTAL_RC, *tag, ws.len()) as i64));
                 for (k, w) in ws.iter().enumerate() {
-                    let fk = rc.field_kind(*tag, ws.len() as u16, k as u16);
+                    let fk = if *tag == REC {
+                        if k % 2 == 1 {
+                            match ws[k - 1] { SVal::Imm(lbl) => rc.rec_field_kind(lbl), _ => FieldKind::Tagged }
+                        } else {
+                            FieldKind::Tagged
+                        }
+                    } else {
+                        rc.field_kind(*tag, ws.len() as u16, k as u16)
+                    };
                     match (fk, *w) {
                         (FieldKind::RawInt, SVal::Int(n)) => words.push(format!("i64 {}", ((n >> 1) as i32) as i64)),
                         (FieldKind::RawNum, SVal::Ref(j)) if rc.num_statics.contains_key(&j) => {
@@ -132,9 +142,13 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
         let _ = writeln!(out, "@pursc_caf{i} = internal global i64 {UNIT}, align 8");
     }
 
+    let mut const_imms = HashMap::new();
+    for f in &p.funcs {
+        collect_const_imms(&f.body, &mut const_imms);
+    }
     let _ = writeln!(out);
     for (i, f) in p.funcs.iter().enumerate() {
-        emit_func(&mut out, p, rc, inline_alloc, &rt_syms, exts_count, &fastcc, &nounwind, i, f);
+        emit_func(&mut out, p, rc, inline_alloc, &rt_syms, exts_count, &fastcc, &nounwind, &const_imms, i, f);
     }
 
     let _ = writeln!(out, "!0 = !{{!\"branch_weights\", i32 2000, i32 1}}");
@@ -270,6 +284,7 @@ fn emit_func(
     exts_count: usize,
     fastcc: &[bool],
     nounwind: &[bool],
+    const_imms: &HashMap<V, i64>,
     me: usize,
     f: &Func,
 ) {
@@ -320,6 +335,7 @@ fn emit_func(
         int_cmps: HashMap::new(),
         range_cmps: HashMap::new(),
         const_ints,
+        const_imms,
         allocs,
         pads: HashMap::new(),
         pending: vec![],
@@ -385,6 +401,7 @@ struct LlvmCg<'p> {
     int_cmps: HashMap<V, (V, Op, i32)>,
     range_cmps: HashMap<V, (V, i32, u32, bool)>,
     const_ints: HashMap<V, i64>,
+    const_imms: &'p HashMap<V, i64>,
     allocs: HashMap<V, Vec<V>>,
     pads: HashMap<Vec<Owned>, String>,
     pending: Vec<(String, Vec<Owned>)>,
@@ -1062,8 +1079,8 @@ impl LlvmCg<'_> {
         self.rt(FREE_RAW, &[x.to_string()]);
     }
 
-    fn store_ctor_field(&mut self, p: &str, tag: u16, nf: u16, i: usize, arg: V) {
-        let x = match self.rc.field_kind(tag, nf, i as u16) {
+    fn encode_field(&mut self, fk: FieldKind, arg: V) -> String {
+        match fk {
             FieldKind::RawInt => {
                 let v32 = self.rw(arg);
                 let x = self.tmp();
@@ -1075,11 +1092,25 @@ impl LlvmCg<'_> {
                 self.get(arg)
             }
             FieldKind::Tagged => self.get(arg),
-        };
+        }
+    }
+
+    fn store_ctor_field(&mut self, p: &str, tag: u16, nf: u16, i: usize, arg: V) {
+        let x = self.encode_field(self.rc.field_kind(tag, nf, i as u16), arg);
         self.store_at(p, 8 + 8 * i as i32, "i64", &x);
     }
 
     fn store_ctor_fields(&mut self, p: &str, tag: u16, args: &[V]) {
+        if tag == REC && args.len() % 2 == 0 {
+            for (j, pair) in args.chunks_exact(2).enumerate() {
+                let kv = self.get(pair[0]);
+                self.store_at(p, 8 + 16 * j as i32, "i64", &kv);
+                let fk = self.const_imms.get(&pair[0]).map_or(FieldKind::Tagged, |&lbl| self.rc.rec_field_kind(lbl));
+                let x = self.encode_field(fk, pair[1]);
+                self.store_at(p, 16 + 16 * j as i32, "i64", &x);
+            }
+            return;
+        }
         let nf = args.len() as u16;
         for (i, &a) in args.iter().enumerate() {
             self.store_ctor_field(p, tag, nf, i, a);
@@ -1259,17 +1290,28 @@ impl LlvmCg<'_> {
             }
             Rhs::Select(x, k) => {
                 let xv = self.get(*x);
-                let v = match known_rec_offset(self.rc, *x, *k) {
-                    Some(off) => self.load_at(&xv, off, "i64"),
-                    None => {
-                        let s = self.field_slot_impl(&xv, *k);
-                        self.load_at(&s, 0, "i64")
+                if self.rc.rec_raw.contains(k) {
+                    let v = match known_rec_offset(self.rc, *x, *k) {
+                        Some(off) => self.load_at(&xv, off, "i32"),
+                        None => {
+                            let s = self.field_slot_impl(&xv, *k);
+                            self.load_at(&s, 0, "i32")
+                        }
+                    };
+                    (v, true)
+                } else {
+                    let v = match known_rec_offset(self.rc, *x, *k) {
+                        Some(off) => self.load_at(&xv, off, "i64"),
+                        None => {
+                            let s = self.field_slot_impl(&xv, *k);
+                            self.load_at(&s, 0, "i64")
+                        }
+                    };
+                    if !self.rc.rec_scalar.contains(k) {
+                        self.inc(&v);
                     }
-                };
-                if !self.rc.rec_scalar.contains(k) {
-                    self.inc(&v);
+                    (v, false)
                 }
-                (v, false)
             }
             Rhs::Copy(x) => {
                 let xv = self.get(*x);
@@ -1294,7 +1336,8 @@ impl LlvmCg<'_> {
                 (r, false)
             }
             Rhs::Set(r, k, v) => {
-                let (rv, vv) = (self.get(*r), self.get(*v));
+                let rv = self.get(*r);
+                let vv = self.encode_field(self.rc.rec_field_kind(*k), *v);
                 if let Some(off) = known_rec_offset(self.rc, *r, *k) {
                     if !self.rc.rec_scalar.contains(k) {
                         let old = self.load_at(&rv, off, "i64");
@@ -1853,6 +1896,7 @@ mod tests {
         let ll = emit(&prog, &rc, true).unwrap();
         assert!(ll.contains("@pursc_inline_alloc = global i8 1"));
         assert!(ll.contains("@pursc_raw_masks = constant [256 x i16]"));
+        assert!(ll.contains("@pursc_rec_raw_bits = constant [64 x i64]"));
         assert!(ll.contains("@BUMP = external global [2 x i64]"));
         assert!(ll.contains("declare i32 @rust_eh_personality(...)"));
         assert!(ll.contains("declare void @llvm.assume(i1)"));

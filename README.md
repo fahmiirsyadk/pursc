@@ -20,14 +20,14 @@ Median of 3 runs; all 8 programs match Node output with `0` leaked cells under `
 
 | Program | LLVM | Dev (Cranelift) | Node.js | Peak RSS (`pursc` / Node) |
 |---|---:|---:|---:|---:|
-| `Hello` | 0.01 s | 0.01 s | 0.14 s | 7 MB / 47 MB |
-| `Fib` | 0.05 s | 0.06 s | 0.23 s | 7 MB / 52 MB |
-| `ListOps` | 0.20 s | 0.16 s | 2.21 s | 53 MB / 448 MB |
-| `MapBench` | 0.67 s | 0.70 s | 2.62 s | 25 MB / 225 MB |
-| `RBTree` | 0.57 s | 0.61 s | 5.05 s | 49 MB / 239 MB |
-| `Records` | 0.05 s | 0.05 s | 1.21 s | 7 MB / 55 MB |
-| `NumBench` | 0.05 s | 0.12 s | 0.28 s | 7 MB / 56 MB |
-| `EffBench` | 0.01 s | 0.03 s | 1.56 s | 7 MB / 60 MB |
+| `Hello` | 0.01 s | 0.01 s | 0.09 s | 7 MB / 47 MB |
+| `Fib` | 0.04 s | 0.04 s | 0.16 s | 6 MB / 52 MB |
+| `ListOps` | 0.15 s | 0.15 s | 1.88 s | 52 MB / 444 MB |
+| `MapBench` | 0.35 s | 0.34 s | 2.08 s | 22 MB / 227 MB |
+| `RBTree` | 0.62 s | 0.67 s | 4.57 s | 44 MB / 239 MB |
+| `Records` | 0.05 s | 0.05 s | 1.06 s | 7 MB / 55 MB |
+| `NumBench` | 0.05 s | 0.11 s | 0.26 s | 6 MB / 56 MB |
+| `EffBench` | 0.01 s | 0.02 s | 1.36 s | 7 MB / 60 MB |
 
 ### HTTP
 
@@ -56,6 +56,7 @@ target/release/pursc init hello && cd hello
 | Command | Purpose |
 |---|---|
 | `pursc init [dir]` | Scaffold a new PureScript project (`spago.yaml`, `src/Main.purs`, `test/Main.purs`) |
+| `pursc add [--test] <pkg>...` | Add package-set dependencies to `spago.yaml` / `purs.json` and update `pursc.lock` |
 | `pursc install` | Resolve dependencies from the package set and write `pursc.lock` |
 | `pursc check` | Type-check modules into `output/` using managed `purs` |
 | `pursc build [--release] [-o dir]` | Compile every `src/` module with `main` into `bin/` (`--release` uses LLVM `-O3`) |

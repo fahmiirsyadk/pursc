@@ -33,6 +33,7 @@ jobs:
           (
             cd /tmp/ci-proj
             "$GITHUB_WORKSPACE/target/release/pursc" install
+            "$GITHUB_WORKSPACE/target/release/pursc" add lists
             "$GITHUB_WORKSPACE/target/release/pursc" build
             "$GITHUB_WORKSPACE/target/release/pursc" test
             "$GITHUB_WORKSPACE/target/release/pursc" run
