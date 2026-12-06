@@ -253,7 +253,6 @@ unsafe fn immortal_cells() -> HashSet<*mut u64> {
 /// Starts counting from here: a forked worker reports only the cells it allocates and frees itself.
 pub unsafe fn stats_from_here() {
     BASE = (STATS, immortal_cells().len());
-    trace::on_fork();
 }
 
 /// With `PURSC_STATS` set, reports this process's cells (allocated, freed, live at exit) tagged with its pid.

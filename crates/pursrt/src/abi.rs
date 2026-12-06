@@ -117,3 +117,13 @@ pub unsafe extern "C-unwind" fn rt_trace_http_start(req_id: u64, method: *const 
 pub unsafe extern "C-unwind" fn rt_trace_http_end(req_id: u64, status: u64, dur_ns: u64) {
     crate::trace::http_end(req_id, status as u16, dur_ns);
 }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_trace_before_fork() {
+    crate::trace::before_fork();
+}
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_trace_after_fork(worker_idx: u64) {
+    crate::trace::after_fork(worker_idx);
+}

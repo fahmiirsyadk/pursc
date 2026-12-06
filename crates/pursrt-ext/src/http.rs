@@ -98,6 +98,7 @@ unsafe fn serve(f: u64, asynchronous: bool) {
     };
     let parent = std::process::id() as i32;
     let mut me = 0;
+    if n > 1 { rt_trace_before_fork(); }
     for i in 1..n {
         match libc::fork() {
             0 => { me = i; break }
@@ -108,6 +109,7 @@ unsafe fn serve(f: u64, asynchronous: bool) {
     let mine = listeners.swap_remove(me);
     listeners.clear();
     if me > 0 { become_worker(parent) }
+    if n > 1 { rt_trace_after_fork(me as u64); }
     let watcher = (me == 0 && n > 1).then(|| { stop_on_signal(); thread::spawn(move || watch(n - 1)) });
     run(server, mine);
     if me > 0 { rt_report_stats(); std::process::exit(0) }

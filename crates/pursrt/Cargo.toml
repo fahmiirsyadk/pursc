@@ -10,10 +10,12 @@ crate-type = ["staticlib"]
 [features]
 default = ["mimalloc"]
 mimalloc = ["dep:mimalloc"]
+dial9 = ["dep:dial9"]
 
 [dependencies]
 fancy-regex = "0.13"
 pursrt-ext = { path = "../pursrt-ext" }
 libc = "0.2"
 mimalloc = { version = "0.1", default-features = false, optional = true }
+dial9 = { version = "0.5", optional = true }
 tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time"] }

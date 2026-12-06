@@ -30,6 +30,8 @@ extern "C-unwind" {
     pub fn rt_trace_enabled() -> u64;
     pub fn rt_trace_http_start(req_id: u64, method: *const u8, method_len: u64, path: *const u8, path_len: u64, is_async: u64);
     pub fn rt_trace_http_end(req_id: u64, status: u64, dur_ns: u64);
+    pub fn rt_trace_before_fork();
+    pub fn rt_trace_after_fork(worker_idx: u64);
 }
 
 /// Runs `fut` on the runtime's event loop, which the program does not leave while it is pending.
