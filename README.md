@@ -8,6 +8,7 @@
 - **Low memory & no GC pauses:** Memory is freed deterministically without a tracing garbage collector, keeping tail latency predictable and memory usage ~5–10× lower than Node.js.
 - **Standalone toolchain:** Downloads and manages `purs` (`0.15.16`), resolves PureScript registry package sets (`pursc.lock`), and links only modules reachable from `main`.
 - **Batteries-included runtime:** `Aff` / `ParAff`, native `argonaut-core` JSON, `Foreign.Object`, UTF-16 strings & regex, `Pursc.IO` (files & TCP with cancellation), multi-worker `Pursc.HTTP` server + `https://` client, and Node-compatible stdlib modules (`Node.FS`, `Node.Buffer`, `Node.Process`, `Node.Path`, `Node.EventEmitter`).
+- **Stack traces:** every `Error` records the PureScript declarations it was created in, shown by `Effect.Exception.stack` and on uncaught exceptions, even in stripped binaries.
 - **Linux and macOS:** runs on Linux `x86_64` and `aarch64` and on macOS `arm64`, and `--target` cross-compiles.
 - **Custom C / staticlib FFI:** Link project `.c` sources or `.a`/`.o` archives from `spago.yaml` or `--ffi` via [`include/pursc.h`](include/pursc.h).
 

@@ -1,7 +1,7 @@
 //! The Native IR: the ANF terms that lowering produces and the later passes (opt, repr, rc, trmc, outline, codegen)
 //! read and rewrite, the primitive ops with what each one does, and the program's static data.
 use crate::foreign;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 pub type V = u32;
@@ -138,6 +138,19 @@ pub struct Program {
     pub user_exts: Vec<UserExt>,
     pub user_libs: Vec<UserLib>,
     pub box_label: Option<i64>,
+    /// The PureScript declaration (`Data.Array.foo`) each function's symbol came from, for stack traces. Functions
+    /// that later passes derive from one (`f$cold0`, `f$unboxed`) share its entry.
+    pub origins: HashMap<String, String>,
+}
+
+impl Program {
+    /// The `(function, declaration)` pairs of the `pursc_frames` table that names stack-trace frames.
+    pub fn frames(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.funcs.iter().enumerate().filter_map(|(i, f)| {
+            let base = &f.name[..f.name.find('$').unwrap_or(f.name.len())];
+            self.origins.get(base).map(|k| (i, k.as_str()))
+        })
+    }
 }
 
 pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }

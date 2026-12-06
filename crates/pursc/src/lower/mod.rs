@@ -147,7 +147,13 @@ struct Lw {
     used_user_libs: BTreeSet<usize>,
     /// The Effect op (`bindE`, `pureE`) each global checked so far resolves to.
     binds: HashMap<String, Option<Op>>,
+    /// The PureScript declaration each function came from, by function index, for stack traces.
+    origins: HashMap<usize, String>,
 }
+
+/// The declaration a lowering key names: `Data.Array.foo` for its specializations (`foo<..>`, `foo$ov1`), and
+/// nothing for the lowerer's own floated helpers (`$float3`).
+fn declaration(k: &str) -> &str { &k[..k.find(['$', '<']).unwrap_or(k.len())] }
 
 /// Lowers the program whose entry is `main` of the last module (modules come dependencies first).
 #[cfg(test)]
@@ -174,7 +180,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         specs: HashSet::new(), ho_cache: HashMap::new(), ho_count: HashMap::new(), inlining: vec![], inline_depth: 0, caller_inlined: 0, acyclic: HashMap::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(),
-        user_ffi, used_user_libs: BTreeSet::new(), binds: HashMap::new(),
+        user_ffi, used_user_libs: BTreeSet::new(), binds: HashMap::new(), origins: HashMap::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
         let mut tags: HashMap<String, u16> = HashMap::new();
@@ -224,7 +230,9 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     }
     let mut b = vec![];
     lw.caller_inlined = 0;
-    lw.run(&Ex::Global(main), &Env::new(), &mut b).map_err(|err| anyhow!("in main: {err}"))?;
+    let start = lw.funcs.len();
+    lw.run(&Ex::Global(main.clone()), &Env::new(), &mut b).map_err(|err| anyhow!("in main: {err}"))?;
+    lw.attribute(start, &main);
     let mut inits = vec![];
     loop {
         lw.drain()?;
@@ -233,7 +241,9 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         let mut cb = vec![];
         lw.cur_caf = Some(inits.len());
         lw.caller_inlined = 0;
+        let start = lw.funcs.len();
         let v = lw.val(&e, &Env::new(), &mut cb).map_err(|err| anyhow!("in {k}: {err}"))?;
+        lw.attribute(start, &k);
         lw.cur_caf = None;
         lw.bind(&mut cb, Rhs::SetGlobal(inits.len(), v));
         inits.push((lw.pos.get(&k).copied().unwrap_or_default(), cb));
@@ -261,6 +271,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         let u = lw.fresh();
         cb.push((u, Rhs::Imm(UNIT)));
         let g = lw.funcs.len();
+        lw.origins.insert(g, declaration(&lw.cafs[i]).to_string());
         lw.funcs.push(Func { name: format!("pursc_init{i}"), params: vec![], body: wrap(cb, T::Ret(u)), closure: false, ret2: false });
         let r = lw.fresh();
         all.push((r, Rhs::Call(g, vec![])));
@@ -268,6 +279,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     all.extend(b);
     let u = lw.fresh();
     all.push((u, Rhs::Imm(UNIT)));
+    lw.origins.insert(lw.funcs.len(), main);
     lw.funcs.push(Func { name: "pursc_main".into(), params: vec![], body: wrap(all, T::Ret(u)), closure: false, ret2: false });
     if let Some(t) = lw.table {
         let mut labels: Vec<(String, i64)> = lw.labels.iter().map(|(s, &l)| (s.clone(), l)).collect();
@@ -277,7 +289,8 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     }
     let user_libs = lw.used_user_libs.iter().map(|&li| user_libs_all[li].clone()).collect();
     let box_label = lw.labels.get(BOX).copied();
-    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, user_exts, user_libs, box_label })
+    let origins = lw.origins.iter().map(|(&i, k)| (lw.funcs[i].name.clone(), k.clone())).collect();
+    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, user_exts, user_libs, box_label, origins })
 }
 
 impl Lw {
@@ -294,6 +307,14 @@ impl Lw {
         es.iter().map(|e| self.val(e, env, b)).collect()
     }
 
+    /// Names `k`'s declaration as the origin of the functions from `start` on that have none yet: the closures and
+    /// local functions lowered inside it. Top-level functions reserved meanwhile get their own when drained.
+    fn attribute(&mut self, start: usize, k: &str) {
+        let k = declaration(k);
+        if k.is_empty() { return }
+        for i in start..self.funcs.len() { self.origins.entry(i).or_insert_with(|| k.to_string()); }
+    }
+
     fn reserve(&mut self) -> usize {
         self.funcs.push(Func { name: String::new(), params: vec![], body: T::Fail, closure: false, ret2: false });
         self.funcs.len() - 1
@@ -306,7 +327,10 @@ impl Lw {
             let e = self.decls[&k].clone();
             let (mut env, mut params, mut b) = (Env::new(), vec![], &e);
             while let Ex::Abs(a, x) = b { let v = self.fresh(); env.insert(a.clone(), Local::Val(v)); params.push(v); b = x; }
+            let start = self.funcs.len();
             let body = self.tail(b, &env, false).map_err(|err| anyhow!("in {k}: {err}"))?;
+            if !declaration(&k).is_empty() { self.origins.insert(i, declaration(&k).to_string()); }
+            self.attribute(start, &k);
             let name = format!("ps{i}_{}", k.chars().take(48).map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>());
             self.funcs[i] = Func { name, params, body, closure: false, ret2: false };
         }

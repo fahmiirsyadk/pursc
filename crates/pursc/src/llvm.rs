@@ -56,6 +56,20 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
     let _ = writeln!(out, "@FREE = external global [16 x i64]");
     let _ = writeln!(out, "@BUMP = external global [2 x i64]");
     let _ = writeln!(out, "@HINTS = external global [{HINTS} x i64]");
+    let frames: Vec<(usize, &str)> = p.frames().collect();
+    let names: String = frames.iter().flat_map(|(_, k)| k.bytes()).map(|b| match b {
+        b'"' | b'\\' | ..b' ' | 0x7f.. => format!("\\{b:02X}"),
+        _ => (b as char).to_string(),
+    }).collect();
+    let names_len: usize = frames.iter().map(|(_, k)| k.len()).sum();
+    let _ = writeln!(out, "@pursc_frame_names = private constant [{names_len} x i8] c\"{names}\"");
+    let mut at = 0;
+    let entries: Vec<String> = frames.iter().map(|&(f, k)| {
+        let e = format!("{{ ptr, ptr, i64 }} {{ ptr {}, ptr getelementptr (i8, ptr @pursc_frame_names, i64 {at}), i64 {} }}", sym(&p.funcs[f].name), k.len());
+        at += k.len();
+        e
+    }).collect();
+    let _ = writeln!(out, "@pursc_frames = constant {{ i64, [{} x {{ ptr, ptr, i64 }}] }} {{ i64 {}, [{} x {{ ptr, ptr, i64 }}] [{}] }}, align 8", frames.len(), frames.len(), frames.len(), entries.join(", "));
 
     let exts_count = foreign::exts().count();
     let rt_syms: Vec<(&str, usize)> = RUNTIME
@@ -2019,6 +2033,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
+            origins: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
@@ -2073,6 +2088,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
+            origins: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
@@ -2112,6 +2128,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
+            origins: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
@@ -2157,6 +2174,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
+            origins: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);

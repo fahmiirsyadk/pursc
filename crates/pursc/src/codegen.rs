@@ -168,6 +168,28 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool, target: Option<&str>) -> R
     for w in rc.rec_raw_bits() { rec_bytes.extend(w.to_le_bytes()); }
     rd.define(rec_bytes.into_boxed_slice());
     m.define_data(rec_bits_id, &rd)?;
+    let frames: Vec<(usize, &str)> = p.frames().collect();
+    let names_id = m.declare_data("pursc_frame_names", Linkage::Local, false, false)?;
+    let mut nd = DataDescription::new();
+    nd.define(frames.iter().flat_map(|(_, k)| k.bytes()).collect::<Vec<u8>>().into_boxed_slice());
+    m.define_data(names_id, &nd)?;
+    let frames_id = m.declare_data("pursc_frames", Linkage::Export, false, false)?;
+    let mut fd = DataDescription::new();
+    fd.set_align(8);
+    let mut words = (frames.len() as u64).to_le_bytes().to_vec();
+    let mut name_at = 0;
+    for (k, (f, name)) in frames.iter().enumerate() {
+        let off = 8 + 24 * k as u32;
+        let fr = m.declare_func_in_data(fns[*f], &mut fd);
+        fd.write_function_addr(off, fr);
+        let gv = m.declare_data_in_data(names_id, &mut fd);
+        fd.write_data_addr(off + 8, gv, name_at);
+        words.extend([0u8; 16]);
+        words.extend((name.len() as u64).to_le_bytes());
+        name_at += name.len() as i64;
+    }
+    fd.define(words.into_boxed_slice());
+    m.define_data(frames_id, &fd)?;
     let mut const_imms = HashMap::new();
     for f in &p.funcs { collect_const_imms(&f.body, &mut const_imms); }
     let free_lists = m.declare_data("FREE", Linkage::Import, true, false)?;

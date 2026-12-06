@@ -44,6 +44,13 @@ pub(crate) unsafe fn uncaught(msg: &[u8]) -> ! {
     std::process::exit(1)
 }
 
+/// Ends the process for an `Error` nothing caught: its message, then its stack trace when it has one.
+pub(crate) unsafe fn uncaught_error(e: u64) -> ! {
+    let stack = utf8(*(e as *const u64).add(2));
+    if stack.is_empty() { uncaught(&utf8(*(e as *const u64).add(1))) }
+    uncaught(&[&utf8(*(e as *const u64).add(1))[..], b"\n", &stack].concat())
+}
+
 pub(crate) unsafe fn effect(code: extern "C-unwind" fn(u64, u64) -> u64, caps: &[u64]) -> u64 {
     let p = rt_alloc(CLO, 1 + caps.len() as u64);
     *p.add(1) = code as usize as u64;
@@ -264,7 +271,7 @@ pub(crate) unsafe fn take_thrown() -> u64 { std::mem::replace(&mut THROWN, 0) }
 
 /// Throws the owned Error `e`: the nearest `catching` takes it, or the program ends if there is none.
 pub(crate) unsafe fn throw(e: u64) -> ! {
-    if HANDLERS == 0 { uncaught(&utf8(*(e as *const u64).add(1))) }
+    if HANDLERS == 0 { uncaught_error(e) }
     THROWN = e;
     resume_unwind(Box::new(Thrown))
 }
@@ -279,12 +286,13 @@ pub unsafe extern "C-unwind" fn rt_throw_exception(e: u64, _: u64) -> u64 {
 /// around the match catches it; with neither open the program ends with status 1.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_pattern_fail() -> u64 {
-    let p = rt_alloc(ERR, 1);
-    *p.add(1) = new_str(&[b"Failed pattern match"]) as u64;
-    throw(p as u64)
+    let msg = new_str(&[b"Failed pattern match"]);
+    let e = crate::aff::rt_error(msg);
+    dec(msg);
+    throw(e)
 }
 
-/// Errors have no stack trace, so `showErrorImpl` gives the first line Node prints for one.
+/// `show`: the first line of Node's `err.stack`, the name and message. The frames are only in `stack`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_show_error(e: u64) -> u64 { new_str(&[b"Error: ", &utf8(*(e as *const u64).add(1))]) }
 
@@ -317,10 +325,12 @@ pub unsafe extern "C-unwind" fn rt_catch_exception(h: u64, e: u64, _: u64) -> u6
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_exception_name(_: u64) -> u64 { new_str(&[b"Error"]) }
 
-/// Errors have no stack trace, so `stack` is the first line Node prints for one: the name and the message.
+/// `stack`: the name and message, then the frames where the error was made, as Node writes `err.stack`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_exception_stack(just: u64, _: u64, e: u64) -> u64 {
-    let s = new_str(&[b"Error: ", &utf8(*(e as *const u64).add(1))]);
+    let stack = utf8(*(e as *const u64).add(2));
+    let sep: &[u8] = if stack.is_empty() { b"" } else { b"\n" };
+    let s = new_str(&[b"Error: ", &utf8(*(e as *const u64).add(1)), sep, &stack]);
     inc(just);
     rt_apply(just, s)
 }

@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.37: `Error` stack traces
+
+- **Declaration table (`crates/pursc/src/{lower/mod,ir,codegen,llvm}.rs`):** Lowering records the PureScript declaration each function comes from in `Program::origins`. Closures, local functions and floated helpers take their enclosing declaration, and `$cold`/`$unboxed` copies share their source's entry. Both backends export `pursc_frames`, a table of `(function start, name)` pairs.
+- **Runtime (`crates/pursrt/src/{unwind,effect,aff,lib}.rs`):** `rt_error` (and so `error`, `throw`, `crashWith` and failed pattern matches) walks the stack with `_Unwind_Backtrace`. It names generated frames by an exact match of the FDE's region start in the table, sorted on first use, and stores up to 10 `    at Module.decl` lines as a second field of the `ERR` cell. `Effect.Exception.stack` returns `Error: msg` followed by the frames, as Node's `err.stack` does. Uncaught exceptions, synchronous or in a fiber, print the frames under the message. `show` is unchanged.
+- **Verification:** `RUSTFLAGS="-D warnings" cargo test --workspace` (`40 pursc + 13 pursrt + 1 pursrt-ext`). The 7 stdout example suites match Node with `live at exit=0` under Cranelift and `--llvm`, normal and `--checked`. A sample program prints `at Main.walk` / `at Main.main` under both backends. Compute benchmarks (median of 5, base → new) are unchanged within noise: `RBTree` `0.67 → 0.69` s (Cranelift) and `0.62 → 0.62` s (LLVM), `MapBench` `0.33 → 0.34` s (LLVM). Under `--llvm`, the table keeps address-taken functions, which adds `20 KB` to `MapBench`.
+
 ## 4.36: aarch64 Linux, macOS arm64, and `--target`
 
 - **Mach-O `.eh_frame` (`crates/pursc/src/eh.rs`):** On arm64 Mach-O, the section is written with pc-relative pointers that the object crate encodes as `SUBTRACTOR`/`UNSIGNED` pairs, and the personality is reached through the GOT (`DW_EH_PE_indirect`, `ARM64_RELOC_POINTER_TO_GOT`), as clang writes it. x86_64 Mach-O is refused with a clear error.

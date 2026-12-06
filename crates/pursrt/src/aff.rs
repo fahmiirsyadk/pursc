@@ -3,7 +3,7 @@
 //! cell that holds the machine's state in its fields, so the closures handed to PureScript and the scheduled
 //! resumptions share it by reference count. The PureScript record `Fiber` holds the closures that drive it.
 use crate::effect::{attempt, cap, catching, effect, take_thrown};
-use crate::string::text;
+use crate::string::new_str;
 use crate::registry::label;
 use crate::registry::*;
 use crate::{dec, field, imm, inc, rt_alloc, rt_apply, tag, TRUE, UNIT};
@@ -459,11 +459,7 @@ unsafe fn throw_later(f: Fib, e: Own, check: bool) {
     });
 }
 
-unsafe fn exit_uncaught(e: &Own) -> ! {
-    let msg = text(*(at(e.raw(), 0).raw() as *const u64).add(1));
-    eprintln!("[pursc] uncaught exception: {msg}");
-    std::process::exit(1)
-}
+unsafe fn exit_uncaught(e: &Own) -> ! { crate::effect::uncaught_error(at(e.raw(), 0).raw()) }
 
 unsafe fn on_complete(f: &Fib, rethrow: bool, handler: Own) -> Own {
     if f.num(STATUS) == COMPLETED {
@@ -742,7 +738,7 @@ pub unsafe extern "C-unwind" fn rt_crash_with(msg: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_error(msg: u64) -> u64 { node(ERR, [Own::share(msg)]).into_raw() }
+pub unsafe extern "C-unwind" fn rt_error(msg: u64) -> u64 { node(ERR, [Own::share(msg), Own(new_str(&[&crate::unwind::backtrace()]))]).into_raw() }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_message(e: u64) -> u64 { Own::share(*(e as *const u64).add(1)).into_raw() }

@@ -1149,7 +1149,7 @@ mod tests {
                 ret2: false,
             },
         ];
-        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 30, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None };
+        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 30, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins: Default::default() };
         let repr = crate::repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, repr, &prog.funcs);
         assert!(!rc.sig[0][1], "node parameter should be borrowed");
@@ -1168,7 +1168,7 @@ mod tests {
             bx(T::Tail(Rhs::Call(0, vec![2]))),
         );
         let funcs = vec![Func { name: "loop_alloc".into(), params: vec![1], body, closure: false, ret2: false }];
-        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 4, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None };
+        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 4, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins: Default::default() };
         let repr = crate::repr::analyze(&prog);
         let rc = Rc::new(prog.nvars, repr, &prog.funcs);
         assert!(rc.sig[0][0], "self-tail receiving fresh alloc must own parameter");
@@ -1205,7 +1205,7 @@ mod tests {
             closure: false,
             ret2: false,
         };
-        let prog = Program { funcs: vec![f_dup, f_borrow, caller], statics: vec![], ncafs: 0, nvars: 12, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None };
+        let prog = Program { funcs: vec![f_dup, f_borrow, caller], statics: vec![], ncafs: 0, nvars: 12, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins: Default::default() };
         let repr = crate::repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, repr, &prog.funcs);
         assert!(rc.sig[0][0], "returned param must be owned");

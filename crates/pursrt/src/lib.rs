@@ -436,6 +436,7 @@ extern "C" {
     static pursc_inline_alloc: u8;
     static pursc_raw_masks: [u16; 256];
     static pursc_rec_raw_bits: [u64; 64];
+    static pursc_frames: usize;
 }
 
 #[cfg(test)]
@@ -536,7 +537,7 @@ fn stack_size(s: &str) -> Option<usize> {
 #[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
-    unsafe { trace::init() };
+    unsafe { trace::init(); unwind::register(&raw const pursc_frames) };
     if std::env::var_os("PURSC_STATS").is_some_and(|v| v == "2") { unsafe { LIVE = Some(HashSet::new()) } }
     let mut size = std::env::var("PURSC_STACK_SIZE").ok().and_then(|s| stack_size(&s)).unwrap_or(1 << 30);
     let t = loop {
