@@ -92,7 +92,7 @@ fn main() -> Result<()> {
         std::fs::write(&ll_path, ir)?;
         let clang = std::env::var("PURSC_CLANG").unwrap_or_else(|_| "clang".into());
         let st = match Command::new(&clang)
-            .args(["-O3", "-fPIC", "-c", "-x", "ir"])
+            .args(["-O3", "-fPIC", "-Wno-override-module", "-c", "-x", "ir"])
             .arg(&ll_path)
             .arg("-o")
             .arg(&obj_path)

@@ -85,4 +85,13 @@ mod tests {
             assert!(seen.insert(e.name), "duplicate foreign entry {}", e.name);
         }
     }
+
+    #[test]
+    fn foreign_specs_valid() {
+        for e in exts() {
+            assert!(!e.name.is_empty() && e.name.contains('.'), "bad foreign name: {}", e.name);
+            assert!(e.sym.starts_with("rt_"), "bad runtime symbol {} for {}", e.sym, e.name);
+            assert!(e.consumes.is_none_or(|i| i < e.arity), "bad consumes index on {}", e.name);
+        }
+    }
 }

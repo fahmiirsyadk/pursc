@@ -5,6 +5,8 @@
 # Needs: cargo, cc, node, purs 0.15 and spago on PATH, GNU time at /usr/bin/time.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+BACKEND=""
+if [ "${1:-}" = "--llvm" ]; then BACKEND="--llvm"; fi
 cargo build --release -q
 (cd examples/bench && spago build -q)
 mkdir -p examples/bench/bin
@@ -22,8 +24,8 @@ measure() {
 echo "| program | pursc s | pursc MB | Node s | Node MB | output | leaks |" > $bin/results.md
 echo "|---|---|---|---|---|---|---|" >> $bin/results.md
 for m in Hello Fib ListOps MapBench RBTree Records NumBench EffBench; do
-  target/release/pursc examples/bench/output/$m/corefn.json -o $bin/$m
-  target/release/pursc examples/bench/output/$m/corefn.json -o $bin/$m.checked --checked
+  target/release/pursc examples/bench/output/$m/corefn.json -o $bin/$m $BACKEND
+  target/release/pursc examples/bench/output/$m/corefn.json -o $bin/$m.checked $BACKEND --checked
   read -r pt pr < <(measure "$m.pursc" "$bin/$m")
   read -r nt nr < <(measure "$m.node" "ulimit -s unlimited; node --stack-size=65500 -e \"import('./examples/bench/output/$m/index.js').then(m => m.main())\"")
   cmp -s $bin/$m.pursc.out $bin/$m.node.out && same=ok || same=DIFF

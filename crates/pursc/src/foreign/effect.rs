@@ -28,6 +28,8 @@ pub const EXT: &[Foreign] = &[
     rt("Effect.Console.group", "rt_console_group", 2),
     rt("Effect.Console.groupCollapsed", "rt_console_group", 2),
     rt("Effect.Console.groupEnd", "rt_console_group_end", 1),
+    rt("Effect.Exception.error", "rt_error", 1),
+    rt("Effect.Exception.message", "rt_message", 1),
     rt("Effect.Exception.throwException", "rt_throw_exception", 2),
     rt("Effect.Exception.catchException", "rt_catch_exception", 3),
     rt("Effect.Exception.name", "rt_exception_name", 1),

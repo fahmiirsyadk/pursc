@@ -100,7 +100,8 @@ unsafe fn immortal(p: *mut u64) -> bool { *(p as *mut u32) >= IMMORTAL / 2 }
 unsafe fn layout(n: usize) -> Layout { Layout::from_size_align_unchecked(8 * (n + 1), 8) }
 
 /// Fresh cells of the free-list classes come from a bump chunk, so a net-new cell costs no malloc call.
-static mut BUMP: (*mut u8, *mut u8) = (std::ptr::null_mut(), std::ptr::null_mut());
+#[no_mangle]
+pub static mut BUMP: [*mut u8; 2] = [std::ptr::null_mut(); 2];
 const BUMP_CHUNK: usize = 1 << 20;
 
 unsafe fn get(n: usize) -> *mut u64 {
@@ -116,14 +117,14 @@ unsafe fn get(n: usize) -> *mut u64 {
         return p as *mut u64;
     }
     let bytes = 8 * (n.max(1) + 1);
-    if (BUMP.1 as usize) - (BUMP.0 as usize) < bytes {
+    if (BUMP[1] as usize) - (BUMP[0] as usize) < bytes {
         let l = Layout::from_size_align_unchecked(BUMP_CHUNK, 8);
         let chunk = alloc(l);
         if chunk.is_null() { std::alloc::handle_alloc_error(l) }
-        BUMP = (chunk, chunk.add(BUMP_CHUNK));
+        BUMP = [chunk, chunk.add(BUMP_CHUNK)];
     }
-    let p = BUMP.0;
-    BUMP.0 = p.add(bytes);
+    let p = BUMP[0];
+    BUMP[0] = p.add(bytes);
     p as *mut u64
 }
 

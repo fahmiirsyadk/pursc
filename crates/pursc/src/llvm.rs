@@ -50,6 +50,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
     let _ = writeln!(out, "; ModuleID = 'pursc'");
     let _ = writeln!(out, "@pursc_inline_alloc = global i8 {}, align 1", u8::from(inline_alloc));
     let _ = writeln!(out, "@FREE = external global [16 x i64]");
+    let _ = writeln!(out, "@BUMP = external global [2 x i64]");
     let _ = writeln!(out, "@HINTS = external global [{HINTS} x i64]");
 
     let exts_count = foreign::exts().count();
@@ -80,6 +81,11 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
         let _ = writeln!(out, "declare i32 @rust_eh_personality(...)");
         let _ = writeln!(out, "declare void @_Unwind_Resume(ptr)");
     }
+    let _ = writeln!(out, "declare void @llvm.assume(i1)");
+
+    let escaping = collect_escaping(p);
+    let fastcc: Vec<bool> = (0..p.funcs.len()).map(|i| !escaping.contains(&i)).collect();
+    let nounwind = compute_nounwind(p);
 
     for (i, st) in p.statics.iter().enumerate() {
         match st {
@@ -127,7 +133,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
 
     let _ = writeln!(out);
     for (i, f) in p.funcs.iter().enumerate() {
-        emit_func(&mut out, p, rc, inline_alloc, &rt_syms, exts_count, i, f);
+        emit_func(&mut out, p, rc, inline_alloc, &rt_syms, exts_count, &fastcc, &nounwind, i, f);
     }
 
     let _ = writeln!(out, "!0 = !{{!\"branch_weights\", i32 2000, i32 1}}");
@@ -135,6 +141,125 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
     Ok(out)
 }
 
+fn collect_escaping(p: &Program) -> HashSet<usize> {
+    fn walk_t(t: &T, out: &mut HashSet<usize>) {
+        match t {
+            T::Let(_, r, b) => {
+                if let Rhs::Clo(f, _) = r {
+                    out.insert(*f);
+                } else if let Rhs::Block(bt) = r {
+                    walk_t(bt, out);
+                }
+                walk_t(b, out);
+            }
+            T::Tail(Rhs::Clo(f, _)) => {
+                out.insert(*f);
+            }
+            T::Tail(Rhs::Block(bt)) => walk_t(bt, out),
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => walk_t(b, out),
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
+                walk_t(a, out);
+                walk_t(b, out);
+            }
+            T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+        }
+    }
+    let mut escaping = HashSet::new();
+    for (i, f) in p.funcs.iter().enumerate() {
+        if f.name == "pursc_main" || f.closure {
+            escaping.insert(i);
+        }
+        walk_t(&f.body, &mut escaping);
+    }
+    for st in &p.statics {
+        if let Static::Cell(_, ws) = st {
+            for w in ws {
+                if let SVal::Code(f) = *w {
+                    escaping.insert(f);
+                }
+            }
+        }
+    }
+    escaping
+}
+
+fn compute_nounwind(p: &Program) -> Vec<bool> {
+    fn op_may_unwind(op: Op) -> bool {
+        matches!(
+            op,
+            Op::SAppend
+                | Op::SEq
+                | Op::OrdStr
+                | Op::ShowInt
+                | Op::ShowStr
+                | Op::PureE
+                | Op::BindE
+                | Op::UntilE
+                | Op::WhileE
+                | Op::ForE
+                | Op::Log
+                | Op::ArrMap
+                | Op::ArrBind
+                | Op::ArrConcat
+                | Op::ShowArr
+                | Op::ArrEq
+                | Op::ArrOrd
+                | Op::Serve
+                | Op::Ext(_)
+                | Op::UserExt(..)
+        )
+    }
+    fn walk_rhs(r: &Rhs, direct: &mut bool, calls: &mut Vec<usize>) {
+        match r {
+            Rhs::Apply(..) | Rhs::Print(_) => *direct = true,
+            Rhs::Prim(op, _) if op_may_unwind(*op) => *direct = true,
+            Rhs::Call(f, _) => calls.push(*f),
+            Rhs::Block(bt) => walk_t(bt, direct, calls),
+            _ => {}
+        }
+    }
+    fn walk_t(t: &T, direct: &mut bool, calls: &mut Vec<usize>) {
+        match t {
+            T::Let(_, r, b) => {
+                walk_rhs(r, direct, calls);
+                walk_t(b, direct, calls);
+            }
+            T::Tail(r) => walk_rhs(r, direct, calls),
+            T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => walk_t(b, direct, calls),
+            T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
+                walk_t(a, direct, calls);
+                walk_t(b, direct, calls);
+            }
+            T::Fail => *direct = true,
+            T::Ret(_) | T::Jump(_) => {}
+        }
+    }
+    let n = p.funcs.len();
+    let mut nounwind = vec![true; n];
+    let mut callees = vec![Vec::new(); n];
+    for (i, f) in p.funcs.iter().enumerate() {
+        let mut direct = false;
+        walk_t(&f.body, &mut direct, &mut callees[i]);
+        if direct {
+            nounwind[i] = false;
+        }
+    }
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            if nounwind[i] && callees[i].iter().any(|&c| !nounwind[c]) {
+                nounwind[i] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    nounwind
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_func(
     out: &mut String,
     p: &Program,
@@ -142,6 +267,8 @@ fn emit_func(
     inline_alloc: bool,
     rt_syms: &[(&str, usize)],
     exts_count: usize,
+    fastcc: &[bool],
+    nounwind: &[bool],
     me: usize,
     f: &Func,
 ) {
@@ -152,13 +279,20 @@ fn emit_func(
 
     let has_eh = rc.cleanups[me].values().any(|cl| !cl.is_empty());
     let link = if f.name == "pursc_main" { "" } else { "internal " };
-    let attrs = if f.name.contains("$cold") { " cold noinline" } else { "" };
+    let cc = if fastcc[me] { "fastcc " } else { "" };
+    let mut attrs = String::new();
+    if f.name.contains("$cold") {
+        attrs.push_str(" cold noinline");
+    }
+    if nounwind[me] && !has_eh {
+        attrs.push_str(" nounwind");
+    }
     let pers = if has_eh { " personality ptr @rust_eh_personality" } else { "" };
     let params_sig: String = (0..f.params.len())
         .map(|k| format!("i64 %arg{k}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let _ = writeln!(out, "define {link}i64 {}({params_sig}){attrs}{pers} {{", sym(&f.name));
+    let _ = writeln!(out, "define {link}{cc}i64 {}({params_sig}){attrs}{pers} {{", sym(&f.name));
 
     let mut cg = LlvmCg {
         entry_allocas: String::new(),
@@ -166,6 +300,8 @@ fn emit_func(
         funcs: &p.funcs,
         rc,
         rt_syms,
+        fastcc,
+        nounwind,
         user_base: RUNTIME.len() + exts_count,
         me,
         params: &f.params,
@@ -229,6 +365,8 @@ struct LlvmCg<'p> {
     funcs: &'p [Func],
     rc: &'p Rc,
     rt_syms: &'p [(&'p str, usize)],
+    fastcc: &'p [bool],
+    nounwind: &'p [bool],
     user_base: usize,
     me: usize,
     params: &'p [V],
@@ -381,17 +519,17 @@ impl LlvmCg<'_> {
             .collect()
     }
 
-    fn call_sym(&mut self, target_sym: &str, args: &[String], tail: bool) -> String {
+    fn call_sym(&mut self, target_sym: &str, args: &[String], tail: bool, cc: &str) -> String {
         let arg_list = args.iter().map(|a| format!("i64 {a}")).collect::<Vec<_>>().join(", ");
         let t = self.tmp();
         let prefix = if tail { "tail call" } else { "call" };
-        let _ = writeln!(self.body, "  {t} = {prefix} i64 {}({arg_list})", sym(target_sym));
+        let _ = writeln!(self.body, "  {t} = {prefix} {cc}i64 {}({arg_list})", sym(target_sym));
         t
     }
 
-    fn call_pad(&mut self, target_sym: &str, args: &[String], cl: &[Owned]) -> String {
+    fn call_pad(&mut self, target_sym: &str, args: &[String], cl: &[Owned], cc: &str) -> String {
         if cl.is_empty() {
-            return self.call_sym(target_sym, args, false);
+            return self.call_sym(target_sym, args, false, cc);
         }
         let mut key = cl.to_vec();
         key.sort();
@@ -409,7 +547,7 @@ impl LlvmCg<'_> {
         let r = self.tmp();
         let _ = writeln!(
             self.body,
-            "  {r} = invoke i64 {}({arg_list})\n          to label %{ok} unwind label %{pad}",
+            "  {r} = invoke {cc}i64 {}({arg_list})\n          to label %{ok} unwind label %{pad}",
             sym(target_sym)
         );
         self.label(&ok);
@@ -418,12 +556,12 @@ impl LlvmCg<'_> {
 
     fn rt(&mut self, i: usize, args: &[String]) -> String {
         let s = self.rt_syms[i].0;
-        self.call_sym(s, args, false)
+        self.call_sym(s, args, false, "")
     }
 
     fn rt_pad(&mut self, i: usize, args: &[String], cl: &[Owned]) -> String {
         let s = self.rt_syms[i].0;
-        self.call_pad(s, args, cl)
+        self.call_pad(s, args, cl, "")
     }
 
     fn flush_pads(&mut self) {
@@ -476,17 +614,27 @@ impl LlvmCg<'_> {
         p
     }
 
+    fn align_suffix(ty: &str, byte_off: i32) -> &'static str {
+        match (ty, byte_off) {
+            ("i64", o) if o % 8 == 0 => ", align 8",
+            ("i32", o) if o % 4 == 0 => ", align 4",
+            ("i16", o) if o % 2 == 0 => ", align 2",
+            _ => "",
+        }
+    }
+
     fn load_at(&mut self, base_i64: &str, byte_off: i32, ty: &str) -> String {
         let p = self.ptr_of(base_i64);
         let addr = if byte_off == 0 {
             p
         } else {
             let g = self.tmp();
-            let _ = writeln!(self.body, "  {g} = getelementptr i8, ptr {p}, i64 {byte_off}");
+            let _ = writeln!(self.body, "  {g} = getelementptr inbounds i8, ptr {p}, i64 {byte_off}");
             g
         };
         let r = self.tmp();
-        let _ = writeln!(self.body, "  {r} = load {ty}, ptr {addr}");
+        let align = Self::align_suffix(ty, byte_off);
+        let _ = writeln!(self.body, "  {r} = load {ty}, ptr {addr}{align}");
         r
     }
 
@@ -496,10 +644,11 @@ impl LlvmCg<'_> {
             p
         } else {
             let g = self.tmp();
-            let _ = writeln!(self.body, "  {g} = getelementptr i8, ptr {p}, i64 {byte_off}");
+            let _ = writeln!(self.body, "  {g} = getelementptr inbounds i8, ptr {p}, i64 {byte_off}");
             g
         };
-        let _ = writeln!(self.body, "  store {ty} {val}, ptr {addr}");
+        let align = Self::align_suffix(ty, byte_off);
+        let _ = writeln!(self.body, "  store {ty} {val}, ptr {addr}{align}");
     }
 
     fn if_ptr(&mut self, x: &str, then: impl FnOnce(&mut Self)) {
@@ -665,7 +814,8 @@ impl LlvmCg<'_> {
             T::Tail(Rhs::Call(f, args)) if k.is_none() && self.rc.ret_raw[*f] == self.rc.ret_raw[self.me] => {
                 let want: Vec<bool> = self.funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
                 let xs = self.call_vals(args, &want);
-                let res = self.call_sym(&self.funcs[*f].name, &xs, true);
+                let cc = if self.fastcc[*f] { "fastcc " } else { "" };
+                let res = self.call_sym(&self.funcs[*f].name, &xs, true, cc);
                 let _ = writeln!(self.body, "  ret i64 {res}");
                 self.terminated = true;
             }
@@ -819,31 +969,59 @@ impl LlvmCg<'_> {
         let slot = self.tmp();
         let head = self.tmp();
         let has_head = self.tmp();
-        let _ = writeln!(self.body, "  {slot} = getelementptr [16 x i64], ptr @FREE, i64 0, i64 {n}");
-        let _ = writeln!(self.body, "  {head} = load i64, ptr {slot}");
+        let _ = writeln!(self.body, "  {slot} = getelementptr inbounds [16 x i64], ptr @FREE, i64 0, i64 {n}");
+        let _ = writeln!(self.body, "  {head} = load i64, ptr {slot}, align 8");
         let _ = writeln!(self.body, "  {has_head} = icmp ne i64 {head}, 0");
-        let (hit, miss, done) = (self.blk("ahit"), self.blk("amiss"), self.blk("adone"));
+        let (hit, abump, bump_ok, miss, done) = (
+            self.blk("ahit"),
+            self.blk("abump"),
+            self.blk("abok"),
+            self.blk("amiss"),
+            self.blk("adone"),
+        );
         let res_slot = format!("%a.{}", self.next_tmp);
         self.next_tmp += 1;
         let _ = writeln!(self.entry_allocas, "  {res_slot} = alloca i64");
-        self.brif(&has_head, &hit, &miss, Prof::Likely);
+        self.brif(&has_head, &hit, &abump, Prof::Likely);
 
+        let hdr = ((1u64 | (tag as u64) << 32 | (n as u64) << 48) as i64).to_string();
         self.label(&hit);
         let next = self.load_at(&head, 8, "i64");
-        let _ = writeln!(self.body, "  store i64 {next}, ptr {slot}");
-        let hdr = (1u64 | (tag as u64) << 32 | (n as u64) << 48) as i64;
-        self.store_at(&head, 0, "i64", &hdr.to_string());
-        let _ = writeln!(self.body, "  store i64 {head}, ptr {res_slot}");
+        let _ = writeln!(self.body, "  store i64 {next}, ptr {slot}, align 8");
+        self.store_at(&head, 0, "i64", &hdr);
+        let _ = writeln!(self.body, "  store i64 {head}, ptr {res_slot}, align 8");
+        self.br(&done);
+
+        self.label(&abump);
+        let cur = self.tmp();
+        let end_ptr = self.tmp();
+        let end = self.tmp();
+        let rem = self.tmp();
+        let ok = self.tmp();
+        let bytes = 8 * (n.max(1) + 1);
+        let _ = writeln!(self.body, "  {cur} = load i64, ptr @BUMP, align 8");
+        let _ = writeln!(self.body, "  {end_ptr} = getelementptr inbounds [2 x i64], ptr @BUMP, i64 0, i64 1");
+        let _ = writeln!(self.body, "  {end} = load i64, ptr {end_ptr}, align 8");
+        let _ = writeln!(self.body, "  {rem} = sub i64 {end}, {cur}");
+        let _ = writeln!(self.body, "  {ok} = icmp uge i64 {rem}, {bytes}");
+        self.brif(&ok, &bump_ok, &miss, Prof::Likely);
+
+        self.label(&bump_ok);
+        let next_cur = self.tmp();
+        let _ = writeln!(self.body, "  {next_cur} = add i64 {cur}, {bytes}");
+        let _ = writeln!(self.body, "  store i64 {next_cur}, ptr @BUMP, align 8");
+        self.store_at(&cur, 0, "i64", &hdr);
+        let _ = writeln!(self.body, "  store i64 {cur}, ptr {res_slot}, align 8");
         self.br(&done);
 
         self.label(&miss);
         let p = self.rt(ALLOC, &[tag.to_string(), n.to_string()]);
-        let _ = writeln!(self.body, "  store i64 {p}, ptr {res_slot}");
+        let _ = writeln!(self.body, "  store i64 {p}, ptr {res_slot}, align 8");
         self.br(&done);
 
         self.label(&done);
         let r = self.tmp();
-        let _ = writeln!(self.body, "  {r} = load i64, ptr {res_slot}");
+        let _ = writeln!(self.body, "  {r} = load i64, ptr {res_slot}, align 8");
         r
     }
 
@@ -854,10 +1032,10 @@ impl LlvmCg<'_> {
         }
         let slot = self.tmp();
         let head = self.tmp();
-        let _ = writeln!(self.body, "  {slot} = getelementptr [16 x i64], ptr @FREE, i64 0, i64 {n}");
-        let _ = writeln!(self.body, "  {head} = load i64, ptr {slot}");
+        let _ = writeln!(self.body, "  {slot} = getelementptr inbounds [16 x i64], ptr @FREE, i64 0, i64 {n}");
+        let _ = writeln!(self.body, "  {head} = load i64, ptr {slot}, align 8");
         self.store_at(x, 8, "i64", &head);
-        let _ = writeln!(self.body, "  store i64 {x}, ptr {slot}");
+        let _ = writeln!(self.body, "  store i64 {x}, ptr {slot}, align 8");
     }
 
     fn free_tok(&mut self, x: &str, t: V) {
@@ -1024,7 +1202,9 @@ impl LlvmCg<'_> {
             Rhs::Call(f, a) => {
                 let want: Vec<bool> = self.funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
                 let xs = self.call_vals(a, &want);
-                let res = self.call_pad(&self.funcs[*f].name, &xs, cl);
+                let cc = if self.fastcc[*f] { "fastcc " } else { "" };
+                let call_cl: &[Owned] = if self.nounwind[*f] { &[] } else { cl };
+                let res = self.call_pad(&self.funcs[*f].name, &xs, call_cl, cc);
                 if self.rc.ret_raw[*f] {
                     let r32 = self.tmp();
                     let _ = writeln!(self.body, "  {r32} = trunc i64 {res} to i32");
@@ -1172,6 +1352,9 @@ impl LlvmCg<'_> {
                     self.dec(&f);
                 }
                 if *reuse {
+                    let nn = self.tmp();
+                    let _ = writeln!(self.body, "  {nn} = icmp ne i64 {xv}, 0");
+                    let _ = writeln!(self.body, "  call void @llvm.assume(i1 {nn})");
                     let _ = writeln!(self.body, "  store i64 {xv}, ptr {slot}");
                 } else {
                     self.free_cell(&xv, *nf);
@@ -1215,12 +1398,12 @@ impl LlvmCg<'_> {
             },
             Rhs::Global(k) => {
                 let r = self.tmp();
-                let _ = writeln!(self.body, "  {r} = load i64, ptr @pursc_caf{k}");
+                let _ = writeln!(self.body, "  {r} = load i64, ptr @pursc_caf{k}, align 8");
                 (r, false)
             }
             Rhs::SetGlobal(k, v) => {
                 let x = self.get(*v);
-                let _ = writeln!(self.body, "  store i64 {x}, ptr @pursc_caf{k}");
+                let _ = writeln!(self.body, "  store i64 {x}, ptr @pursc_caf{k}, align 8");
                 self.rt(IMMORTAL, &[x]);
                 (UNIT.to_string(), false)
             }
@@ -1239,7 +1422,7 @@ impl LlvmCg<'_> {
         );
         let idx = ((label >> 1) as usize) % HINTS;
         let hint = self.tmp();
-        let _ = writeln!(self.body, "  {hint} = getelementptr [{HINTS} x i64], ptr @HINTS, i64 0, i64 {idx}");
+        let _ = writeln!(self.body, "  {hint} = getelementptr inbounds [{HINTS} x i64], ptr @HINTS, i64 0, i64 {idx}");
 
         let nf16 = self.load_at(r, 6, "i16");
         let nf = self.tmp();
@@ -1250,7 +1433,7 @@ impl LlvmCg<'_> {
         let _ = writeln!(self.body, "  {nf} = zext i16 {nf16} to i64");
         let _ = writeln!(self.body, "  {words} = shl i64 {nf}, 3");
         let _ = writeln!(self.body, "  {end} = add i64 {words}, 8");
-        let _ = writeln!(self.body, "  {off} = load i64, ptr {hint}");
+        let _ = writeln!(self.body, "  {off} = load i64, ptr {hint}, align 8");
         let _ = writeln!(self.body, "  {inb} = icmp slt i64 {off}, {end}");
 
         let i_slot = format!("%hi.{}", self.next_tmp);
@@ -1296,7 +1479,7 @@ impl LlvmCg<'_> {
         self.terminated = true;
 
         self.label(&scanned);
-        let _ = writeln!(self.body, "  store i64 {cur_i}, ptr {hint}");
+        let _ = writeln!(self.body, "  store i64 {cur_i}, ptr {hint}, align 8");
         let _ = writeln!(self.body, "  store i64 {addr}, ptr {a_slot}");
         self.br(&hit);
 
@@ -1640,12 +1823,59 @@ mod tests {
         };
         let ll = emit(&prog, &rc, true).unwrap();
         assert!(ll.contains("@pursc_inline_alloc = global i8 1"));
+        assert!(ll.contains("@BUMP = external global [2 x i64]"));
         assert!(ll.contains("declare i32 @rust_eh_personality(...)"));
+        assert!(ll.contains("declare void @llvm.assume(i1)"));
         assert!(ll.contains("landingpad { ptr, i32 }"));
         assert!(ll.contains("add i32") || ll.contains("sub i32"));
         assert!(ll.contains("cold noinline"));
         assert!(ll.contains("@pursc_static0 = internal global"));
         assert!(ll.contains("ptrtoint (ptr @\"go$cold0\" to i64)"));
         assert_eq!(ll.matches("declare i64 @\"rt_ref_read\"").count(), 1);
+    }
+
+    #[test]
+    fn emits_fastcc_and_nounwind_for_non_escaping_pure_func() {
+        let helper_body = T::Let(
+            2,
+            Rhs::Int(1),
+            bx(T::Let(
+                3,
+                Rhs::Prim(Op::Add, vec![1, 2]),
+                bx(T::Ret(3)),
+            )),
+        );
+        let main_body = T::Let(
+            4,
+            Rhs::Int(41),
+            bx(T::Let(
+                5,
+                Rhs::Call(0, vec![4]),
+                bx(T::Ret(5)),
+            )),
+        );
+        let prog = Program {
+            funcs: vec![
+                Func { name: "helper".into(), params: vec![1], body: helper_body, closure: false },
+                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false },
+            ],
+            statics: vec![],
+            ncafs: 0,
+            nvars: 8,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+        };
+        let r = repr::analyze(&prog);
+        let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
+        let prog = Program {
+            funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(),
+            ..prog
+        };
+        let ll = emit(&prog, &rc, true).unwrap();
+        assert!(ll.contains("define internal fastcc i64 @\"helper\"(i64 %arg0) nounwind"));
+        assert!(ll.contains("call fastcc i64 @\"helper\""));
+        assert!(ll.contains("define i64 @\"pursc_main\"() nounwind"));
     }
 }

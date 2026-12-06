@@ -140,6 +140,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     d.define(Box::new([inline_alloc as u8]));
     m.define_data(flag, &d)?;
     let free_lists = m.declare_data("FREE", Linkage::Import, true, false)?;
+    let bump_data = m.declare_data("BUMP", Linkage::Import, true, false)?;
     let hints_data = m.declare_data("HINTS", Linkage::Import, true, false)?;
     let mut fctx = FunctionBuilderContext::new();
     let resume_sig = sig(&m, 1);
@@ -151,6 +152,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         ctx.func.signature = sig(&m, f.params.len());
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
         let free = inline_alloc.then(|| m.declare_data_in_func(free_lists, b.func));
+        let bump = inline_alloc.then(|| m.declare_data_in_func(bump_data, b.func));
         let hints = m.declare_data_in_func(hints_data, b.func);
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
@@ -163,7 +165,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let mut cg = Cg {
             b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
             rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
-            joins: HashMap::new(), num_blocks: HashSet::new(), raw_blocks: HashSet::new(), rc, me: i, params: &f.params, has_self_loop: has_self_tail(&f.body, i), lp, free, hints, cond: None, conds: HashMap::new(), int_cmps: HashMap::new(), range_cmps: HashMap::new(), const_ints, allocs, resume, pads: HashMap::new(), pending: vec![],
+            joins: HashMap::new(), num_blocks: HashSet::new(), raw_blocks: HashSet::new(), rc, me: i, params: &f.params, has_self_loop: has_self_tail(&f.body, i), lp, free, bump, hints, cond: None, conds: HashMap::new(), int_cmps: HashMap::new(), range_cmps: HashMap::new(), const_ints, allocs, resume, pads: HashMap::new(), pending: vec![],
         };
         for (k, v) in f.params.iter().enumerate() {
             let mut x = cg.b.block_params(entry)[k];
@@ -245,6 +247,7 @@ struct Cg<'a, 'p> {
     has_self_loop: bool,
     lp: Block,
     free: Option<GlobalValue>,
+    bump: Option<GlobalValue>,
     hints: GlobalValue,
     cond: Option<(V, Value)>,
     /// The untagged condition behind each Boolean made by a comparison or by `&&`/`||` of such Booleans.
@@ -588,23 +591,48 @@ impl Cg<'_, '_> {
         self.t(b, k);
     }
 
-    /// New cell with header `rc=1, tag, n`: inline free-list pop, runtime call on a miss.
+    /// New cell with header `rc=1, tag, n`: inline free-list pop, then inline bump pop, runtime call on a miss.
     fn alloc(&mut self, tag: u16, n: usize) -> Value {
         let (t, nv) = (self.b.ins().iconst(I64, tag as i64), self.b.ins().iconst(I64, n as i64));
-        let Some(free) = self.free.filter(|_| n < 16) else { return self.rt(ALLOC, &[t, nv]) };
+        let (Some(free), Some(bump)) = (self.free.filter(|_| n < 16), self.bump) else { return self.rt(ALLOC, &[t, nv]) };
         let base = self.b.ins().symbol_value(I64, free);
         let slot = self.b.ins().iadd_imm_s(base, 8 * n as i64);
         let head = self.b.ins().load(I64, F, slot, 0);
-        let (hit, miss, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let (hit, try_bump, bump_ok, miss, done) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
         self.b.set_cold_block(miss);
         self.b.append_block_param(done, I64);
-        self.b.ins().brif(head, hit, &[], miss, &[]);
+        self.b.ins().brif(head, hit, &[], try_bump, &[]);
+        let hdr = 1 | (tag as i64) << 32 | (n as i64) << 48;
+
         self.b.switch_to_block(hit);
         let next = self.b.ins().load(I64, F, head, 8);
         self.b.ins().store(F, next, slot, 0);
-        let hdr = self.b.ins().iconst(I64, 1 | (tag as i64) << 32 | (n as i64) << 48);
-        self.b.ins().store(F, hdr, head, 0);
+        let hdr_hit = self.b.ins().iconst(I64, hdr);
+        self.b.ins().store(F, hdr_hit, head, 0);
         self.b.ins().jump(done, &[head.into()]);
+
+        self.b.switch_to_block(try_bump);
+        let bbase = self.b.ins().symbol_value(I64, bump);
+        let cur = self.b.ins().load(I64, F, bbase, 0);
+        let end = self.b.ins().load(I64, F, bbase, 8);
+        let rem = self.b.ins().isub(end, cur);
+        let bytes = 8 * (n.max(1) + 1) as i64;
+        let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, rem, bytes);
+        self.b.ins().brif(ok, bump_ok, &[], miss, &[]);
+
+        self.b.switch_to_block(bump_ok);
+        let next_cur = self.b.ins().iadd_imm_s(cur, bytes);
+        self.b.ins().store(F, next_cur, bbase, 0);
+        let hdr_bump = self.b.ins().iconst(I64, hdr);
+        self.b.ins().store(F, hdr_bump, cur, 0);
+        self.b.ins().jump(done, &[cur.into()]);
+
         self.b.switch_to_block(miss);
         let p = self.rt(ALLOC, &[t, nv]);
         self.b.ins().jump(done, &[p.into()]);

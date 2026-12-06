@@ -21,6 +21,4 @@ pub const EXT: &[Foreign] = &[
     rt("Effect.Aff._delay", "rt_aff_delay", 2),
     rt("Partial.Unsafe._unsafePartial", "rt_unsafe_partial", 1),
     rt("Partial._crashWith", "rt_crash_with", 1),
-    rt("Effect.Exception.error", "rt_error", 1),
-    rt("Effect.Exception.message", "rt_message", 1),
 ];
