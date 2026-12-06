@@ -1,0 +1,1651 @@
+//! Native IR -> textual LLVM IR (compiled to an object file with `clang -O3`).
+//!
+//! Uses the exact same value representation, reference counting, and ABI as `codegen.rs`
+//! (all functions take/return `i64`, raw Ints stay in `i32` SSA slots inside functions,
+//! and cleanup landing pads unwind via `rust_eh_personality`).
+use crate::codegen::{
+    collect_allocs, collect_const_ints, find_int_const_cmp, find_range_cmp, header, is_cold_tail,
+    known_rec_offset, static_str_bytes, APPLY, ARR_BIND, ARR_CONCAT, ARR_EQ, ARR_MAP, ARR_ORD,
+    ALLOC, BIND_E, CANDIDATE, COPY, FOR_E, FREE, FREE_RAW, HINTS, IMMORTAL, IMMORTAL_RC, LOG_E,
+    PATTERN_FAIL, PRINT, PURE_E, RUNTIME, SERVE, SHOW_ARR, SHOW_INT, SHOW_STR, STR_APPEND,
+    STR_CMP, STR_EQ, UNTIL_E, WHILE_E,
+};
+use crate::foreign;
+use crate::ir::*;
+use crate::rc::{Owned, Rc};
+use anyhow::Result;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+fn sym(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 3);
+    out.push_str("@\"");
+    for b in name.bytes() {
+        match b {
+            b'"' => out.push_str("\\22"),
+            b'\\' => out.push_str("\\5C"),
+            0x20..=0x7e => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\{b:02X}");
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn llvm_params(n: usize) -> String {
+    (0..n).map(|_| "i64").collect::<Vec<_>>().join(", ")
+}
+
+fn is_nounwind_rt(sym_name: &str) -> bool {
+    matches!(
+        sym_name,
+        "rt_alloc" | "rt_free" | "rt_free_raw" | "rt_copy" | "rt_immortal" | "rt_cycle_store"
+    )
+}
+
+pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<String> {
+    let mut out = String::with_capacity(64 * 1024);
+    let _ = writeln!(out, "; ModuleID = 'pursc'");
+    let _ = writeln!(out, "@pursc_inline_alloc = global i8 {}, align 1", u8::from(inline_alloc));
+    let _ = writeln!(out, "@FREE = external global [16 x i64]");
+    let _ = writeln!(out, "@HINTS = external global [{HINTS} x i64]");
+
+    let exts_count = foreign::exts().count();
+    let rt_syms: Vec<(&str, usize)> = RUNTIME
+        .iter()
+        .copied()
+        .chain(foreign::exts().map(|e| (e.sym, e.runtime_arity())))
+        .chain(p.user_exts.iter().map(|u| (u.symbol.as_str(), u.arity)))
+        .collect();
+
+    let mut declared: HashSet<&str> = HashSet::new();
+    for &(name, arity) in &rt_syms {
+        if !declared.insert(name) {
+            continue;
+        }
+        let attrs = if name == "rt_pattern_fail" {
+            " noreturn"
+        } else if is_nounwind_rt(name) {
+            " nounwind"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "declare i64 {}({}){attrs}", sym(name), llvm_params(arity));
+    }
+
+    let needs_eh = rc.cleanups.iter().any(|m| m.values().any(|cl| !cl.is_empty()));
+    if needs_eh {
+        let _ = writeln!(out, "declare i32 @rust_eh_personality(...)");
+        let _ = writeln!(out, "declare void @_Unwind_Resume(ptr)");
+    }
+
+    for (i, st) in p.statics.iter().enumerate() {
+        match st {
+            Static::Str(s) => {
+                let bytes = static_str_bytes(s);
+                let words: Vec<String> = bytes
+                    .chunks_exact(8)
+                    .map(|c| format!("i64 {}", i64::from_le_bytes(c.try_into().unwrap())))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "@pursc_static{i} = internal global [{} x i64] [{}], align 8",
+                    words.len(),
+                    words.join(", ")
+                );
+            }
+            Static::Cell(tag, ws) => {
+                let mut words = Vec::with_capacity(1 + ws.len());
+                words.push(format!("i64 {}", header(IMMORTAL_RC, *tag, ws.len()) as i64));
+                for w in ws {
+                    match *w {
+                        SVal::Imm(n) | SVal::Int(n) => words.push(format!("i64 {n}")),
+                        SVal::Ref(j) => {
+                            words.push(format!("i64 ptrtoint (ptr @pursc_static{j} to i64)"));
+                        }
+                        SVal::Code(f) => {
+                            let fn_sym = sym(&p.funcs[f].name);
+                            words.push(format!("i64 ptrtoint (ptr {fn_sym} to i64)"));
+                        }
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "@pursc_static{i} = internal global [{} x i64] [{}], align 8",
+                    words.len(),
+                    words.join(", ")
+                );
+            }
+        }
+    }
+
+    for i in 0..p.ncafs {
+        let _ = writeln!(out, "@pursc_caf{i} = internal global i64 {UNIT}, align 8");
+    }
+
+    let _ = writeln!(out);
+    for (i, f) in p.funcs.iter().enumerate() {
+        emit_func(&mut out, p, rc, inline_alloc, &rt_syms, exts_count, i, f);
+    }
+
+    let _ = writeln!(out, "!0 = !{{!\"branch_weights\", i32 2000, i32 1}}");
+    let _ = writeln!(out, "!1 = !{{!\"branch_weights\", i32 1, i32 2000}}");
+    Ok(out)
+}
+
+fn emit_func(
+    out: &mut String,
+    p: &Program,
+    rc: &Rc,
+    inline_alloc: bool,
+    rt_syms: &[(&str, usize)],
+    exts_count: usize,
+    me: usize,
+    f: &Func,
+) {
+    let mut const_ints = HashMap::new();
+    collect_const_ints(&f.body, &mut const_ints);
+    let mut allocs = HashMap::new();
+    collect_allocs(&f.body, &mut allocs);
+
+    let has_eh = rc.cleanups[me].values().any(|cl| !cl.is_empty());
+    let link = if f.name == "pursc_main" { "" } else { "internal " };
+    let attrs = if f.name.contains("$cold") { " cold noinline" } else { "" };
+    let pers = if has_eh { " personality ptr @rust_eh_personality" } else { "" };
+    let params_sig: String = (0..f.params.len())
+        .map(|k| format!("i64 %arg{k}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(out, "define {link}i64 {}({params_sig}){attrs}{pers} {{", sym(&f.name));
+
+    let mut cg = LlvmCg {
+        entry_allocas: String::new(),
+        body: String::new(),
+        funcs: &p.funcs,
+        rc,
+        rt_syms,
+        user_base: RUNTIME.len() + exts_count,
+        me,
+        params: &f.params,
+        has_self_loop: has_self_tail(&f.body, me),
+        inline_alloc,
+        next_tmp: 0,
+        next_blk: 0,
+        terminated: false,
+        vars: HashMap::new(),
+        cond_slots: HashMap::new(),
+        joins: HashMap::new(),
+        raw_blocks: HashSet::new(),
+        num_blocks: HashSet::new(),
+        cond: None,
+        int_cmps: HashMap::new(),
+        range_cmps: HashMap::new(),
+        const_ints,
+        allocs,
+        pads: HashMap::new(),
+        pending: vec![],
+    };
+
+    for (k, &v) in f.params.iter().enumerate() {
+        let arg = format!("%arg{k}");
+        let slot = cg.var_slot(v);
+        if rc.raw.contains(&v) {
+            let t = cg.tmp();
+            let _ = writeln!(cg.body, "  {t} = trunc i64 {arg} to i32");
+            let _ = writeln!(cg.body, "  store i32 {t}, ptr {slot}");
+        } else {
+            let _ = writeln!(cg.body, "  store i64 {arg}, ptr {slot}");
+        }
+    }
+    let _ = writeln!(cg.body, "  br label %lp");
+    cg.label("lp");
+    cg.t(&f.body, None);
+    cg.flush_pads();
+
+    out.push_str("entry:\n");
+    out.push_str(&cg.entry_allocas);
+    out.push_str(&cg.body);
+    out.push_str("}\n\n");
+}
+
+struct BlockDest {
+    label: String,
+    slot: String,
+    ty: &'static str,
+}
+
+#[derive(Clone, Copy)]
+enum Prof {
+    None,
+    Likely,
+    Unlikely,
+}
+
+struct LlvmCg<'p> {
+    entry_allocas: String,
+    body: String,
+    funcs: &'p [Func],
+    rc: &'p Rc,
+    rt_syms: &'p [(&'p str, usize)],
+    user_base: usize,
+    me: usize,
+    params: &'p [V],
+    has_self_loop: bool,
+    inline_alloc: bool,
+    next_tmp: usize,
+    next_blk: usize,
+    terminated: bool,
+    vars: HashMap<V, String>,
+    cond_slots: HashMap<V, String>,
+    joins: HashMap<Jn, String>,
+    raw_blocks: HashSet<String>,
+    num_blocks: HashSet<String>,
+    cond: Option<(V, String)>,
+    int_cmps: HashMap<V, (V, Op, i32)>,
+    range_cmps: HashMap<V, (V, i32, u32, bool)>,
+    const_ints: HashMap<V, i64>,
+    allocs: HashMap<V, Vec<V>>,
+    pads: HashMap<Vec<Owned>, String>,
+    pending: Vec<(String, Vec<Owned>)>,
+}
+
+impl LlvmCg<'_> {
+    fn tmp(&mut self) -> String {
+        let n = self.next_tmp;
+        self.next_tmp += 1;
+        format!("%t{n}")
+    }
+
+    fn blk(&mut self, prefix: &str) -> String {
+        let n = self.next_blk;
+        self.next_blk += 1;
+        format!("{prefix}_{n}")
+    }
+
+    fn label(&mut self, lbl: &str) {
+        let _ = writeln!(self.body, "{lbl}:");
+        self.terminated = false;
+    }
+
+    fn br(&mut self, dst: &str) {
+        if !self.terminated {
+            let _ = writeln!(self.body, "  br label %{dst}");
+            self.terminated = true;
+        }
+    }
+
+    fn brif(&mut self, cond: &str, t_lbl: &str, f_lbl: &str, prof: Prof) {
+        if !self.terminated {
+            let suffix = match prof {
+                Prof::None => "",
+                Prof::Likely => ", !prof !0",
+                Prof::Unlikely => ", !prof !1",
+            };
+            let _ = writeln!(self.body, "  br i1 {cond}, label %{t_lbl}, label %{f_lbl}{suffix}");
+            self.terminated = true;
+        }
+    }
+
+    fn var_slot(&mut self, v: V) -> String {
+        if let Some(s) = self.vars.get(&v) {
+            return s.clone();
+        }
+        let s = format!("%v.{v}");
+        let ty = if self.rc.raw.contains(&v) { "i32" } else { "i64" };
+        let _ = writeln!(self.entry_allocas, "  {s} = alloca {ty}");
+        self.vars.insert(v, s.clone());
+        s
+    }
+
+    fn cond_slot(&mut self, v: V) -> String {
+        if let Some(s) = self.cond_slots.get(&v) {
+            return s.clone();
+        }
+        let s = format!("%c.{v}");
+        let _ = writeln!(self.entry_allocas, "  {s} = alloca i1");
+        self.cond_slots.insert(v, s.clone());
+        s
+    }
+
+    fn nat(&mut self, v: V) -> String {
+        let slot = self.var_slot(v);
+        let ty = if self.rc.raw.contains(&v) { "i32" } else { "i64" };
+        let t = self.tmp();
+        let _ = writeln!(self.body, "  {t} = load {ty}, ptr {slot}");
+        t
+    }
+
+    fn def_var(&mut self, v: V, val: &str) {
+        let slot = self.var_slot(v);
+        let ty = if self.rc.raw.contains(&v) { "i32" } else { "i64" };
+        let _ = writeln!(self.body, "  store {ty} {val}, ptr {slot}");
+    }
+
+    fn conv(&mut self, x: String, from_raw: bool, to_raw: bool) -> String {
+        match (from_raw, to_raw) {
+            (true, false) => {
+                let s64 = self.tmp();
+                let sh = self.tmp();
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {s64} = sext i32 {x} to i64");
+                let _ = writeln!(self.body, "  {sh} = shl i64 {s64}, 1");
+                let _ = writeln!(self.body, "  {r} = or i64 {sh}, 1");
+                r
+            }
+            (false, true) => {
+                let sh = self.tmp();
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {sh} = ashr i64 {x}, 1");
+                let _ = writeln!(self.body, "  {r} = trunc i64 {sh} to i32");
+                r
+            }
+            _ => x,
+        }
+    }
+
+    fn get(&mut self, v: V) -> String {
+        let x = self.nat(v);
+        self.conv(x, self.rc.raw.contains(&v), false)
+    }
+
+    fn rw(&mut self, v: V) -> String {
+        let x = self.nat(v);
+        self.conv(x, self.rc.raw.contains(&v), true)
+    }
+
+    fn vals(&mut self, vs: &[V], want: &[bool]) -> Vec<String> {
+        vs.iter()
+            .zip(want)
+            .map(|(v, &w)| {
+                let x = self.nat(*v);
+                self.conv(x, self.rc.raw.contains(v), w)
+            })
+            .collect()
+    }
+
+    fn call_vals(&mut self, vs: &[V], want: &[bool]) -> Vec<String> {
+        vs.iter()
+            .zip(want)
+            .map(|(v, &w)| {
+                if w {
+                    let x32 = self.rw(*v);
+                    let x64 = self.tmp();
+                    let _ = writeln!(self.body, "  {x64} = sext i32 {x32} to i64");
+                    x64
+                } else {
+                    self.get(*v)
+                }
+            })
+            .collect()
+    }
+
+    fn call_sym(&mut self, target_sym: &str, args: &[String], tail: bool) -> String {
+        let arg_list = args.iter().map(|a| format!("i64 {a}")).collect::<Vec<_>>().join(", ");
+        let t = self.tmp();
+        let prefix = if tail { "tail call" } else { "call" };
+        let _ = writeln!(self.body, "  {t} = {prefix} i64 {}({arg_list})", sym(target_sym));
+        t
+    }
+
+    fn call_pad(&mut self, target_sym: &str, args: &[String], cl: &[Owned]) -> String {
+        if cl.is_empty() {
+            return self.call_sym(target_sym, args, false);
+        }
+        let mut key = cl.to_vec();
+        key.sort();
+        let pad = match self.pads.get(&key) {
+            Some(b) => b.clone(),
+            None => {
+                let b = self.blk("pad");
+                self.pads.insert(key.clone(), b.clone());
+                self.pending.push((b.clone(), key));
+                b
+            }
+        };
+        let ok = self.blk("ok");
+        let arg_list = args.iter().map(|a| format!("i64 {a}")).collect::<Vec<_>>().join(", ");
+        let r = self.tmp();
+        let _ = writeln!(
+            self.body,
+            "  {r} = invoke i64 {}({arg_list})\n          to label %{ok} unwind label %{pad}",
+            sym(target_sym)
+        );
+        self.label(&ok);
+        r
+    }
+
+    fn rt(&mut self, i: usize, args: &[String]) -> String {
+        let s = self.rt_syms[i].0;
+        self.call_sym(s, args, false)
+    }
+
+    fn rt_pad(&mut self, i: usize, args: &[String], cl: &[Owned]) -> String {
+        let s = self.rt_syms[i].0;
+        self.call_pad(s, args, cl)
+    }
+
+    fn flush_pads(&mut self) {
+        for (pad, cl) in std::mem::take(&mut self.pending) {
+            self.label(&pad);
+            let exn = self.tmp();
+            let _ = writeln!(self.body, "  {exn} = landingpad {{ ptr, i32 }}\n          cleanup");
+            for o in &cl {
+                match o {
+                    Owned::Ref(v) => {
+                        let x = self.nat(*v);
+                        self.dec(&x);
+                    }
+                    Owned::Token(t) => {
+                        let x = self.nat(*t);
+                        self.free_tok(&x, *t);
+                    }
+                }
+            }
+            let _ = writeln!(self.body, "  resume {{ ptr, i32 }} {exn}");
+            self.terminated = true;
+        }
+    }
+
+    fn scalar(&self, v: V) -> bool {
+        self.rc.scalar.contains(&v) || self.rc.raw.contains(&v) || self.rc.num_raw.contains(&v)
+    }
+
+    fn cleanup(&self, v: V) -> Vec<Owned> {
+        self.rc.cleanups[self.me].get(&v).cloned().unwrap_or_default()
+    }
+
+    fn ret_raw(&self, k: Option<&BlockDest>) -> bool {
+        match k {
+            None => self.rc.ret_raw[self.me],
+            Some(b) => self.raw_blocks.contains(&b.label),
+        }
+    }
+
+    fn ret_num(&self, k: Option<&BlockDest>) -> bool {
+        match k {
+            None => self.rc.ret_num[self.me],
+            Some(b) => self.num_blocks.contains(&b.label),
+        }
+    }
+
+    fn ptr_of(&mut self, x: &str) -> String {
+        let p = self.tmp();
+        let _ = writeln!(self.body, "  {p} = inttoptr i64 {x} to ptr");
+        p
+    }
+
+    fn load_at(&mut self, base_i64: &str, byte_off: i32, ty: &str) -> String {
+        let p = self.ptr_of(base_i64);
+        let addr = if byte_off == 0 {
+            p
+        } else {
+            let g = self.tmp();
+            let _ = writeln!(self.body, "  {g} = getelementptr i8, ptr {p}, i64 {byte_off}");
+            g
+        };
+        let r = self.tmp();
+        let _ = writeln!(self.body, "  {r} = load {ty}, ptr {addr}");
+        r
+    }
+
+    fn store_at(&mut self, base_i64: &str, byte_off: i32, ty: &str, val: &str) {
+        let p = self.ptr_of(base_i64);
+        let addr = if byte_off == 0 {
+            p
+        } else {
+            let g = self.tmp();
+            let _ = writeln!(self.body, "  {g} = getelementptr i8, ptr {p}, i64 {byte_off}");
+            g
+        };
+        let _ = writeln!(self.body, "  store {ty} {val}, ptr {addr}");
+    }
+
+    fn if_ptr(&mut self, x: &str, then: impl FnOnce(&mut Self)) {
+        let (bp, done) = (self.blk("ptr"), self.blk("pdone"));
+        let low = self.tmp();
+        let is_imm = self.tmp();
+        let _ = writeln!(self.body, "  {low} = and i64 {x}, 1");
+        let _ = writeln!(self.body, "  {is_imm} = icmp ne i64 {low}, 0");
+        self.brif(&is_imm, &done, &bp, Prof::None);
+        self.label(&bp);
+        then(self);
+        self.br(&done);
+        self.label(&done);
+    }
+
+    fn inc(&mut self, x: &str) {
+        self.if_ptr(x, |s| {
+            let p = s.ptr_of(x);
+            let rc = s.tmp();
+            let rc1 = s.tmp();
+            let _ = writeln!(s.body, "  {rc} = load i32, ptr {p}");
+            let _ = writeln!(s.body, "  {rc1} = add i32 {rc}, 1");
+            let _ = writeln!(s.body, "  store i32 {rc1}, ptr {p}");
+        });
+    }
+
+    fn dec(&mut self, x: &str) {
+        self.if_ptr(x, |s| {
+            let p = s.ptr_of(x);
+            let rc = s.tmp();
+            let one = s.tmp();
+            let (bf, bd, done) = (s.blk("free"), s.blk("dec"), s.blk("ddone"));
+            let _ = writeln!(s.body, "  {rc} = load i32, ptr {p}");
+            let _ = writeln!(s.body, "  {one} = icmp eq i32 {rc}, 1");
+            s.brif(&one, &bf, &bd, Prof::Unlikely);
+            s.label(&bf);
+            s.rt(FREE, &[x.to_string()]);
+            s.br(&done);
+            s.label(&bd);
+            let rc1 = s.tmp();
+            let _ = writeln!(s.body, "  {rc1} = add i32 {rc}, -1");
+            let _ = writeln!(s.body, "  store i32 {rc1}, ptr {p}");
+            s.br(&done);
+            s.label(&done);
+        });
+    }
+
+    fn ret(&mut self, mut x: String, k: Option<&BlockDest>) {
+        if self.terminated {
+            return;
+        }
+        match k {
+            None => {
+                if self.rc.ret_raw[self.me] {
+                    let x64 = self.tmp();
+                    let _ = writeln!(self.body, "  {x64} = sext i32 {x} to i64");
+                    x = x64;
+                }
+                let _ = writeln!(self.body, "  ret i64 {x}");
+                self.terminated = true;
+            }
+            Some(b) => {
+                let _ = writeln!(self.body, "  store {} {x}, ptr {}", b.ty, b.slot);
+                self.br(&b.label);
+            }
+        }
+    }
+
+    fn t(&mut self, t: &T, k: Option<&BlockDest>) {
+        match t {
+            T::Let(v, r, body) => {
+                let num = self.rc.num_raw.contains(v);
+                let (x, raw) = match r {
+                    Rhs::Prim(
+                        op @ (Op::Eq
+                        | Op::Ne
+                        | Op::Lt
+                        | Op::Le
+                        | Op::Gt
+                        | Op::Ge
+                        | Op::NumEq
+                        | Op::NumLt
+                        | Op::NumLe
+                        | Op::NumGt
+                        | Op::NumGe),
+                        a,
+                    ) => {
+                        if let Some((vx, norm_op, c)) = find_int_const_cmp(self.rc, &self.const_ints, *op, a) {
+                            self.int_cmps.insert(*v, (vx, norm_op, c));
+                        }
+                        let cond = if op.num_cmp() { self.num_cmp(*op, a) } else { self.icmp(*op, a) };
+                        let cs = self.cond_slot(*v);
+                        let _ = writeln!(self.body, "  store i1 {cond}, ptr {cs}");
+                        self.cond = Some((*v, cond.clone()));
+                        (self.to_bool(&cond), false)
+                    }
+                    Rhs::Prim(op @ (Op::And | Op::Or), a) if a.len() == 2 => {
+                        if let Some((vx, lo, span, outside)) = find_range_cmp(&self.int_cmps, *op, a) {
+                            let cond = self.emit_range_cmp(vx, lo, span, outside);
+                            self.range_cmps.insert(*v, (vx, lo, span, outside));
+                            let cs = self.cond_slot(*v);
+                            let _ = writeln!(self.body, "  store i1 {cond}, ptr {cs}");
+                            self.cond = Some((*v, cond.clone()));
+                            (self.to_bool(&cond), false)
+                        } else if self.cond_slots.contains_key(&a[0]) && self.cond_slots.contains_key(&a[1]) {
+                            let (c0, c1) = (self.load_cond(a[0]), self.load_cond(a[1]));
+                            let cond = self.tmp();
+                            let mnem = if matches!(op, Op::And) { "and" } else { "or" };
+                            let _ = writeln!(self.body, "  {cond} = {mnem} i1 {c0}, {c1}");
+                            let cs = self.cond_slot(*v);
+                            let _ = writeln!(self.body, "  store i1 {cond}, ptr {cs}");
+                            self.cond = Some((*v, cond.clone()));
+                            (self.to_bool(&cond), false)
+                        } else {
+                            self.cond = None;
+                            self.rhs(r, &self.cleanup(*v), num)
+                        }
+                    }
+                    Rhs::Block(bt) => {
+                        self.cond = None;
+                        self.block_val(bt, num, self.rc.raw.contains(v))
+                    }
+                    r => {
+                        self.cond = None;
+                        self.rhs(r, &self.cleanup(*v), num)
+                    }
+                };
+                let x = self.conv(x, raw, self.rc.raw.contains(v));
+                self.def_var(*v, &x);
+                self.t(body, k);
+            }
+            T::Dup(v, body) => {
+                if !self.rc.scalar.contains(v) {
+                    let x = self.nat(*v);
+                    self.inc(&x);
+                }
+                self.t(body, k);
+            }
+            T::Drop(v, body) => {
+                if self.rc.tokens.contains(v) {
+                    let x = self.nat(*v);
+                    self.free_tok(&x, *v);
+                } else if !self.rc.scalar.contains(v) {
+                    let x = self.nat(*v);
+                    self.dec(&x);
+                }
+                self.t(body, k);
+            }
+            T::Ret(v) => {
+                let x = self.nat(*v);
+                let x = self.conv(x, self.rc.raw.contains(v), self.ret_raw(k));
+                self.ret(x, k);
+            }
+            T::Tail(Rhs::Call(f, args)) if *f == self.me && k.is_none() => {
+                let params = self.params;
+                let want: Vec<bool> = params.iter().map(|p| self.rc.raw.contains(p)).collect();
+                let xs = self.vals(args, &want);
+                for (p, x) in params.iter().zip(xs) {
+                    self.def_var(*p, &x);
+                }
+                self.br("lp");
+            }
+            T::Tail(Rhs::Call(f, args)) if k.is_none() && self.rc.ret_raw[*f] == self.rc.ret_raw[self.me] => {
+                let want: Vec<bool> = self.funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
+                let xs = self.call_vals(args, &want);
+                let res = self.call_sym(&self.funcs[*f].name, &xs, true);
+                let _ = writeln!(self.body, "  ret i64 {res}");
+                self.terminated = true;
+            }
+            T::Tail(Rhs::Block(bt)) => {
+                self.cond = None;
+                self.t(bt, k);
+            }
+            T::Tail(r) => {
+                let num = self.ret_num(k);
+                let (x, raw) = self.rhs(r, &[], num);
+                let x = self.conv(x, raw, self.ret_raw(k));
+                self.ret(x, k);
+            }
+            T::If(c, a, b) => {
+                let cond = match self.cond.take() {
+                    Some((v, cond)) if v == *c => cond,
+                    _ => match self.range_cmps.get(c).copied() {
+                        Some((x, lo, span, outside)) => self.emit_range_cmp(x, lo, span, outside),
+                        None => match self.int_cmps.get(c).copied() {
+                            Some((x, op, val)) => self.emit_int_const_cmp(x, op, val),
+                            None => {
+                                if self.cond_slots.contains_key(c) {
+                                    self.load_cond(*c)
+                                } else {
+                                    let cv = self.get(*c);
+                                    let t = self.tmp();
+                                    let _ = writeln!(self.body, "  {t} = icmp eq i64 {cv}, {TRUE}");
+                                    t
+                                }
+                            }
+                        },
+                    },
+                };
+                self.branch(&cond, a, b, k);
+            }
+            T::IsCtor(x, tag, nf, sole, a, b) => {
+                self.cond = None;
+                let xv = self.get(*x);
+                if *nf == 0 {
+                    let cond = self.tmp();
+                    let _ = writeln!(self.body, "  {cond} = icmp eq i64 {xv}, {}", imm(*tag as i64));
+                    self.branch(&cond, a, b, k);
+                } else {
+                    let (bc, bb) = (self.blk("ctor"), self.blk("alt"));
+                    let cold_b = is_cold_tail(b, self.funcs);
+                    let cold_a = is_cold_tail(a, self.funcs);
+                    let low = self.tmp();
+                    let is_imm = self.tmp();
+                    let _ = writeln!(self.body, "  {low} = and i64 {xv}, 1");
+                    let _ = writeln!(self.body, "  {is_imm} = icmp ne i64 {low}, 0");
+                    self.brif(&is_imm, &bb, &bc, if cold_b { Prof::Unlikely } else { Prof::None });
+                    self.label(&bc);
+                    if !*sole {
+                        let tg16 = self.load_at(&xv, 4, "i16");
+                        let cond = self.tmp();
+                        let _ = writeln!(self.body, "  {cond} = icmp eq i16 {tg16}, {tag}");
+                        let ba = self.blk("hit");
+                        let prof = match (cold_a, cold_b) {
+                            (true, false) => Prof::Unlikely,
+                            (false, true) => Prof::Likely,
+                            _ => Prof::None,
+                        };
+                        self.brif(&cond, &ba, &bb, prof);
+                        self.label(&ba);
+                    }
+                    self.t(a, k);
+                    self.label(&bb);
+                    self.t(b, k);
+                }
+            }
+            T::Join(j, jb, m) => {
+                let bj = self.blk("join");
+                self.cond = None;
+                self.joins.insert(*j, bj.clone());
+                self.t(m, k);
+                self.label(&bj);
+                self.t(jb, k);
+            }
+            T::Cell(_, _, _, body) => self.t(body, k),
+            T::Jump(j) => {
+                let target = self.joins[j].clone();
+                self.br(&target);
+            }
+            T::Fail => {
+                self.rt(PATTERN_FAIL, &[]);
+                if !self.terminated {
+                    let _ = writeln!(self.body, "  unreachable");
+                    self.terminated = true;
+                }
+            }
+        }
+    }
+
+    fn load_cond(&mut self, c: V) -> String {
+        let s = self.cond_slots[&c].clone();
+        let t = self.tmp();
+        let _ = writeln!(self.body, "  {t} = load i1, ptr {s}");
+        t
+    }
+
+    fn block_val(&mut self, t: &T, num: bool, raw: bool) -> (String, bool) {
+        let label = self.blk("bdone");
+        let ty = if raw { "i32" } else { "i64" };
+        let slot = format!("%b.{}", self.next_tmp);
+        self.next_tmp += 1;
+        let _ = writeln!(self.entry_allocas, "  {slot} = alloca {ty}");
+        if num {
+            self.num_blocks.insert(label.clone());
+        }
+        if raw {
+            self.raw_blocks.insert(label.clone());
+        }
+        let dest = BlockDest { label, slot, ty };
+        self.t(t, Some(&dest));
+        self.label(&dest.label);
+        let res = self.tmp();
+        let _ = writeln!(self.body, "  {res} = load {ty}, ptr {}", dest.slot);
+        (res, raw)
+    }
+
+    fn branch(&mut self, cond: &str, a: &T, b: &T, k: Option<&BlockDest>) {
+        let (ba, bb) = (self.blk("then"), self.blk("else"));
+        let mut prof = match (is_cold_tail(a, self.funcs), is_cold_tail(b, self.funcs)) {
+            (true, false) => Prof::Unlikely,
+            (false, true) => Prof::Likely,
+            _ => Prof::None,
+        };
+        if matches!(prof, Prof::None) && k.is_none() && self.has_self_loop {
+            let ta = has_self_tail(a, self.me);
+            let tb = has_self_tail(b, self.me);
+            if !ta && tb {
+                prof = Prof::Unlikely;
+            } else if ta && !tb {
+                prof = Prof::Likely;
+            }
+        }
+        self.cond = None;
+        self.brif(cond, &ba, &bb, prof);
+        self.label(&ba);
+        self.t(a, k);
+        self.label(&bb);
+        self.t(b, k);
+    }
+
+    fn alloc(&mut self, tag: u16, n: usize) -> String {
+        if !self.inline_alloc || n >= 16 {
+            let t = tag.to_string();
+            let nv = n.to_string();
+            return self.rt(ALLOC, &[t, nv]);
+        }
+        let slot = self.tmp();
+        let head = self.tmp();
+        let has_head = self.tmp();
+        let _ = writeln!(self.body, "  {slot} = getelementptr [16 x i64], ptr @FREE, i64 0, i64 {n}");
+        let _ = writeln!(self.body, "  {head} = load i64, ptr {slot}");
+        let _ = writeln!(self.body, "  {has_head} = icmp ne i64 {head}, 0");
+        let (hit, miss, done) = (self.blk("ahit"), self.blk("amiss"), self.blk("adone"));
+        let res_slot = format!("%a.{}", self.next_tmp);
+        self.next_tmp += 1;
+        let _ = writeln!(self.entry_allocas, "  {res_slot} = alloca i64");
+        self.brif(&has_head, &hit, &miss, Prof::Likely);
+
+        self.label(&hit);
+        let next = self.load_at(&head, 8, "i64");
+        let _ = writeln!(self.body, "  store i64 {next}, ptr {slot}");
+        let hdr = (1u64 | (tag as u64) << 32 | (n as u64) << 48) as i64;
+        self.store_at(&head, 0, "i64", &hdr.to_string());
+        let _ = writeln!(self.body, "  store i64 {head}, ptr {res_slot}");
+        self.br(&done);
+
+        self.label(&miss);
+        let p = self.rt(ALLOC, &[tag.to_string(), n.to_string()]);
+        let _ = writeln!(self.body, "  store i64 {p}, ptr {res_slot}");
+        self.br(&done);
+
+        self.label(&done);
+        let r = self.tmp();
+        let _ = writeln!(self.body, "  {r} = load i64, ptr {res_slot}");
+        r
+    }
+
+    fn free_cell(&mut self, x: &str, n: u16) {
+        if !self.inline_alloc || n >= 16 {
+            self.rt(FREE_RAW, &[x.to_string()]);
+            return;
+        }
+        let slot = self.tmp();
+        let head = self.tmp();
+        let _ = writeln!(self.body, "  {slot} = getelementptr [16 x i64], ptr @FREE, i64 0, i64 {n}");
+        let _ = writeln!(self.body, "  {head} = load i64, ptr {slot}");
+        self.store_at(x, 8, "i64", &head);
+        let _ = writeln!(self.body, "  store i64 {x}, ptr {slot}");
+    }
+
+    fn free_tok(&mut self, x: &str, t: V) {
+        if self.inline_alloc {
+            if let Some(&nf) = self.rc.tok_nf.get(&t).filter(|&&n| n < 16) {
+                let (bf, done) = (self.blk("ft"), self.blk("ftdone"));
+                let nz = self.tmp();
+                let _ = writeln!(self.body, "  {nz} = icmp ne i64 {x}, 0");
+                self.brif(&nz, &bf, &done, Prof::None);
+                self.label(&bf);
+                self.free_cell(x, nf);
+                self.br(&done);
+                self.label(&done);
+                return;
+            }
+        }
+        self.rt(FREE_RAW, &[x.to_string()]);
+    }
+
+    fn store_fields(&mut self, p: &str, args: &[V]) {
+        for (i, &a) in args.iter().enumerate() {
+            let x = self.get(a);
+            self.store_at(p, 8 + 8 * i as i32, "i64", &x);
+        }
+    }
+
+    fn num_operand(&mut self, v: V) -> String {
+        let bits = if self.rc.num_raw.contains(&v) {
+            self.nat(v)
+        } else {
+            let p = self.get(v);
+            self.load_at(&p, 8, "i64")
+        };
+        let d = self.tmp();
+        let _ = writeln!(self.body, "  {d} = bitcast i64 {bits} to double");
+        d
+    }
+
+    fn num_result(&mut self, op: Op, a: &[V], num: bool) -> String {
+        let r = match op {
+            Op::IntToNum => {
+                let i = self.rw(a[0]);
+                let d = self.tmp();
+                let _ = writeln!(self.body, "  {d} = sitofp i32 {i} to double");
+                d
+            }
+            _ => {
+                let (x, y) = (self.num_operand(a[0]), self.num_operand(a[1]));
+                let d = self.tmp();
+                let mnem = match op {
+                    Op::NumAdd => "fadd",
+                    Op::NumSub => "fsub",
+                    Op::NumMul => "fmul",
+                    _ => "fdiv",
+                };
+                let _ = writeln!(self.body, "  {d} = {mnem} double {x}, {y}");
+                d
+            }
+        };
+        let bits = self.tmp();
+        let _ = writeln!(self.body, "  {bits} = bitcast double {r} to i64");
+        if num {
+            bits
+        } else {
+            let p = self.alloc(NUM, 1);
+            self.store_at(&p, 8, "i64", &bits);
+            p
+        }
+    }
+
+    fn num_cmp(&mut self, op: Op, a: &[V]) -> String {
+        let (x, y) = (self.num_operand(a[0]), self.num_operand(a[1]));
+        let cc = match op {
+            Op::NumEq => "oeq",
+            Op::NumLt => "olt",
+            Op::NumLe => "ole",
+            Op::NumGt => "ogt",
+            _ => "oge",
+        };
+        let c = self.tmp();
+        let _ = writeln!(self.body, "  {c} = fcmp {cc} double {x}, {y}");
+        c
+    }
+
+    fn emit_int_const_cmp(&mut self, x: V, op: Op, k: i32) -> String {
+        let xv = self.nat(x);
+        let cc = match op {
+            Op::Lt => "slt",
+            Op::Le => "sle",
+            Op::Gt => "sgt",
+            _ => "sge",
+        };
+        let c = self.tmp();
+        let _ = writeln!(self.body, "  {c} = icmp {cc} i32 {xv}, {k}");
+        c
+    }
+
+    fn emit_range_cmp(&mut self, x: V, lo: i32, span: u32, outside: bool) -> String {
+        let xv = self.nat(x);
+        let diff = if lo == 0 {
+            xv
+        } else {
+            let d = self.tmp();
+            let _ = writeln!(self.body, "  {d} = add i32 {xv}, {}", lo.wrapping_neg());
+            d
+        };
+        let cc = if outside { "ugt" } else { "ule" };
+        let c = self.tmp();
+        let _ = writeln!(self.body, "  {c} = icmp {cc} i32 {diff}, {span}");
+        c
+    }
+
+    fn to_bool(&mut self, c: &str) -> String {
+        let z = self.tmp();
+        let s = self.tmp();
+        let r = self.tmp();
+        let _ = writeln!(self.body, "  {z} = zext i1 {c} to i64");
+        let _ = writeln!(self.body, "  {s} = shl i64 {z}, 1");
+        let _ = writeln!(self.body, "  {r} = or i64 {s}, 1");
+        r
+    }
+
+    fn ordering(&mut self, lt: &str, eq: &str, ords: [String; 3]) -> String {
+        let ge = self.tmp();
+        let r = self.tmp();
+        let _ = writeln!(self.body, "  {ge} = select i1 {eq}, i64 {}, i64 {}", ords[1], ords[2]);
+        let _ = writeln!(self.body, "  {r} = select i1 {lt}, i64 {}, i64 {ge}", ords[0]);
+        r
+    }
+
+    fn cmp_operands(&mut self, u: V, v: V) -> (String, String, &'static str) {
+        if self.rc.raw.contains(&u) && self.rc.raw.contains(&v) {
+            (self.nat(u), self.nat(v), "i32")
+        } else {
+            (self.get(u), self.get(v), "i64")
+        }
+    }
+
+    fn icmp(&mut self, op: Op, a: &[V]) -> String {
+        let (x, y, ty) = self.cmp_operands(a[0], a[1]);
+        let cc = match op {
+            Op::Eq => "eq",
+            Op::Ne => "ne",
+            Op::Lt => "slt",
+            Op::Le => "sle",
+            Op::Gt => "sgt",
+            _ => "sge",
+        };
+        let c = self.tmp();
+        let _ = writeln!(self.body, "  {c} = icmp {cc} {ty} {x}, {y}");
+        c
+    }
+
+    fn rhs(&mut self, r: &Rhs, cl: &[Owned], num: bool) -> (String, bool) {
+        match r {
+            Rhs::Imm(n) => (n.to_string(), false),
+            Rhs::Int(n) => ((*n as i32).to_string(), true),
+            Rhs::Prim(op, a) if op.yields_num() => (self.num_result(*op, a, num), false),
+            Rhs::Prim(op, a) if op.num_cmp() => {
+                let c = self.num_cmp(*op, a);
+                (self.to_bool(&c), false)
+            }
+            Rhs::Prim(op, a) => self.prim(*op, a, cl),
+            Rhs::Call(f, a) => {
+                let want: Vec<bool> = self.funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
+                let xs = self.call_vals(a, &want);
+                let res = self.call_pad(&self.funcs[*f].name, &xs, cl);
+                if self.rc.ret_raw[*f] {
+                    let r32 = self.tmp();
+                    let _ = writeln!(self.body, "  {r32} = trunc i64 {res} to i32");
+                    (r32, true)
+                } else {
+                    (res, false)
+                }
+            }
+            Rhs::Alloc(tag, a) => {
+                let p = self.alloc(*tag, a.len());
+                self.store_fields(&p, a);
+                (p, false)
+            }
+            Rhs::Clo(f, caps) => {
+                let p = self.alloc(CLO, caps.len() + 1);
+                let fn_i64 = self.tmp();
+                let _ = writeln!(self.body, "  {fn_i64} = ptrtoint ptr {} to i64", sym(&self.funcs[*f].name));
+                self.store_at(&p, 8, "i64", &fn_i64);
+                for (i, &a) in caps.iter().enumerate() {
+                    let x = self.get(a);
+                    self.store_at(&p, 16 + 8 * i as i32, "i64", &x);
+                }
+                (p, false)
+            }
+            Rhs::Apply(f, x) => {
+                let (fv, xv) = (self.get(*f), self.get(*x));
+                (self.rt_pad(APPLY, &[fv, xv], cl), false)
+            }
+            Rhs::Select(x, k) => {
+                let xv = self.get(*x);
+                let v = match known_rec_offset(self.rc, *x, *k) {
+                    Some(off) => self.load_at(&xv, off, "i64"),
+                    None => {
+                        let s = self.field_slot_impl(&xv, *k);
+                        self.load_at(&s, 0, "i64")
+                    }
+                };
+                if !self.rc.rec_scalar.contains(k) {
+                    self.inc(&v);
+                }
+                (v, false)
+            }
+            Rhs::Copy(x) => {
+                let xv = self.get(*x);
+                let (unique, shared, done) = (self.blk("cuniq"), self.blk("cshared"), self.blk("cdone"));
+                let slot = format!("%cp.{}", self.next_tmp);
+                self.next_tmp += 1;
+                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64");
+                let rc = self.load_at(&xv, 0, "i32");
+                let one = self.tmp();
+                let _ = writeln!(self.body, "  {one} = icmp eq i32 {rc}, 1");
+                self.brif(&one, &unique, &shared, Prof::Likely);
+                self.label(&unique);
+                let _ = writeln!(self.body, "  store i64 {xv}, ptr {slot}");
+                self.br(&done);
+                self.label(&shared);
+                let c = self.rt(COPY, &[xv]);
+                let _ = writeln!(self.body, "  store i64 {c}, ptr {slot}");
+                self.br(&done);
+                self.label(&done);
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {r} = load i64, ptr {slot}");
+                (r, false)
+            }
+            Rhs::Set(r, k, v) => {
+                let (rv, vv) = (self.get(*r), self.get(*v));
+                if let Some(off) = known_rec_offset(self.rc, *r, *k) {
+                    if !self.rc.rec_scalar.contains(k) {
+                        let old = self.load_at(&rv, off, "i64");
+                        self.store_at(&rv, off, "i64", &vv);
+                        self.dec(&old);
+                    } else {
+                        self.store_at(&rv, off, "i64", &vv);
+                    }
+                } else {
+                    let s = self.field_slot_impl(&rv, *k);
+                    if !self.rc.rec_scalar.contains(k) {
+                        let old = self.load_at(&s, 0, "i64");
+                        self.store_at(&s, 0, "i64", &vv);
+                        self.dec(&old);
+                    } else {
+                        self.store_at(&s, 0, "i64", &vv);
+                    }
+                }
+                (rv, false)
+            }
+            Rhs::AllocAt(tok, tag, a) => {
+                let tv = self.get(*tok);
+                let origin = self.rc.tok_origin.get(tok).copied();
+                let (reuse, fresh, done) = (self.blk("reuse"), self.blk("fresh"), self.blk("adone"));
+                let slot = format!("%aa.{}", self.next_tmp);
+                self.next_tmp += 1;
+                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64");
+                let has_tok = self.tmp();
+                let _ = writeln!(self.body, "  {has_tok} = icmp ne i64 {tv}, 0");
+                self.brif(&has_tok, &reuse, &fresh, Prof::Likely);
+
+                self.label(&reuse);
+                if origin.is_none_or(|(_, orig_tag)| orig_tag != *tag) {
+                    let hdr = (1u64 | (*tag as u64) << 32 | (a.len() as u64) << 48) as i64;
+                    self.store_at(&tv, 0, "i64", &hdr.to_string());
+                }
+                for (i, &arg) in a.iter().enumerate() {
+                    let unchanged = origin.is_some_and(|(orig_cell, _)| {
+                        self.rc.field_src.get(&arg) == Some(&(orig_cell, i as u16))
+                    });
+                    if !unchanged {
+                        let x = self.get(arg);
+                        self.store_at(&tv, 8 + 8 * i as i32, "i64", &x);
+                    }
+                }
+                let _ = writeln!(self.body, "  store i64 {tv}, ptr {slot}");
+                self.br(&done);
+
+                self.label(&fresh);
+                let p = self.rt(ALLOC, &[tag.to_string(), a.len().to_string()]);
+                self.store_fields(&p, a);
+                let _ = writeln!(self.body, "  store i64 {p}, ptr {slot}");
+                self.br(&done);
+
+                self.label(&done);
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {r} = load i64, ptr {slot}");
+                (r, false)
+            }
+            Rhs::Field(x, i, _) => {
+                let xv = self.get(*x);
+                (self.load_at(&xv, 8 + 8 * *i as i32, "i64"), false)
+            }
+            Rhs::Block(t) => self.block_val(t, num, false),
+            Rhs::DropSpec { x, nf, kept, reuse, mask } => {
+                let xv = self.get(*x);
+                let (uniq, shared, done) = (self.blk("duniq"), self.blk("dshared"), self.blk("dsdone"));
+                let slot = format!("%ds.{}", self.next_tmp);
+                self.next_tmp += 1;
+                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64");
+                let rc = self.load_at(&xv, 0, "i32");
+                let one = self.tmp();
+                let _ = writeln!(self.body, "  {one} = icmp eq i32 {rc}, 1");
+                self.brif(&one, &uniq, &shared, Prof::Likely);
+
+                self.label(&uniq);
+                for i in (0..*nf).filter(|i| !kept.iter().any(|(_, k)| k == i) && (*i >= 64 || (mask >> i) & 1 == 0)) {
+                    let f = self.load_at(&xv, 8 + 8 * i as i32, "i64");
+                    self.dec(&f);
+                }
+                if *reuse {
+                    let _ = writeln!(self.body, "  store i64 {xv}, ptr {slot}");
+                } else {
+                    self.free_cell(&xv, *nf);
+                    let _ = writeln!(self.body, "  store i64 0, ptr {slot}");
+                }
+                self.br(&done);
+
+                self.label(&shared);
+                for &(v, _) in kept {
+                    let f = self.get(v);
+                    self.inc(&f);
+                }
+                let rc1 = self.tmp();
+                let _ = writeln!(self.body, "  {rc1} = add i32 {rc}, -1");
+                self.store_at(&xv, 0, "i32", &rc1);
+                let _ = writeln!(self.body, "  store i64 0, ptr {slot}");
+                self.br(&done);
+
+                self.label(&done);
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {r} = load i64, ptr {slot}");
+                (r, false)
+            }
+            Rhs::FreeToken(t) => {
+                let tv = self.nat(*t);
+                self.free_tok(&tv, *t);
+                (UNIT.to_string(), false)
+            }
+            Rhs::Print(x) => {
+                let xv = self.get(*x);
+                self.rt(PRINT, &[xv]);
+                (UNIT.to_string(), false)
+            }
+            Rhs::Static(i) => match self.rc.num_statics.get(i) {
+                Some(&bits) if num => (bits.to_string(), false),
+                _ => {
+                    let r = self.tmp();
+                    let _ = writeln!(self.body, "  {r} = ptrtoint ptr @pursc_static{i} to i64");
+                    (r, false)
+                }
+            },
+            Rhs::Global(k) => {
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {r} = load i64, ptr @pursc_caf{k}");
+                (r, false)
+            }
+            Rhs::SetGlobal(k, v) => {
+                let x = self.get(*v);
+                let _ = writeln!(self.body, "  store i64 {x}, ptr @pursc_caf{k}");
+                self.rt(IMMORTAL, &[x]);
+                (UNIT.to_string(), false)
+            }
+        }
+    }
+
+    fn field_slot_impl(&mut self, r: &str, label: i64) -> String {
+        let (probe, head, next, fail, hit, scanned, done) = (
+            self.blk("hprobe"),
+            self.blk("hhead"),
+            self.blk("hnext"),
+            self.blk("hfail"),
+            self.blk("hhit"),
+            self.blk("hscan"),
+            self.blk("hdone"),
+        );
+        let idx = ((label >> 1) as usize) % HINTS;
+        let hint = self.tmp();
+        let _ = writeln!(self.body, "  {hint} = getelementptr [{HINTS} x i64], ptr @HINTS, i64 0, i64 {idx}");
+
+        let nf16 = self.load_at(r, 6, "i16");
+        let nf = self.tmp();
+        let words = self.tmp();
+        let end = self.tmp();
+        let off = self.tmp();
+        let inb = self.tmp();
+        let _ = writeln!(self.body, "  {nf} = zext i16 {nf16} to i64");
+        let _ = writeln!(self.body, "  {words} = shl i64 {nf}, 3");
+        let _ = writeln!(self.body, "  {end} = add i64 {words}, 8");
+        let _ = writeln!(self.body, "  {off} = load i64, ptr {hint}");
+        let _ = writeln!(self.body, "  {inb} = icmp slt i64 {off}, {end}");
+
+        let i_slot = format!("%hi.{}", self.next_tmp);
+        let a_slot = format!("%ha.{}", self.next_tmp);
+        let v_slot = format!("%hv.{}", self.next_tmp);
+        self.next_tmp += 1;
+        let _ = writeln!(self.entry_allocas, "  {i_slot} = alloca i64");
+        let _ = writeln!(self.entry_allocas, "  {a_slot} = alloca i64");
+        let _ = writeln!(self.entry_allocas, "  {v_slot} = alloca i64");
+
+        let _ = writeln!(self.body, "  store i64 8, ptr {i_slot}");
+        self.brif(&inb, &probe, &head, Prof::Likely);
+
+        self.label(&probe);
+        let pa = self.tmp();
+        let _ = writeln!(self.body, "  {pa} = add i64 {r}, {off}");
+        let pl = self.load_at(&pa, 0, "i64");
+        let _ = writeln!(self.body, "  store i64 {pa}, ptr {a_slot}");
+        let pfound = self.tmp();
+        let _ = writeln!(self.body, "  {pfound} = icmp eq i64 {pl}, {label}");
+        self.brif(&pfound, &hit, &head, Prof::Likely);
+
+        self.label(&head);
+        let cur_i = self.tmp();
+        let _ = writeln!(self.body, "  {cur_i} = load i64, ptr {i_slot}");
+        let addr = self.tmp();
+        let _ = writeln!(self.body, "  {addr} = add i64 {r}, {cur_i}");
+        let l_val = self.load_at(&addr, 0, "i64");
+        let found = self.tmp();
+        let _ = writeln!(self.body, "  {found} = icmp eq i64 {l_val}, {label}");
+        self.brif(&found, &scanned, &next, Prof::None);
+
+        self.label(&next);
+        let j = self.tmp();
+        let more = self.tmp();
+        let _ = writeln!(self.body, "  {j} = add i64 {cur_i}, 16");
+        let _ = writeln!(self.body, "  store i64 {j}, ptr {i_slot}");
+        let _ = writeln!(self.body, "  {more} = icmp slt i64 {j}, {end}");
+        self.brif(&more, &head, &fail, Prof::Likely);
+
+        self.label(&fail);
+        let _ = writeln!(self.body, "  unreachable");
+        self.terminated = true;
+
+        self.label(&scanned);
+        let _ = writeln!(self.body, "  store i64 {cur_i}, ptr {hint}");
+        let _ = writeln!(self.body, "  store i64 {addr}, ptr {a_slot}");
+        self.br(&hit);
+
+        self.label(&hit);
+        let ha = self.tmp();
+        let hv = self.tmp();
+        let _ = writeln!(self.body, "  {ha} = load i64, ptr {a_slot}");
+        let _ = writeln!(self.body, "  {hv} = add i64 {ha}, 8");
+        let _ = writeln!(self.body, "  store i64 {hv}, ptr {v_slot}");
+        self.br(&done);
+
+        self.label(&done);
+        let out = self.tmp();
+        let _ = writeln!(self.body, "  {out} = load i64, ptr {v_slot}");
+        out
+    }
+
+    fn prim(&mut self, op: Op, a: &[V], cl: &[Owned]) -> (String, bool) {
+        match op {
+            Op::Fill(i) => {
+                let (c, v) = (self.get(a[0]), self.get(a[1]));
+                self.store_at(&c, 8 + 8 * i as i32, "i64", &v);
+                (UNIT.to_string(), false)
+            }
+            Op::Ext(i) if foreign::ext(i).sym == "rt_ref_read" => {
+                let r = self.get(a[0]);
+                let v = self.load_at(&r, 8, "i64");
+                if !self.rc.ref_scalar.contains(&a[0]) {
+                    self.inc(&v);
+                }
+                (v, false)
+            }
+            Op::Ext(i) if matches!(foreign::ext(i).sym, "rt_ref_write" | "rt_st_write") => {
+                let is_st = foreign::ext(i).sym == "rt_st_write";
+                let (v, r) = (self.get(a[0]), self.get(a[1]));
+                let scalar = self.scalar(a[0]);
+                if self.rc.ref_scalar.contains(&a[1]) {
+                    self.store_at(&r, 8, "i64", &v);
+                } else {
+                    if !scalar {
+                        self.inc(&v);
+                    }
+                    let old = self.load_at(&r, 8, "i64");
+                    self.store_at(&r, 8, "i64", &v);
+                    self.dec(&old);
+                    if !scalar && !self.allocs.get(&a[0]).is_some_and(|fs| fs.iter().all(|f| self.scalar(*f))) {
+                        self.if_ptr(&v, |s| {
+                            s.rt(CANDIDATE, &[r.clone(), v.clone()]);
+                        });
+                    }
+                }
+                if is_st {
+                    if !scalar {
+                        self.inc(&v);
+                    }
+                    (v, false)
+                } else {
+                    (UNIT.to_string(), false)
+                }
+            }
+            Op::Add | Op::Sub | Op::Mul => {
+                let (x, y) = (self.rw(a[0]), self.rw(a[1]));
+                let mnem = match op {
+                    Op::Add => "add",
+                    Op::Sub => "sub",
+                    _ => "mul",
+                };
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {r} = {mnem} i32 {x}, {y}");
+                (r, true)
+            }
+            Op::Div | Op::Mod => {
+                if let Some(&d) = self.const_ints.get(&a[1]).filter(|&&d| d >= 1 && d <= i32::MAX as i64) {
+                    let x32 = self.rw(a[0]);
+                    if d == 1 {
+                        return (if matches!(op, Op::Mod) { "0".into() } else { x32 }, true);
+                    }
+                    if (d as u64).is_power_of_two() {
+                        let r = self.tmp();
+                        if matches!(op, Op::Mod) {
+                            let _ = writeln!(self.body, "  {r} = and i32 {x32}, {}", d - 1);
+                        } else {
+                            let _ = writeln!(self.body, "  {r} = ashr i32 {x32}, {}", d.trailing_zeros());
+                        }
+                        return (r, true);
+                    }
+                    let x = self.tmp();
+                    let _ = writeln!(self.body, "  {x} = sext i32 {x32} to i64");
+                    let m = (((1u128 << 64) + (d as u128) - 1) / (d as u128)) as i64;
+                    let x128 = self.tmp();
+                    let p128 = self.tmp();
+                    let s128 = self.tmp();
+                    let q0 = self.tmp();
+                    let qd = self.tmp();
+                    let rem = self.tmp();
+                    let adj = self.tmp();
+                    let _ = writeln!(self.body, "  {x128} = sext i64 {x} to i128");
+                    let _ = writeln!(self.body, "  {p128} = mul i128 {x128}, {m}");
+                    let _ = writeln!(self.body, "  {s128} = ashr i128 {p128}, 64");
+                    let _ = writeln!(self.body, "  {q0} = trunc i128 {s128} to i64");
+                    let _ = writeln!(self.body, "  {qd} = mul i64 {q0}, {d}");
+                    let _ = writeln!(self.body, "  {rem} = sub i64 {x}, {qd}");
+                    let _ = writeln!(self.body, "  {adj} = icmp sge i64 {rem}, {d}");
+                    if matches!(op, Op::Mod) {
+                        let r64 = self.tmp();
+                        let r32 = self.tmp();
+                        let _ = writeln!(self.body, "  {r64} = select i1 {adj}, i64 0, i64 {rem}");
+                        let _ = writeln!(self.body, "  {r32} = trunc i64 {r64} to i32");
+                        return (r32, true);
+                    } else {
+                        let q1 = self.tmp();
+                        let q = self.tmp();
+                        let q32 = self.tmp();
+                        let _ = writeln!(self.body, "  {q1} = add i64 {q0}, 1");
+                        let _ = writeln!(self.body, "  {q} = select i1 {adj}, i64 {q1}, i64 {q0}");
+                        let _ = writeln!(self.body, "  {q32} = trunc i64 {q} to i32");
+                        return (q32, true);
+                    }
+                }
+                let (x32, b32) = (self.rw(a[0]), self.rw(a[1]));
+                let x = self.tmp();
+                let b = self.tmp();
+                let zero = self.tmp();
+                let bs = self.tmp();
+                let r = self.tmp();
+                let neg = self.tmp();
+                let blt0 = self.tmp();
+                let negb = self.tmp();
+                let ab = self.tmp();
+                let radj = self.tmp();
+                let r2 = self.tmp();
+                let _ = writeln!(self.body, "  {x} = sext i32 {x32} to i64");
+                let _ = writeln!(self.body, "  {b} = sext i32 {b32} to i64");
+                let _ = writeln!(self.body, "  {zero} = icmp eq i64 {b}, 0");
+                let _ = writeln!(self.body, "  {bs} = select i1 {zero}, i64 1, i64 {b}");
+                let _ = writeln!(self.body, "  {r} = srem i64 {x}, {bs}");
+                let _ = writeln!(self.body, "  {neg} = icmp slt i64 {r}, 0");
+                let _ = writeln!(self.body, "  {blt0} = icmp slt i64 {bs}, 0");
+                let _ = writeln!(self.body, "  {negb} = sub i64 0, {bs}");
+                let _ = writeln!(self.body, "  {ab} = select i1 {blt0}, i64 {negb}, i64 {bs}");
+                let _ = writeln!(self.body, "  {radj} = add i64 {r}, {ab}");
+                let _ = writeln!(self.body, "  {r2} = select i1 {neg}, i64 {radj}, i64 {r}");
+                let n = if matches!(op, Op::Mod) {
+                    r2
+                } else {
+                    let d = self.tmp();
+                    let q = self.tmp();
+                    let _ = writeln!(self.body, "  {d} = sub i64 {x}, {r2}");
+                    let _ = writeln!(self.body, "  {q} = sdiv i64 {d}, {bs}");
+                    q
+                };
+                let n2 = self.tmp();
+                let n32 = self.tmp();
+                let _ = writeln!(self.body, "  {n2} = select i1 {zero}, i64 0, i64 {n}");
+                let _ = writeln!(self.body, "  {n32} = trunc i64 {n2} to i32");
+                (n32, true)
+            }
+            Op::Max | Op::Min => {
+                let (x, y, ty) = self.cmp_operands(a[0], a[1]);
+                let raw = self.rc.raw.contains(&a[0]) && self.rc.raw.contains(&a[1]);
+                let cc = if matches!(op, Op::Max) { "sgt" } else { "slt" };
+                let c = self.tmp();
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {c} = icmp {cc} {ty} {x}, {y}");
+                let _ = writeln!(self.body, "  {r} = select i1 {c}, {ty} {x}, {ty} {y}");
+                (r, raw)
+            }
+            Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne => {
+                let c = self.icmp(op, a);
+                (self.to_bool(&c), false)
+            }
+            Op::OrdInt => {
+                let (x, y, ty) = self.cmp_operands(a[3], a[4]);
+                let lt = self.tmp();
+                let eq = self.tmp();
+                let _ = writeln!(self.body, "  {lt} = icmp slt {ty} {x}, {y}");
+                let _ = writeln!(self.body, "  {eq} = icmp eq {ty} {x}, {y}");
+                let ords = [self.get(a[0]), self.get(a[1]), self.get(a[2])];
+                (self.ordering(&lt, &eq, ords), false)
+            }
+            _ => {
+                let x: Vec<String> = a.iter().map(|v| self.get(*v)).collect();
+                (self.prim_tagged(op, &x, cl), false)
+            }
+        }
+    }
+
+    fn prim_tagged(&mut self, op: Op, x: &[String], cl: &[Owned]) -> String {
+        match op {
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt => unreachable!("prim handles {op:?}"),
+            Op::NumAdd | Op::NumSub | Op::NumMul | Op::NumDiv | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe | Op::IntToNum => unreachable!("rhs handles {op:?}"),
+            Op::And => {
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {r} = and i64 {}, {}", x[0], x[1]);
+                r
+            }
+            Op::Or => {
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {r} = or i64 {}, {}", x[0], x[1]);
+                r
+            }
+            Op::Not => {
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {r} = xor i64 {}, 2", x[0]);
+                r
+            }
+            Op::OrdStr => {
+                let r = self.rt(STR_CMP, &x[3..]);
+                let lt = self.tmp();
+                let eq = self.tmp();
+                let _ = writeln!(self.body, "  {lt} = icmp slt i64 {r}, 0");
+                let _ = writeln!(self.body, "  {eq} = icmp eq i64 {r}, 0");
+                self.ordering(&lt, &eq, [x[0].clone(), x[1].clone(), x[2].clone()])
+            }
+            Op::SAppend => self.rt(STR_APPEND, x),
+            Op::SEq => self.rt(STR_EQ, x),
+            Op::ShowInt => self.rt(SHOW_INT, x),
+            Op::ShowStr => self.rt(SHOW_STR, x),
+            Op::PureE => self.rt(PURE_E, x),
+            Op::BindE => self.rt(BIND_E, x),
+            Op::UntilE => self.rt(UNTIL_E, x),
+            Op::WhileE => self.rt(WHILE_E, x),
+            Op::ForE => self.rt(FOR_E, x),
+            Op::Log => self.rt(LOG_E, x),
+            Op::ArrMap => self.rt_pad(ARR_MAP, x, cl),
+            Op::ArrBind => self.rt_pad(ARR_BIND, x, cl),
+            Op::ArrConcat => self.rt(ARR_CONCAT, x),
+            Op::ShowArr => self.rt_pad(SHOW_ARR, x, cl),
+            Op::ArrEq => self.rt_pad(ARR_EQ, x, cl),
+            Op::ArrOrd => self.rt_pad(ARR_ORD, x, cl),
+            Op::Serve => self.rt_pad(SERVE, x, cl),
+            Op::Ext(i) => self.rt_pad(RUNTIME.len() + i, x, cl),
+            Op::UserExt(i, _) => self.rt_pad(self.user_base + i, x, cl),
+            Op::Fill(_) => unreachable!("Fill is emitted in prim"),
+            Op::ALen => {
+                let n = self.load_at(&x[0], 8, "i64");
+                let sh = self.tmp();
+                let r = self.tmp();
+                let _ = writeln!(self.body, "  {sh} = shl i64 {n}, 1");
+                let _ = writeln!(self.body, "  {r} = or i64 {sh}, 1");
+                r
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::foreign;
+    use crate::repr;
+
+    fn ext_op(sym_name: &str) -> Op {
+        Op::Ext(foreign::exts().position(|e| e.sym == sym_name).unwrap())
+    }
+
+    #[test]
+    fn emits_valid_llvm_ir_for_raw_loop_statics_and_eh() {
+        let throw_op = ext_op("rt_throw_exception");
+        let ref_new = ext_op("rt_ref_new");
+        let ref_read = ext_op("rt_ref_read");
+        let loop_body = T::Let(
+            12,
+            Rhs::Int(0),
+            bx(T::Let(
+                13,
+                Rhs::Prim(Op::Eq, vec![10, 12]),
+                bx(T::If(
+                    13,
+                    bx(T::Ret(10)),
+                    bx(T::Let(
+                        14,
+                        Rhs::Prim(ref_read, vec![11, 12]),
+                        bx(T::Let(
+                            15,
+                            Rhs::Int(1),
+                            bx(T::Let(
+                                16,
+                                Rhs::Prim(Op::Sub, vec![10, 15]),
+                                bx(T::Tail(Rhs::Call(0, vec![16, 11]))),
+                            )),
+                        )),
+                    )),
+                )),
+            )),
+        );
+        let main_body = T::Let(
+            1,
+            Rhs::Static(0),
+            bx(T::Let(
+                2,
+                Rhs::Int(10),
+                bx(T::Let(
+                    3,
+                    Rhs::Imm(UNIT),
+                    bx(T::Let(
+                        4,
+                        Rhs::Prim(ref_new, vec![2, 3]),
+                        bx(T::Let(
+                            6,
+                            Rhs::Alloc(0, vec![4]),
+                            bx(T::Let(
+                                5,
+                                Rhs::Prim(throw_op, vec![1, 3]),
+                                bx(T::Let(
+                                    7,
+                                    Rhs::Call(0, vec![2, 4]),
+                                    bx(T::Let(
+                                        8,
+                                        Rhs::Alloc(0, vec![6, 7]),
+                                        bx(T::Ret(8)),
+                                    )),
+                                )),
+                            )),
+                        )),
+                    )),
+                )),
+            )),
+        );
+        let prog = Program {
+            funcs: vec![
+                Func { name: "go$cold0".into(), params: vec![10, 11], body: loop_body, closure: false },
+                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false },
+            ],
+            statics: vec![
+                Static::Str(vec![b'h' as u16, b'i' as u16]),
+                Static::Cell(0, vec![SVal::Int(imm(7)), SVal::Ref(0), SVal::Code(0)]),
+            ],
+            ncafs: 1,
+            nvars: 16,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+        };
+        let r = repr::analyze(&prog);
+        let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
+        let prog = Program {
+            funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(),
+            ..prog
+        };
+        let ll = emit(&prog, &rc, true).unwrap();
+        assert!(ll.contains("@pursc_inline_alloc = global i8 1"));
+        assert!(ll.contains("declare i32 @rust_eh_personality(...)"));
+        assert!(ll.contains("landingpad { ptr, i32 }"));
+        assert!(ll.contains("add i32") || ll.contains("sub i32"));
+        assert!(ll.contains("cold noinline"));
+        assert!(ll.contains("@pursc_static0 = internal global"));
+        assert!(ll.contains("ptrtoint (ptr @\"go$cold0\" to i64)"));
+        assert_eq!(ll.matches("declare i64 @\"rt_ref_read\"").count(), 1);
+    }
+}

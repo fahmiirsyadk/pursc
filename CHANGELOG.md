@@ -7,6 +7,13 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.28: optional LLVM backend (--llvm via textual IR + clang -O3)
+
+- **Optional textual LLVM IR backend (`crates/pursc/src/llvm.rs`, `--llvm`):** Emits textual LLVM IR (`emit(p, rc, inline_alloc)`) with full IR/runtime parity with `codegen.rs`, including Perceus RC ops, inline bump-allocator fast path, immortal static literals, unboxed integer loop parameters, range-check fast paths, and landingpad exception handling.
+- **Clang compilation pipeline (`crates/pursc/src/cli.rs`, `crates/pursc/src/main.rs`):** Added `--llvm` CLI flag wired through `PURSC_CLANG` (default `clang`, `-O3 -fPIC -c -x ir`), failing cleanly with a clear error if `clang` is not on `PATH`.
+- **Shared metadata & `rc.rs` fix (`crates/pursc/src/codegen.rs`, `crates/pursc/src/rc.rs`):** Made shared runtime metadata and helpers `pub(crate)` in `codegen.rs`, and restored the missing `rc.rs` lines from `4.27` while preserving `ref_scalar`.
+- **Verification:** Workspace test suite (`37` passed, `0` failed) and `-D warnings` release build pass; emitted `.ll` IR smoke checks on `Records`, `RBTree`, and `Tests` plus Cranelift `--checked` sanity runs on `Tests`, `Records`, and `EffBench` (`live at exit=0`); full `clang -O3` object compilation and benchmarks pending `clang` installation.
+
 ## 4.27: direct tailRecM/tailRec loops, Block constructor deforestation, and scalar Ref tracking
 
 - **Direct `tailRecM` & `tailRec` loops.** `foreign/effect.rs`, `foreign/mod.rs`, and `lower/specialize.rs` lower `monadRecEffect$tailRecM` and saturated `tailRecM`/`tailRec` calls to direct native tail-recursive loops without allocating a mutable `Ref`, closure thunks, or `untilE`, while preserving call-by-value evaluation of non-trivial step functions and initial states.

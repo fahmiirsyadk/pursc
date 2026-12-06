@@ -4,6 +4,7 @@ mod registry {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../registry.rs"));
 }
 mod codegen;
+mod llvm;
 mod eh;
 mod corefn;
 mod foreign;
@@ -21,7 +22,7 @@ mod pkg;
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
-const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--debug] [--dump-ir] [--time] [--list-missing]";
+const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--debug] [--llvm] [--dump-ir] [--time] [--list-missing]";
 
 fn include_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![];
@@ -41,7 +42,7 @@ fn include_dirs() -> Vec<PathBuf> {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first().filter(|c| cli::COMMANDS.contains(&c.as_str())) { return cli::run(cmd, &args[1..]) }
-    let (mut out, mut input, mut ffi_paths, mut checked, mut dump_ir, mut time, mut list, mut debug) = (None, None, vec![], false, false, false, false, false);
+    let (mut out, mut input, mut ffi_paths, mut checked, mut dump_ir, mut time, mut list, mut debug, mut use_llvm) = (None, None, vec![], false, false, false, false, false, false);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -49,6 +50,7 @@ fn main() -> Result<()> {
             "--ffi" => ffi_paths.push(PathBuf::from(it.next().context(USAGE)?)),
             "--checked" => checked = true,
             "--debug" => debug = true,
+            "--llvm" => use_llvm = true,
             "--dump-ir" => dump_ir = true,
             "--time" => time = true,
             "--list-missing" => list = true,
@@ -83,11 +85,34 @@ fn main() -> Result<()> {
         for f in &prog.funcs { eprintln!("fn {}({:?}) =\n{:#?}\n", f.name, f.params, f.body); }
     }
     let t1 = Instant::now();
-    let obj = codegen::emit(&prog, &rc, !checked)?;
-    let t2 = Instant::now();
-
     let obj_path = PathBuf::from(format!("{out}.o"));
-    std::fs::write(&obj_path, obj)?;
+    if use_llvm {
+        let ir = llvm::emit(&prog, &rc, !checked)?;
+        let ll_path = PathBuf::from(format!("{out}.ll"));
+        std::fs::write(&ll_path, ir)?;
+        let clang = std::env::var("PURSC_CLANG").unwrap_or_else(|_| "clang".into());
+        let st = match Command::new(&clang)
+            .args(["-O3", "-fPIC", "-c", "-x", "ir"])
+            .arg(&ll_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .status()
+        {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                bail!("--llvm requires clang on PATH (install clang or set PURSC_CLANG)");
+            }
+            Err(e) => return Err(e).context("running clang for --llvm"),
+        };
+        if !st.success() {
+            bail!("clang failed compiling {} (kept for inspection)", ll_path.display());
+        }
+        let _ = std::fs::remove_file(&ll_path);
+    } else {
+        let obj = codegen::emit(&prog, &rc, !checked)?;
+        std::fs::write(&obj_path, obj)?;
+    }
+    let t2 = Instant::now();
     let cc = std::env::var("CC").unwrap_or("cc".into());
     let inc_dirs = include_dirs();
     let mut user_inputs = vec![];

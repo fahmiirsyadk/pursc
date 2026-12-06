@@ -20,11 +20,11 @@ use std::collections::{HashMap, HashSet};
 /// each name is a const holding the symbol's index in `RUNTIME` (which is also its index in the declared functions).
 macro_rules! runtime {
     ($($name:ident = $sym:literal, $arity:expr;)*) => {
-        const RUNTIME: &[(&str, usize)] = &[$(($sym, $arity)),*];
+        pub(crate) const RUNTIME: &[(&str, usize)] = &[$(($sym, $arity)),*];
         runtime!(@index 0usize; $($name)*);
     };
     (@index $i:expr; $name:ident $($rest:ident)*) => {
-        const $name: usize = $i;
+        pub(crate) const $name: usize = $i;
         runtime!(@index $i + 1; $($rest)*);
     };
     (@index $i:expr;) => {};
@@ -60,11 +60,22 @@ runtime! {
     CANDIDATE = "rt_cycle_store", 2;
 }
 /// Entries of the record slot hints (see `field_slot`).
-const HINTS: usize = 4096;
+pub(crate) const HINTS: usize = 4096;
 /// Reference count of static cells (see the runtime): high enough that it never comes down to 1.
-const IMMORTAL_RC: u64 = 1 << 30;
+pub(crate) const IMMORTAL_RC: u64 = 1 << 30;
 
-fn header(rc: u64, tag: u16, n: usize) -> u64 { rc | (tag as u64) << 32 | (n as u64 & 0xFFFF) << 48 }
+pub(crate) fn header(rc: u64, tag: u16, n: usize) -> u64 { rc | (tag as u64) << 32 | (n as u64 & 0xFFFF) << 48 }
+
+pub(crate) fn static_str_bytes(s: &[u16]) -> Vec<u8> {
+    let wide = s.iter().any(|&c| c > 255);
+    let data: Vec<u8> = if wide { s.iter().flat_map(|c| c.to_le_bytes()).collect() } else { s.iter().map(|&c| c as u8).collect() };
+    let mut v = header(IMMORTAL_RC, if wide { WSTR } else { STR }, 2 + data.len().div_ceil(8)).to_le_bytes().to_vec();
+    v.extend((s.len() as u64).to_le_bytes());
+    v.extend((s.len() as u64).to_le_bytes());
+    v.extend(&data);
+    v.resize(24 + 8 * data.len().div_ceil(8), 0);
+    v
+}
 
 /// `inline_alloc`: pop/push the runtime free lists in generated code (fast). Off routes every
 /// allocation and free through the runtime, which keeps exact counts for leak checking.
@@ -97,16 +108,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let mut d = DataDescription::new();
         d.set_align(8);
         let bytes = match st {
-            Static::Str(s) => {
-                let wide = s.iter().any(|&c| c > 255);
-                let data: Vec<u8> = if wide { s.iter().flat_map(|c| c.to_le_bytes()).collect() } else { s.iter().map(|&c| c as u8).collect() };
-                let mut v = header(IMMORTAL_RC, if wide { WSTR } else { STR }, 2 + data.len().div_ceil(8)).to_le_bytes().to_vec();
-                v.extend((s.len() as u64).to_le_bytes());
-                v.extend((s.len() as u64).to_le_bytes());
-                v.extend(&data);
-                v.resize(24 + 8 * data.len().div_ceil(8), 0);
-                v
-            }
+            Static::Str(s) => static_str_bytes(s),
             Static::Cell(tag, ws) => {
                 let mut v = header(IMMORTAL_RC, *tag, ws.len()).to_le_bytes().to_vec();
                 for (k, w) in ws.iter().enumerate() {
@@ -254,7 +256,7 @@ struct Cg<'a, 'p> {
     allocs: HashMap<V, Vec<V>>,
 }
 
-fn is_cold_tail(mut t: &T, funcs: &[Func]) -> bool {
+pub(crate) fn is_cold_tail(mut t: &T, funcs: &[Func]) -> bool {
     loop {
         match t {
             T::Cell(_, _, _, b) | T::Drop(_, b) => t = b,
@@ -264,7 +266,7 @@ fn is_cold_tail(mut t: &T, funcs: &[Func]) -> bool {
     }
 }
 
-fn collect_allocs(t: &T, out: &mut HashMap<V, Vec<V>>) {
+pub(crate) fn collect_allocs(t: &T, out: &mut HashMap<V, Vec<V>>) {
     match t {
         T::Let(v, Rhs::Alloc(_, fs) | Rhs::AllocAt(_, _, fs), b) => { out.insert(*v, fs.clone()); collect_allocs(b, out) }
         T::Let(_, Rhs::Block(bt), b) => { collect_allocs(bt, out); collect_allocs(b, out) }
@@ -275,7 +277,7 @@ fn collect_allocs(t: &T, out: &mut HashMap<V, Vec<V>>) {
     }
 }
 
-fn collect_const_ints(t: &T, out: &mut HashMap<V, i64>) {
+pub(crate) fn collect_const_ints(t: &T, out: &mut HashMap<V, i64>) {
     match t {
         T::Let(v, Rhs::Int(n), b) => {
             out.insert(*v, *n);
@@ -635,9 +637,7 @@ impl Cg<'_, '_> {
     }
 
     fn known_rec_offset(&self, r: V, label: i64) -> Option<i32> {
-        let &sid = self.rc.rec_shape.get(&r)?;
-        let idx = self.rc.rec_shapes[sid].binary_search(&label).ok()?;
-        Some(16 * (idx as i32 + 1))
+        known_rec_offset(self.rc, r, label)
     }
 
     /// Address of the value of field `label` in record `r`. The slot where this label was last found
@@ -963,56 +963,11 @@ impl Cg<'_, '_> {
     }
 
     fn as_int_const_cmp(&self, op: Op, a: &[V]) -> Option<(V, Op, i32)> {
-        let flip = |op| match op {
-            Op::Lt => Op::Gt,
-            Op::Le => Op::Ge,
-            Op::Gt => Op::Lt,
-            Op::Ge => Op::Le,
-            other => other,
-        };
-        if !matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) { return None }
-        if self.rc.raw.contains(&a[0]) {
-            if let Some(&k) = self.const_ints.get(&a[1]) {
-                return i32::try_from(k).ok().map(|k32| (a[0], op, k32));
-            }
-        }
-        if self.rc.raw.contains(&a[1]) {
-            if let Some(&k) = self.const_ints.get(&a[0]) {
-                return i32::try_from(k).ok().map(|k32| (a[1], flip(op), k32));
-            }
-        }
-        None
+        find_int_const_cmp(self.rc, &self.const_ints, op, a)
     }
 
     fn as_range_cmp(&self, op: Op, a: &[V]) -> Option<(V, i32, u32, bool)> {
-        let &(x0, op0, k0) = self.int_cmps.get(&a[0])?;
-        let &(x1, op1, k1) = self.int_cmps.get(&a[1])?;
-        if x0 != x1 { return None }
-        let (lo, hi, outside) = match op {
-            Op::Or => {
-                let lower = |o, k: i32| match o { Op::Lt => Some(k), Op::Le => k.checked_add(1), _ => None };
-                let upper = |o, k: i32| match o { Op::Gt => Some(k), Op::Ge => k.checked_sub(1), _ => None };
-                let (lo, hi) = match (lower(op0, k0), upper(op1, k1)) {
-                    (Some(l), Some(h)) => (l, h),
-                    _ => (lower(op1, k1)?, upper(op0, k0)?),
-                };
-                (lo, hi, true)
-            }
-            Op::And => {
-                let lower = |o, k: i32| match o { Op::Ge => Some(k), Op::Gt => k.checked_add(1), _ => None };
-                let upper = |o, k: i32| match o { Op::Le => Some(k), Op::Lt => k.checked_sub(1), _ => None };
-                let (lo, hi) = match (lower(op0, k0), upper(op1, k1)) {
-                    (Some(l), Some(h)) => (l, h),
-                    _ => (lower(op1, k1)?, upper(op0, k0)?),
-                };
-                (lo, hi, false)
-            }
-            _ => return None,
-        };
-        if lo > hi || lo == i32::MIN { return None }
-        let span = (hi as i64 - lo as i64) as u64;
-        if span > i32::MAX as u64 { return None }
-        Some((x0, lo, span as u32, outside))
+        find_range_cmp(&self.int_cmps, op, a)
     }
 
     fn emit_int_const_cmp(&mut self, x: V, op: Op, k: i32) -> Value {
@@ -1219,6 +1174,65 @@ impl Cg<'_, '_> {
             }
         }
     }
+}
+
+pub(crate) fn known_rec_offset(rc: &Rc, r: V, label: i64) -> Option<i32> {
+    let &sid = rc.rec_shape.get(&r)?;
+    let idx = rc.rec_shapes[sid].binary_search(&label).ok()?;
+    Some(16 * (idx as i32 + 1))
+}
+
+pub(crate) fn find_int_const_cmp(rc: &Rc, const_ints: &HashMap<V, i64>, op: Op, a: &[V]) -> Option<(V, Op, i32)> {
+    let flip = |op| match op {
+        Op::Lt => Op::Gt,
+        Op::Le => Op::Ge,
+        Op::Gt => Op::Lt,
+        Op::Ge => Op::Le,
+        other => other,
+    };
+    if !matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) { return None }
+    if rc.raw.contains(&a[0]) {
+        if let Some(&k) = const_ints.get(&a[1]) {
+            return i32::try_from(k).ok().map(|k32| (a[0], op, k32));
+        }
+    }
+    if rc.raw.contains(&a[1]) {
+        if let Some(&k) = const_ints.get(&a[0]) {
+            return i32::try_from(k).ok().map(|k32| (a[1], flip(op), k32));
+        }
+    }
+    None
+}
+
+pub(crate) fn find_range_cmp(int_cmps: &HashMap<V, (V, Op, i32)>, op: Op, a: &[V]) -> Option<(V, i32, u32, bool)> {
+    let &(x0, op0, k0) = int_cmps.get(&a[0])?;
+    let &(x1, op1, k1) = int_cmps.get(&a[1])?;
+    if x0 != x1 { return None }
+    let (lo, hi, outside) = match op {
+        Op::Or => {
+            let lower = |o, k: i32| match o { Op::Lt => Some(k), Op::Le => k.checked_add(1), _ => None };
+            let upper = |o, k: i32| match o { Op::Gt => Some(k), Op::Ge => k.checked_sub(1), _ => None };
+            let (lo, hi) = match (lower(op0, k0), upper(op1, k1)) {
+                (Some(l), Some(h)) => (l, h),
+                _ => (lower(op1, k1)?, upper(op0, k0)?),
+            };
+            (lo, hi, true)
+        }
+        Op::And => {
+            let lower = |o, k: i32| match o { Op::Ge => Some(k), Op::Gt => k.checked_add(1), _ => None };
+            let upper = |o, k: i32| match o { Op::Le => Some(k), Op::Lt => k.checked_sub(1), _ => None };
+            let (lo, hi) = match (lower(op0, k0), upper(op1, k1)) {
+                (Some(l), Some(h)) => (l, h),
+                _ => (lower(op1, k1)?, upper(op0, k0)?),
+            };
+            (lo, hi, false)
+        }
+        _ => return None,
+    };
+    if lo > hi || lo == i32::MIN { return None }
+    let span = (hi as i64 - lo as i64) as u64;
+    if span > i32::MAX as u64 { return None }
+    Some((x0, lo, span as u32, outside))
 }
 
 #[cfg(test)]
