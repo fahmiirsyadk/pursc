@@ -1069,20 +1069,30 @@ impl Cg<'_, '_> {
             Op::Ext(i) if foreign::ext(i).sym == "rt_ref_read" => {
                 let r = self.get(a[0]);
                 let v = self.b.ins().load(I64, F, r, 8);
-                self.inc(v);
+                if !self.rc.ref_scalar.contains(&a[0]) { self.inc(v); }
                 (v, false)
             }
-            Op::Ext(i) if foreign::ext(i).sym == "rt_ref_write" => {
+            Op::Ext(i) if matches!(foreign::ext(i).sym, "rt_ref_write" | "rt_st_write") => {
+                let is_st = foreign::ext(i).sym == "rt_st_write";
                 let (v, r) = (self.get(a[0]), self.get(a[1]));
                 let scalar = self.scalar(a[0]);
-                if !scalar { self.inc(v); }
-                let old = self.b.ins().load(I64, F, r, 8);
-                self.b.ins().store(F, v, r, 8);
-                self.dec(old);
-                if !scalar && !self.allocs.get(&a[0]).is_some_and(|fs| fs.iter().all(|f| self.scalar(*f))) {
-                    self.if_ptr(v, |s| { s.rt(CANDIDATE, &[r, v]); });
+                if self.rc.ref_scalar.contains(&a[1]) {
+                    self.b.ins().store(F, v, r, 8);
+                } else {
+                    if !scalar { self.inc(v); }
+                    let old = self.b.ins().load(I64, F, r, 8);
+                    self.b.ins().store(F, v, r, 8);
+                    self.dec(old);
+                    if !scalar && !self.allocs.get(&a[0]).is_some_and(|fs| fs.iter().all(|f| self.scalar(*f))) {
+                        self.if_ptr(v, |s| { s.rt(CANDIDATE, &[r, v]); });
+                    }
                 }
-                (self.b.ins().iconst(I64, UNIT), false)
+                if is_st {
+                    if !scalar { self.inc(v); }
+                    (v, false)
+                } else {
+                    (self.b.ins().iconst(I64, UNIT), false)
+                }
             }
             Op::Add | Op::Sub | Op::Mul => {
                 let (x, y) = (self.rw(a[0]), self.rw(a[1]));

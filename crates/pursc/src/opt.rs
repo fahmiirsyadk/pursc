@@ -8,7 +8,7 @@ use crate::ir::*;
 use std::collections::{HashMap, HashSet};
 
 const TINY_JOIN_NODES: usize = 6;
-const MAX_ITERS: usize = 3;
+const MAX_ITERS: usize = 4;
 
 pub fn optimize(mut prog: Program) -> Program {
     let mut nvars = prog.nvars;
@@ -308,29 +308,62 @@ fn ret_count(t: &T) -> usize {
     }
 }
 
-fn replace_rets(t: T, v: V, cont: &T, base_map: &HashMap<V, V>, nvars: &mut V) -> T {
+fn block_ctor_exits(t: &T, local_ctors: &mut HashSet<V>) -> Option<(usize, bool)> {
+    match t {
+        T::Let(lv, Rhs::Alloc(tag, _), b) if *tag != REC => {
+            local_ctors.insert(*lv);
+            block_ctor_exits(b, local_ctors)
+        }
+        T::Let(lv, Rhs::Imm(_), b) => {
+            local_ctors.insert(*lv);
+            block_ctor_exits(b, local_ctors)
+        }
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => {
+            block_ctor_exits(b, local_ctors)
+        }
+        T::Ret(w) => Some((1, local_ctors.contains(w))),
+        T::Tail(Rhs::Alloc(tag, _)) if *tag != REC => Some((1, true)),
+        T::Tail(Rhs::Imm(_)) => Some((1, true)),
+        T::Tail(_) | T::Join(..) | T::Jump(_) => None,
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) => {
+            let (na, ca) = block_ctor_exits(a, local_ctors)?;
+            let (nb, cb) = block_ctor_exits(b, local_ctors)?;
+            Some((na + nb, ca || cb))
+        }
+        T::Fail => Some((0, false)),
+    }
+}
+
+fn push_cont_to_exits(t: T, v: V, cont: &T, base_map: &HashMap<V, V>, nvars: &mut V) -> T {
     match t {
         T::Ret(w) => {
             let mut map = base_map.clone();
             map.insert(v, w);
             clone_alpha(cont, &mut map, nvars)
         }
-        T::Let(x, r, b) => T::Let(x, r, bx(replace_rets(*b, v, cont, base_map, nvars))),
-        T::Dup(x, b) => T::Dup(x, bx(replace_rets(*b, v, cont, base_map, nvars))),
-        T::Drop(x, b) => T::Drop(x, bx(replace_rets(*b, v, cont, base_map, nvars))),
-        T::Cell(x, tag, nf, b) => T::Cell(x, tag, nf, bx(replace_rets(*b, v, cont, base_map, nvars))),
+        T::Tail(r) => {
+            *nvars += 1;
+            let w = *nvars;
+            let mut map = base_map.clone();
+            map.insert(v, w);
+            T::Let(w, r, bx(clone_alpha(cont, &mut map, nvars)))
+        }
+        T::Let(x, r, b) => T::Let(x, r, bx(push_cont_to_exits(*b, v, cont, base_map, nvars))),
+        T::Dup(x, b) => T::Dup(x, bx(push_cont_to_exits(*b, v, cont, base_map, nvars))),
+        T::Drop(x, b) => T::Drop(x, bx(push_cont_to_exits(*b, v, cont, base_map, nvars))),
+        T::Cell(x, tag, nf, b) => T::Cell(x, tag, nf, bx(push_cont_to_exits(*b, v, cont, base_map, nvars))),
         T::If(c, a, b) => T::If(
             c,
-            bx(replace_rets(*a, v, cont, base_map, nvars)),
-            bx(replace_rets(*b, v, cont, base_map, nvars)),
+            bx(push_cont_to_exits(*a, v, cont, base_map, nvars)),
+            bx(push_cont_to_exits(*b, v, cont, base_map, nvars)),
         ),
         T::IsCtor(x, tag, nf, sole, a, b) => T::IsCtor(
             x,
             tag,
             nf,
             sole,
-            bx(replace_rets(*a, v, cont, base_map, nvars)),
-            bx(replace_rets(*b, v, cont, base_map, nvars)),
+            bx(push_cont_to_exits(*a, v, cont, base_map, nvars)),
+            bx(push_cont_to_exits(*b, v, cont, base_map, nvars)),
         ),
         other => other,
     }
@@ -461,7 +494,20 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
                             {
                                 let base_map: HashMap<V, V> =
                                     st.subst.keys().filter(|&&k| k != v).map(|&k| (k, st.sub(k))).collect();
-                                return replace_rets(inner2, v, &body, &base_map, nvars);
+                                return push_cont_to_exits(inner2, v, &body, &base_map, nvars);
+                            }
+                            if matches!(&*body, T::IsCtor(x, ..) if st.sub(*x) == v)
+                                && node_count(&body) <= 28
+                                && !has_join(&body)
+                                && !has_join(&inner2)
+                            {
+                                if let Some((n, true)) = block_ctor_exits(&inner2, &mut HashSet::new()) {
+                                    if (1..=8).contains(&n) {
+                                        let base_map: HashMap<V, V> =
+                                            st.subst.keys().filter(|&&k| k != v).map(|&k| (k, st.sub(k))).collect();
+                                        return push_cont_to_exits(inner2, v, &body, &base_map, nvars);
+                                    }
+                                }
                             }
                             Rhs::Block(bx(inner2))
                         }
@@ -578,6 +624,9 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
                         let mut sb = st.clone();
                         return T::Let(cv, Rhs::Prim(op, vec![lhs, rhs]), bx(T::If(cv, bx(simp(*a, &mut sa, nvars)), bx(simp(*b, &mut sb, nvars)))));
                     }
+                }
+                if let Some(&val) = st.imm.get(&x) {
+                    return simp(if val == imm(tag as i64) { *a } else { *b }, st, nvars);
                 }
             }
             if let Some(&(t, _)) = st.ctor.get(&x) {
@@ -826,6 +875,37 @@ mod tests {
         let out = optimize(prog_of(body, 10));
         let s = format!("{:?}", out.funcs[0].body);
         assert!(s.contains("Print(2)"), "Continuation after tail-exiting Block must be preserved: {s}");
+    }
+
+    #[test]
+    fn deforests_ctor_allocated_inside_block() {
+        let blk = T::If(
+            1,
+            bx(T::Tail(Rhs::Alloc(1, vec![2]))),
+            bx(T::Let(
+                10,
+                Rhs::Int(99),
+                bx(T::Tail(Rhs::Alloc(0, vec![10]))),
+            )),
+        );
+        let cont = T::IsCtor(
+            11,
+            0,
+            1,
+            false,
+            bx(T::Let(12, Rhs::Field(11, 0, Some((0, 1))), bx(T::Tail(Rhs::Call(0, vec![1, 12]))))),
+            bx(T::Let(
+                13,
+                Rhs::Field(11, 0, Some((1, 1))),
+                bx(T::Cell(11, 1, 1, bx(T::Ret(13)))),
+            )),
+        );
+        let body = T::Let(11, Rhs::Block(bx(blk)), bx(cont));
+        let out = optimize(prog_of(body, 13));
+        let s = format!("{:?}", out.funcs[0].body);
+        assert!(!s.contains("Alloc("), "Short-lived constructors should be deforested: {s}");
+        assert!(!s.contains("IsCtor("), "IsCtor on known Block allocations should fold: {s}");
+        assert!(s.contains("Call(0, [1, 10])") && s.contains("Ret(2)"), "Payload vars should flow directly: {s}");
     }
 }
 

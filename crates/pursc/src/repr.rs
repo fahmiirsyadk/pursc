@@ -15,6 +15,8 @@ pub struct Repr {
     pub rec_scalar: HashSet<i64>,
     pub rec_shapes: Vec<Vec<i64>>,
     pub rec_shape: HashMap<V, usize>,
+    /// `Ref`/`STRef` variables whose slot only ever holds scalar values (never heap pointers).
+    pub ref_scalar: HashSet<V>,
     /// Scalar Number variables: they hold the f64 bits, never a boxed cell (see `analyze`).
     pub num_raw: HashSet<V>,
     pub ret_num: Vec<bool>,
@@ -23,7 +25,7 @@ pub struct Repr {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Key { Var(V), Ret(usize), Fld(u16, u16, u16), RecFld(i64) }
+enum Key { Var(V), Ret(usize), Fld(u16, u16, u16), RecFld(i64), RefVal(V), RefRet(usize) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape { Unset, One(usize), Top }
@@ -142,9 +144,13 @@ pub fn analyze(p: &Program) -> Repr {
             if f.closure {
                 g.pointer_src(Key::Var(v));
                 g.shape_top(Key::Var(v));
+                g.poison_ref(v);
             }
         }
-        if f.closure { g.imm_src(Key::Ret(i)) }
+        if f.closure {
+            g.imm_src(Key::Ret(i));
+            g.pointer_src(Key::RefRet(i));
+        }
         g.walk(&f.body, Key::Ret(i), p);
     }
     for f in &p.funcs { scan_uses(&f.body, &mut g) }
@@ -188,7 +194,8 @@ pub fn analyze(p: &Program) -> Repr {
             }
             Key::Fld(t, n, f) => { if !pointer[i] { r.fields.insert((t, n, f)); } }
             Key::RecFld(l) => { if !pointer[i] { r.rec_scalar.insert(l); } }
-            Key::Ret(_) => {}
+            Key::RefVal(v) => { if !pointer[i] { r.ref_scalar.insert(v); } }
+            Key::Ret(_) | Key::RefRet(_) => {}
         }
     }
     r
@@ -243,6 +250,29 @@ impl Graph {
         let f = self.id(from);
         let t = self.id(to);
         self.succ[f].push(t);
+    }
+
+    fn ref_key(k: Key) -> Option<Key> {
+        match k {
+            Key::Var(v) => Some(Key::RefVal(v)),
+            Key::Ret(f) => Some(Key::RefRet(f)),
+            _ => None,
+        }
+    }
+
+    fn ref_alias(&mut self, a: Key, b: Key) {
+        self.edge(a, b);
+        self.edge(b, a);
+    }
+
+    fn poison_ref(&mut self, v: V) {
+        self.pointer_src(Key::RefVal(v));
+    }
+
+    fn poison_ref_key(&mut self, dest: Key) {
+        if let Some(rk) = Self::ref_key(dest) {
+            self.pointer_src(rk);
+        }
     }
 
     fn shape_edge(&mut self, from: Key, to: Key) {
@@ -321,7 +351,12 @@ impl Graph {
     fn walk(&mut self, t: &T, dest: Key, p: &Program) {
         match t {
             T::Let(v, r, b) => { self.rhs(r, Key::Var(*v), p); self.walk(b, dest, p) }
-            T::Ret(x) => self.edge_both(Key::Var(*x), dest),
+            T::Ret(x) => {
+                self.edge_both(Key::Var(*x), dest);
+                if let Some(rk) = Self::ref_key(dest) {
+                    self.ref_alias(Key::RefVal(*x), rk);
+                }
+            }
             T::Tail(r) => self.rhs(r, dest, p),
             T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { self.walk(a, dest, p); self.walk(b, dest, p) }
             T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => self.walk(b, dest, p),
@@ -332,14 +367,55 @@ impl Graph {
     fn rhs(&mut self, r: &Rhs, dest: Key, p: &Program) {
         match r {
             Rhs::Imm(_) | Rhs::Print(_) | Rhs::SetGlobal(..) => {
+                match r {
+                    Rhs::Print(x) | Rhs::SetGlobal(_, x) => self.poison_ref(*x),
+                    _ => {}
+                }
                 self.imm_src(dest);
                 self.shape_top(dest);
+                self.poison_ref_key(dest);
             }
             Rhs::Int(_) => {
                 self.int_src(dest);
                 self.shape_top(dest);
+                self.poison_ref_key(dest);
+            }
+            Rhs::Prim(Op::Ext(i), a) if crate::foreign::ext(*i).sym == "rt_ref_new" => {
+                self.pointer_src(dest);
+                self.shape_top(dest);
+                self.poison_ref(a[0]);
+                if let Some(rk) = Self::ref_key(dest) {
+                    self.edge(Key::Var(a[0]), rk);
+                }
+            }
+            Rhs::Prim(Op::Ext(i), a) if crate::foreign::ext(*i).sym == "rt_ref_read" => {
+                self.edge(Key::RefVal(a[0]), dest);
+                let di = self.id(dest);
+                self.bads.push(di);
+                self.shape_top(dest);
+                self.poison_ref(a[1]);
+                self.poison_ref_key(dest);
+            }
+            Rhs::Prim(Op::Ext(i), a) if crate::foreign::ext(*i).sym == "rt_ref_write" => {
+                self.imm_src(dest);
+                self.shape_top(dest);
+                self.edge(Key::Var(a[0]), Key::RefVal(a[1]));
+                self.poison_ref(a[0]);
+                self.poison_ref(a[2]);
+                self.poison_ref_key(dest);
+            }
+            Rhs::Prim(Op::Ext(i), a) if crate::foreign::ext(*i).sym == "rt_st_write" => {
+                self.edge_both(Key::Var(a[0]), dest);
+                let di = self.id(dest);
+                self.bads.push(di);
+                self.shape_top(dest);
+                self.edge(Key::Var(a[0]), Key::RefVal(a[1]));
+                self.poison_ref(a[0]);
+                self.poison_ref(a[2]);
+                self.poison_ref_key(dest);
             }
             Rhs::Prim(op, a) => {
+                for &x in a { self.poison_ref(x); }
                 match op {
                     Op::Max | Op::Min if !op.allocates() => {
                         for x in a { self.edge(Key::Var(*x), dest) }
@@ -357,13 +433,22 @@ impl Graph {
                     }
                 }
                 self.shape_top(dest);
+                self.poison_ref_key(dest);
             }
             Rhs::Call(f, a) => {
-                for (x, q) in a.iter().zip(&p.funcs[*f].params) { self.edge_both(Key::Var(*x), Key::Var(*q)) }
+                for (x, q) in a.iter().zip(&p.funcs[*f].params) {
+                    self.edge_both(Key::Var(*x), Key::Var(*q));
+                    self.ref_alias(Key::RefVal(*x), Key::RefVal(*q));
+                }
                 self.edge_both(Key::Ret(*f), dest);
+                if let Some(rk) = Self::ref_key(dest) {
+                    self.ref_alias(Key::RefRet(*f), rk);
+                }
             }
             Rhs::Alloc(tag, a) => {
                 self.pointer_src(dest);
+                self.poison_ref_key(dest);
+                for &x in a { self.poison_ref(x); }
                 if *tag == REC {
                     if a.len() % 2 == 0 && a.chunks_exact(2).all(|c| self.imm_vals.contains_key(&c[0])) {
                         let mut labels = Vec::with_capacity(a.len() / 2);
@@ -389,25 +474,35 @@ impl Graph {
                     self.shape_top(dest);
                 }
             }
-            Rhs::Field(_, i, Some((tag, nf))) if *tag < RESERVED => {
+            Rhs::Field(x, i, Some((tag, nf))) if *tag < RESERVED => {
+                self.poison_ref(*x);
+                self.poison_ref_key(dest);
                 self.edge_both(Key::Fld(*tag, *nf, *i), dest);
                 self.imm_src(dest);
             }
-            Rhs::Select(_, k) => {
+            Rhs::Select(x, k) => {
+                self.poison_ref(*x);
+                self.poison_ref_key(dest);
                 self.edge_both(Key::RecFld(*k), dest);
                 let di = self.id(dest);
                 self.bads.push(di);
             }
             Rhs::Copy(r) => {
+                self.poison_ref(*r);
+                self.poison_ref_key(dest);
                 self.shape_edge(Key::Var(*r), dest);
                 self.pointer_src(dest);
             }
             Rhs::Set(r, k, v) => {
+                self.poison_ref(*r);
+                self.poison_ref(*v);
+                self.poison_ref_key(dest);
                 self.edge_both(Key::Var(*v), Key::RecFld(*k));
                 self.shape_edge(Key::Var(*r), dest);
                 self.pointer_src(dest);
             }
             Rhs::Static(si) => {
+                self.poison_ref_key(dest);
                 if num_static(p, *si).is_some() { self.num_root_src(dest) } else { self.pointer_src(dest) }
                 if let Some(sid) = self.static_shapes[*si] {
                     self.shape_one(dest, sid);
@@ -416,9 +511,25 @@ impl Graph {
                 }
             }
             Rhs::Block(t) => self.walk(t, dest, p),
-            _ => {
+            other => {
+                match other {
+                    Rhs::Clo(_, a) => for &x in a { self.poison_ref(x); },
+                    Rhs::AllocAt(t, _, a) => {
+                        self.poison_ref(*t);
+                        for &x in a { self.poison_ref(x); }
+                    }
+                    Rhs::Apply(f, x) => { self.poison_ref(*f); self.poison_ref(*x); }
+                    Rhs::Field(x, ..) | Rhs::FreeToken(x) => self.poison_ref(*x),
+                    Rhs::DropSpec { x, kept, .. } => {
+                        self.poison_ref(*x);
+                        for &(v, _) in kept { self.poison_ref(v); }
+                    }
+                    Rhs::Global(_) => {}
+                    _ => {}
+                }
                 self.pointer_src(dest);
                 self.shape_top(dest);
+                self.poison_ref_key(dest);
             }
         }
     }
@@ -459,5 +570,124 @@ fn scan_rhs(r: &Rhs, g: &mut Graph) {
             g.forbidden.insert(*x);
             g.forbidden.extend(kept.iter().map(|(v, _)| *v));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::foreign;
+
+    fn ext_idx(sym: &str) -> Op {
+        Op::Ext(foreign::exts().position(|e| e.sym == sym).unwrap())
+    }
+
+    #[test]
+    fn tracks_scalar_ref_and_raw_int_reads_across_calls() {
+        let ref_new = ext_idx("rt_ref_new");
+        let ref_read = ext_idx("rt_ref_read");
+        let ref_write = ext_idx("rt_ref_write");
+        let go_body = T::Let(
+            12,
+            Rhs::Prim(ref_read, vec![10, 11]),
+            bx(T::Let(
+                13,
+                Rhs::Int(1),
+                bx(T::Let(
+                    14,
+                    Rhs::Prim(Op::Add, vec![12, 13]),
+                    bx(T::Let(15, Rhs::Prim(ref_write, vec![14, 10, 11]), bx(T::Ret(12)))),
+                )),
+            )),
+        );
+        let main_body = T::Let(
+            1,
+            Rhs::Int(0),
+            bx(T::Let(
+                2,
+                Rhs::Imm(UNIT),
+                bx(T::Let(
+                    3,
+                    Rhs::Prim(ref_new, vec![1, 2]),
+                    bx(T::Tail(Rhs::Call(0, vec![3, 2]))),
+                )),
+            )),
+        );
+        let prog = Program {
+            funcs: vec![
+                Func { name: "go".into(), params: vec![10, 11], body: go_body, closure: false },
+                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false },
+            ],
+            statics: vec![],
+            ncafs: 0,
+            nvars: 15,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+        };
+        let r = analyze(&prog);
+        assert!(r.ref_scalar.contains(&3) && r.ref_scalar.contains(&10));
+        assert!(r.raw.contains(&12));
+    }
+
+    #[test]
+    fn poisons_ref_on_heap_write_or_closure_capture() {
+        let ref_new = ext_idx("rt_ref_new");
+        let ref_read = ext_idx("rt_ref_read");
+        let ref_write = ext_idx("rt_ref_write");
+        let write_body = T::Let(
+            20,
+            Rhs::Int(5),
+            bx(T::Let(
+                21,
+                Rhs::Alloc(0, vec![20]),
+                bx(T::Tail(Rhs::Prim(ref_write, vec![21, 10, 11]))),
+            )),
+        );
+        let clo_body = T::Let(1, Rhs::Int(0), bx(T::Ret(1)));
+        let main_body = T::Let(
+            1,
+            Rhs::Int(0),
+            bx(T::Let(
+                2,
+                Rhs::Imm(UNIT),
+                bx(T::Let(
+                    3,
+                    Rhs::Prim(ref_new.clone(), vec![1, 2]),
+                    bx(T::Let(
+                        4,
+                        Rhs::Prim(ref_new, vec![1, 2]),
+                        bx(T::Let(
+                            5,
+                            Rhs::Call(0, vec![3, 2]),
+                            bx(T::Let(
+                                6,
+                                Rhs::Prim(ref_read, vec![3, 2]),
+                                bx(T::Tail(Rhs::Clo(1, vec![4]))),
+                            )),
+                        )),
+                    )),
+                )),
+            )),
+        );
+        let prog = Program {
+            funcs: vec![
+                Func { name: "wr".into(), params: vec![10, 11], body: write_body, closure: false },
+                Func { name: "clo".into(), params: vec![30], body: clo_body, closure: true },
+                Func { name: "pursc_main".into(), params: vec![], body: main_body, closure: false },
+            ],
+            statics: vec![],
+            ncafs: 0,
+            nvars: 30,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+        };
+        let r = analyze(&prog);
+        assert!(!r.ref_scalar.contains(&3) && !r.ref_scalar.contains(&10));
+        assert!(!r.ref_scalar.contains(&4));
+        assert!(!r.raw.contains(&6));
     }
 }

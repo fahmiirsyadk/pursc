@@ -71,7 +71,7 @@ pub fn lookup(k: &str) -> Option<Fx> {
 pub fn shim(k: &str) -> Option<Ex> { core::shim(k).or_else(|| number::shim(k)).or_else(|| array::shim(k)).or_else(|| string::shim(k)).or_else(|| effect::shim(k)).or_else(|| json::shim(k)) }
 
 /// A library function whose body is a coercion that is wrong for this runtime, replaced by a runtime import.
-pub fn rebind(k: &str) -> Option<Ex> { object::rebind(k) }
+pub fn rebind(k: &str) -> Option<Ex> { object::rebind(k).or_else(|| effect::rebind(k)) }
 
 #[cfg(test)]
 mod tests {

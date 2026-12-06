@@ -3,7 +3,7 @@
 //! runtime op runs when that closure is applied to `unit`. The uncurried wrappers and the shims over these ops are
 //! expressions, so they are lowered like any other function.
 use super::{rt, Foreign, Fx};
-use crate::corefn::Ex;
+use crate::corefn::{Alt, Binder, Body, Ex};
 use crate::ir::{Op, UNIT};
 
 pub const EXT: &[Foreign] = &[
@@ -91,4 +91,42 @@ pub fn shim(k: &str) -> Option<Ex> {
         ("Effect.Ref" | "Control.Monad.ST.Internal", "modifyImpl") => Some(modify()),
         _ => None,
     }
+}
+
+/// Replaces `monadRecEffect.tailRecM` with a direct native tail-recursive loop so running
+/// `tailRecM` never allocates a mutable `Ref` or invokes `untilE` / closures per step.
+pub fn tail_rec_body(f: Ex, is_effect: bool, n: usize) -> Ex {
+    let go = format!("$tr_go{n}");
+    let x = format!("$tr_x{n}");
+    let y = format!("$tr_y{n}");
+    let z = format!("$tr_z{n}");
+    let w = format!("$tr_w{n}");
+    let f_app = if is_effect { app(app(f, var(&x)), var(&w)) } else { app(f, var(&x)) };
+    let go_next = if is_effect { app(app(var(&go), var(&y)), var(&w)) } else { app(var(&go), var(&y)) };
+    let step = Ex::Case(
+        vec![f_app],
+        vec![
+            Alt {
+                binders: vec![Binder::Ctor("Control.Monad.Rec.Class.Loop".into(), vec![Binder::Var(y)])],
+                body: Body::Plain(go_next),
+            },
+            Alt {
+                binders: vec![Binder::Ctor("Control.Monad.Rec.Class.Done".into(), vec![Binder::Var(z.clone())])],
+                body: Body::Plain(var(&z)),
+            },
+        ],
+    );
+    let go_fn = if is_effect { lam(&x, lam(&w, step)) } else { lam(&x, step) };
+    go_fn
+}
+
+pub fn rebind(k: &str) -> Option<Ex> {
+    if k != "Control.Monad.Rec.Class.monadRecEffect$tailRecM" {
+        return None;
+    }
+    let body = Ex::Let(
+        vec![("$tr_go0".into(), tail_rec_body(var("$tr_f0"), true, 0), true)],
+        Box::new(app(app(var("$tr_go0"), var("$tr_a0")), var("$tr_u0"))),
+    );
+    Some(lam("$tr_f0", lam("$tr_a0", lam("$tr_u0", body))))
 }

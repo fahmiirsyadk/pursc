@@ -189,6 +189,59 @@ impl Lw {
             }
             _ => {}
         }
+        if matches!(
+            k,
+            "Control.Monad.Rec.Class.monadRecEffect$tailRecM" | "Control.Monad.Rec.Class.tailRec"
+        ) && args.len() >= 2
+            && self.tags.contains_key("Control.Monad.Rec.Class.Loop")
+            && self.tags.contains_key("Control.Monad.Rec.Class.Done")
+        {
+            let is_effect = k == "Control.Monad.Rec.Class.monadRecEffect$tailRecM";
+            let mut args = args;
+            let rest = args.split_off(2);
+            let a_raw = args.pop().unwrap();
+            let f_raw = args.pop().unwrap();
+            let f = self.resolve(&f_raw)?;
+            self.ninl += 1;
+            let n = self.ninl;
+            let go = format!("$tr_go{n}");
+            let mut outer = vec![];
+            let f_use = if matches!(f, Ex::Abs(..) | Ex::Var(_) | Ex::Global(_)) {
+                f
+            } else {
+                let fnm = format!("$tr_f{n}");
+                outer.push((fnm.clone(), f, false));
+                Ex::Var(fnm)
+            };
+            let a_use = if is_effect && !matches!(a_raw, Ex::Lit(_) | Ex::Raw(_) | Ex::Var(_) | Ex::Global(_)) {
+                let anm = format!("$tr_a{n}");
+                outer.push((anm.clone(), a_raw, false));
+                Ex::Var(anm)
+            } else {
+                a_raw
+            };
+            let go_fn = foreign::effect::tail_rec_body(f_use, is_effect, n);
+            let mut body = if is_effect {
+                let u = format!("$tr_u{n}");
+                let inner = Ex::Let(
+                    vec![(go.clone(), go_fn, true)],
+                    Box::new(Ex::App(
+                        Box::new(Ex::App(Box::new(Ex::Var(go)), Box::new(a_use))),
+                        Box::new(Ex::Var(u.clone())),
+                    )),
+                );
+                Ex::Abs(u, Box::new(inner))
+            } else {
+                Ex::Let(
+                    vec![(go.clone(), go_fn, true)],
+                    Box::new(Ex::App(Box::new(Ex::Var(go)), Box::new(a_use))),
+                )
+            };
+            if !outer.is_empty() {
+                body = Ex::Let(outer, Box::new(body));
+            }
+            return self.resolve(&rebuild(body, rest));
+        }
         match self.kind(k) {
             Kind::Val if !self.busy(k) => {
                 if let G::Alias(a) = self.global(k)? { return self.resolve(&rebuild(a, args)) }

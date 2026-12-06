@@ -7,7 +7,7 @@
 //!   over without touching their counts; only a shared parent pays.
 //! - Reuse: a dying unique cell becomes the memory of the next same-sized allocation.
 use crate::foreign;
-use crate::ir::*;
+use crate::lower::*;
 use crate::repr::Repr;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -55,6 +55,7 @@ pub struct Rc {
     pub rec_scalar: HashSet<i64>,
     pub rec_shapes: Vec<Vec<i64>>,
     pub rec_shape: HashMap<V, usize>,
+    pub ref_scalar: HashSet<V>,
     pub tokens: HashSet<V>,
     pub tok_nf: HashMap<V, u16>,
     /// Reuse token -> `(original_cell_var, original_tag)`.
@@ -86,6 +87,7 @@ impl Rc {
             rec_scalar: repr.rec_scalar,
             rec_shapes: repr.rec_shapes,
             rec_shape: repr.rec_shape,
+            ref_scalar: repr.ref_scalar,
             tokens: HashSet::new(),
             tok_nf: HashMap::new(),
             tok_origin: HashMap::new(),
@@ -258,7 +260,7 @@ impl Rc {
         }
     }
 
-    pub fn fresh(&mut self) -> V { self.nv += 1; self.nv }
+    fn fresh(&mut self) -> V { self.nv += 1; self.nv }
 
     /// Free variables of `t`. A `Let` is memoized by its variable, since each variable is bound once per function,
     /// so the suffix of a let chain is never walked twice.
@@ -291,7 +293,7 @@ impl Rc {
             Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Global(_) => (vec![], vec![]),
             Rhs::SetGlobal(_, v) => (vec![*v], vec![]),
             Rhs::Prim(Op::SAppend, a) => (vec![a[0]], vec![a[1]]),
-            Rhs::Prim(Op::Ext(i), a) => match foreign::ext(*i).consumes {
+            Rhs::Prim(Op::Ext(i), a) => match foreign::consumed(*i) {
                 Some(k) => (vec![a[k]], a.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, x)| *x).collect()),
                 None => (vec![], a.clone()),
             },
@@ -514,7 +516,7 @@ impl Rc {
         match r {
             Rhs::Call(g, _) => self.can_throw[*g],
             Rhs::Apply(..) => true,
-            Rhs::Prim(op, _) => op.may_unwind(),
+            Rhs::Prim(op, _) => matches!(op, Op::ArrMap | Op::ArrBind | Op::ShowArr | Op::ArrEq | Op::ArrOrd | Op::Serve | Op::Ext(_) | Op::UserExt(..)),
             _ => false,
         }
     }
@@ -555,7 +557,7 @@ fn compute_can_throw(funcs: &[Func]) -> Vec<bool> {
         match r {
             Rhs::Call(g, _) => { calls.push(*g); false }
             Rhs::Apply(..) => true,
-            Rhs::Prim(op, _) => op.may_unwind(),
+            Rhs::Prim(op, _) => matches!(op, Op::ArrMap | Op::ArrBind | Op::ShowArr | Op::ArrEq | Op::ArrOrd | Op::Serve | Op::Ext(_) | Op::UserExt(..)),
             Rhs::Block(b) => scan(b, calls),
             _ => false,
         }
@@ -645,7 +647,6 @@ mod tests {
     use super::*;
     use crate::corefn::{Ex, Lit, Module};
     use crate::repr;
-    use crate::lower::lower;
 
     fn collect_defs(t: &T, defs: &mut Vec<V>) {
         match t {
