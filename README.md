@@ -77,10 +77,9 @@ handle req r = case req.path of
     w <- eventStream r
     _ <- sendEvent w { event: "tick", data: "hello" }
     end w
-  "/ws" -> acceptWebSocket r
-    { open: \ws -> void (sendText ws "hi")
-    , message: \ws text -> void (sendText ws text)
-    , close: pure unit
+  "/ws" -> acceptWebSocket r noHandlers
+    { open = \ws -> void (sendText ws "hi")
+    , message = \ws msg -> void (sendText ws msg)
     }
   _ -> reply r { status: 200, headers: [], body: "Hello, World!" }
 
@@ -94,7 +93,13 @@ userPost :: forall r. Path (Int -> String -> r) r
 userPost = lit "users" </> int "id" </> lit "posts" </> str "slug"
 
 app :: Array (Route Handler)
-app = [ get userPost \id slug _ r -> reply r { status: 200, headers: [], body: show id <> "/" <> slug } ]
+app =
+  [ get userPost showPost
+  , get (lit "health") \_ r -> text r "ok"
+  ]
+
+showPost :: Int -> String -> Handler
+showPost id slug _ r = text r (show id <> "/" <> slug)
 
 main = serveReply 8080 (dispatch app notFound)
 -- link userPost 7 "hi" == "/users/7/posts/hi"; describe app == ["GET /users/:id/posts/:slug"]

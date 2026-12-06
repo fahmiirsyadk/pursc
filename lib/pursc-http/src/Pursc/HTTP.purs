@@ -18,6 +18,7 @@ module Pursc.HTTP
   , serveAff
   , serveReply
   , reply
+  , text
   , stream
   , write
   , end
@@ -25,6 +26,7 @@ module Pursc.HTTP
   , eventStream
   , sendEvent
   , acceptWebSocket
+  , noHandlers
   , sendText
   , closeWebSocket
   , onSocketDrain
@@ -65,6 +67,10 @@ foreign import serveReply :: Int -> (Request -> Reply -> Effect Unit) -> Effect 
 
 -- | Answers with a whole response.
 foreign import reply :: Reply -> Response -> Effect Unit
+
+-- | Answers 200 with a `text/plain` body.
+text :: Reply -> String -> Effect Unit
+text r body = reply r { status: 200, headers: [ { name: "Content-Type", value: "text/plain" } ], body }
 
 -- | Serves `port` with a handler that answers through the callback it is given, now or later.
 serveAsync :: Int -> (Request -> (Response -> Effect Unit) -> Effect Unit) -> Effect Unit
@@ -132,6 +138,10 @@ foreign import acceptWebSocketFx :: Reply -> (WebSocket -> Effect Unit) -> (WebS
 
 -- | Accepts a WebSocket upgrade request and runs the socket with `handlers`. A request that is not an upgrade gets
 -- | a 400.
+-- | Handlers that do nothing, to override only the ones a socket needs: `noHandlers { open = ... }`.
+noHandlers :: WebSocketHandlers
+noHandlers = { open: \_ -> pure unit, message: \_ _ -> pure unit, close: pure unit }
+
 acceptWebSocket :: Reply -> WebSocketHandlers -> Effect Unit
 acceptWebSocket r h = acceptWebSocketFx r h.open h.message h.close
 
