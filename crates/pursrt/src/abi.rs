@@ -102,3 +102,18 @@ pub unsafe extern "C-unwind" fn rt_try_apply(f: u64, x: u64, out: *mut u64) -> u
         Err(()) => { dec(effect::take_thrown()); 0 }
     }
 }
+
+#[no_mangle]
+pub extern "C-unwind" fn rt_trace_enabled() -> u64 { crate::trace::enabled() as u64 }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_trace_http_start(req_id: u64, method: *const u8, method_len: u64, path: *const u8, path_len: u64, is_async: u64) {
+    let m = std::str::from_utf8(std::slice::from_raw_parts(method, method_len as usize)).unwrap_or("");
+    let p = std::str::from_utf8(std::slice::from_raw_parts(path, path_len as usize)).unwrap_or("");
+    crate::trace::http_start(req_id, m, p, is_async != 0);
+}
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_trace_http_end(req_id: u64, status: u64, dur_ns: u64) {
+    crate::trace::http_end(req_id, status as u16, dur_ns);
+}

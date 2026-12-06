@@ -350,7 +350,12 @@ pub(crate) unsafe fn minor_collect() {
     }
     ROOTS.clear();
     ROOTS.extend_from_slice(&YOUNG);
+    let roots_n = ROOTS.len() as u32;
+    let t0 = crate::trace::enabled().then(std::time::Instant::now);
     let live = trial_delete(false);
+    if let Some(t0) = t0 {
+        crate::trace::cycle_collect(false, roots_n, live as u32, t0.elapsed().as_nanos() as u64);
+    }
     purge_young();
     let promoted = YOUNG.len();
     OLD.append(&mut YOUNG);
@@ -378,7 +383,12 @@ pub(crate) unsafe fn major_collect() {
     ROOTS.clear();
     ROOTS.extend_from_slice(&OLD);
     ROOTS.extend_from_slice(&YOUNG);
-    let _live = trial_delete(true);
+    let roots_n = ROOTS.len() as u32;
+    let t0 = crate::trace::enabled().then(std::time::Instant::now);
+    let live = trial_delete(true);
+    if let Some(t0) = t0 {
+        crate::trace::cycle_collect(true, roots_n, live as u32, t0.elapsed().as_nanos() as u64);
+    }
     OLD.append(&mut YOUNG);
     let old_kept = purge_buf(&mut OLD);
     PURGE_AT = MIN_ADDED;

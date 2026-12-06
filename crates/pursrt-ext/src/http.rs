@@ -193,6 +193,8 @@ async fn accept(listener: StdListener, server: Rc<Server>) {
 
 /// Reads the body (capped at `server.max_body`), then answers. The request that reaches `max` closes its connection.
 async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
+    let trace_on = unsafe { rt_trace_enabled() != 0 };
+    let t0 = trace_on.then(std::time::Instant::now);
     let (parts, body) = req.into_parts();
     let body = match http_body_util::Limited::new(body, server.max_body).collect().await {
         Ok(c) => c.to_bytes(),
@@ -204,6 +206,9 @@ async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<
     let served = server.served.get() + 1;
     server.served.set(served);
     let (method, path, query) = (parts.method.as_str(), parts.uri.path(), parts.uri.query().unwrap_or(""));
+    if trace_on {
+        unsafe { rt_trace_http_start(served, method.as_ptr(), method.len() as u64, path.as_ptr(), path.len() as u64, u64::from(server.asynchronous)) };
+    }
     let (status, headers, out) = if server.asynchronous {
         match unsafe { call_async(&server, method, path, query, &parts.headers, &body) } {
             Ok(out) => out,
@@ -220,6 +225,9 @@ async fn request(server: Rc<Server>, req: Request<Incoming>) -> Result<Response<
         unsafe { call(&server, method, path, query, &parts.headers, &body) }
     };
     if served == server.max { drain_pool() }
+    if let Some(start) = t0 {
+        unsafe { rt_trace_http_end(served, status as u64, start.elapsed().as_nanos() as u64) };
+    }
     Ok(respond(status, headers, out, served == server.max))
 }
 

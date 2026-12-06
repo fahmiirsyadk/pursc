@@ -219,7 +219,19 @@ extern "C-unwind" fn async_k_eff(c: u64, _: u64) -> u64 {
 }
 
 unsafe fn run(f: &Fib, tick: i64) {
+    if !crate::trace::enabled() {
+        run_inner(f, tick, None);
+        return;
+    }
+    let t0 = std::time::Instant::now();
+    let mut steps = 0u32;
+    run_inner(f, tick, Some(&mut steps));
+    crate::trace::aff_fiber_run(f.p(), steps, t0.elapsed().as_nanos() as u64, f.num(STATUS) as u8);
+}
+
+unsafe fn run_inner(f: &Fib, tick: i64, mut steps: Option<&mut u32>) {
     loop {
+        if let Some(s) = steps.as_mut() { **s += 1; }
         match f.num(STATUS) {
             SUSPENDED => f.set_num(STATUS, CONTINUE),
             STEP_BIND => {

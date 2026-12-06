@@ -3,6 +3,11 @@
 //! Foreigns that are not part of the language live in `pursrt-ext`, which reaches this one through `abi`.
 #![allow(static_mut_refs, clippy::missing_safety_doc)]
 extern crate pursrt_ext;
+
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::HashSet;
 
@@ -20,6 +25,7 @@ mod object;
 mod record;
 mod regex;
 mod string;
+mod trace;
 mod unwind;
 
 #[allow(dead_code)]
@@ -114,6 +120,7 @@ unsafe fn get(n: usize) -> *mut u64 {
     if n >= CLASSES {
         let p = alloc(layout(n));
         if p.is_null() { std::alloc::handle_alloc_error(layout(n)) }
+        trace::alloc_chunk((8 * (n + 1)) as u32, n as u16);
         return p as *mut u64;
     }
     let bytes = 8 * (n.max(1) + 1);
@@ -122,6 +129,7 @@ unsafe fn get(n: usize) -> *mut u64 {
         let chunk = alloc(l);
         if chunk.is_null() { std::alloc::handle_alloc_error(l) }
         BUMP = [chunk, chunk.add(BUMP_CHUNK)];
+        trace::alloc_chunk(BUMP_CHUNK as u32, n as u16);
     }
     let p = BUMP[0];
     BUMP[0] = p.add(bytes);
@@ -243,12 +251,16 @@ unsafe fn immortal_cells() -> HashSet<*mut u64> {
 }
 
 /// Starts counting from here: a forked worker reports only the cells it allocates and frees itself.
-pub unsafe fn stats_from_here() { BASE = (STATS, immortal_cells().len()) }
+pub unsafe fn stats_from_here() {
+    BASE = (STATS, immortal_cells().len());
+    trace::on_fork();
+}
 
 /// With `PURSC_STATS` set, reports this process's cells (allocated, freed, live at exit) tagged with its pid.
 /// With `PURSC_STATS=2`, every live cell that is not immortal follows, one line each.
 pub unsafe fn report_stats() {
     use std::io::Write;
+    trace::finish();
     let Some(mode) = std::env::var_os("PURSC_STATS") else { return };
     #[cfg(not(test))]
     if pursc_inline_alloc != 0 {
@@ -372,6 +384,7 @@ fn stack_size(s: &str) -> Option<usize> {
 #[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
+    unsafe { trace::init() };
     if std::env::var_os("PURSC_STATS").is_some_and(|v| v == "2") { unsafe { LIVE = Some(HashSet::new()) } }
     let mut size = std::env::var("PURSC_STACK_SIZE").ok().and_then(|s| stack_size(&s)).unwrap_or(1 << 30);
     let t = loop {
