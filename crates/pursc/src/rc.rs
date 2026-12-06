@@ -28,7 +28,6 @@ impl Ctx {
         }
     }
 
-    /// `live` plus every parent a live borrowed var depends on.
     fn needed(&self, live: &S) -> S {
         let mut s = live.clone();
         for v in live {
@@ -58,15 +57,12 @@ pub struct Rc {
     pub ref_scalar: HashSet<V>,
     pub tokens: HashSet<V>,
     pub tok_nf: HashMap<V, u16>,
-    /// Reuse token -> `(original_cell_var, original_tag)`.
     pub tok_origin: HashMap<V, (V, u16)>,
-    /// Variable bound by `Rhs::Field(cell, slot, _)` -> `(cell, slot)`.
     pub field_src: HashMap<V, (V, u16)>,
     nv: V,
     fields: HashSet<(u16, u16, u16)>,
     sig: Vec<Vec<bool>>,
     pub can_throw: Vec<bool>,
-    /// Per function, the owned references at each call site that can unwind, by the variable the call binds.
     pub cleanups: Vec<HashMap<V, Vec<Owned>>>,
     cur: usize,
 }
@@ -173,7 +169,6 @@ impl Rc {
         Func { body: self.cleanup(i, entry, body), ..f }
     }
 
-    /// Whether a variable holds a heap reference (not an immediate, a raw Int, or a scalar).
     fn own(&self, v: V) -> bool { !self.scalar.contains(&v) && !self.raw.contains(&v) }
 
     /// The owned references at each call that can unwind, and each `Fail` with the references its frame owns: the
@@ -262,8 +257,7 @@ impl Rc {
 
     pub fn fresh(&mut self) -> V { self.nv += 1; self.nv }
 
-    /// Free variables of `t`. A `Let` is memoized by its variable, since each variable is bound once per function,
-    /// so the suffix of a let chain is never walked twice.
+    /// Memoized per bound variable so long `Let` chains are walked once.
     fn fv(&mut self, t: &T) -> S {
         match t {
             T::Let(v, r, b) => {
@@ -287,7 +281,6 @@ impl Rc {
 
     fn fv_rhs(&mut self, r: &Rhs) -> S { let (c, b) = self.uses(r); c.into_iter().chain(b).collect() }
 
-    /// (consumed, borrowed) operands. Each consumed occurrence transfers one reference.
     fn uses(&mut self, r: &Rhs) -> (Vec<V>, Vec<V>) {
         match r {
             Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Global(_) => (vec![], vec![]),
@@ -314,7 +307,6 @@ impl Rc {
         }
     }
 
-    /// Dups so that every consumed occurrence carries a reference we own.
     fn dups(cons: &[V], live: &S, owned: &S) -> Vec<V> {
         let mut n: Vec<(V, usize)> = vec![];
         for c in cons {
@@ -323,7 +315,6 @@ impl Rc {
         n.into_iter().flat_map(|(c, k)| std::iter::repeat_n(c, if owned.contains(&c) && !live.contains(&c) { k - 1 } else { k })).collect()
     }
 
-    /// Drops `x`. Borrowed fields of `x` still needed after `live` become owned (returned).
     fn drop_var(&mut self, x: V, live: &S, ctx: &mut Ctx, tok: Option<V>, mut body: Option<&mut T>, wraps: &mut Vec<Wrap>) -> Vec<V> {
         let needed = ctx.needed(live);
         let kept: Vec<(V, u16)> = ctx.fields.remove(&x).unwrap_or_default().into_iter().filter(|(f, _)| needed.contains(f)).collect();
@@ -353,7 +344,6 @@ impl Rc {
         owned
     }
 
-    /// Like `drop_var`, but a matched cell donates its memory to a same-sized allocation in `body`.
     fn drop_reusing(&mut self, x: V, live: &S, ctx: &mut Ctx, body: &mut T, wraps: &mut Vec<Wrap>) -> Vec<V> {
         let mut tok = None;
         if let Some(&(orig_tag, nf)) = ctx.cells.get(&x) {
@@ -371,7 +361,6 @@ impl Rc {
         owned
     }
 
-    /// Drops the memoized free variables of the lets in `t`, after `assign` changed what they use.
     fn forget(&mut self, t: &mut T) {
         if let T::Let(v, _, _) = t { self.lets.remove(v); }
         each_child(t, &mut |c| self.forget(c));
@@ -579,13 +568,11 @@ fn compute_can_throw(funcs: &[Func]) -> Vec<bool> {
     }
 }
 
-/// Hands a reuse token to the first same-sized allocation on every path through `t`.
 fn sorted(mut o: Vec<Owned>) -> Vec<Owned> {
     o.sort();
     o
 }
 
-/// Whether the result of `r` is a new owned reference (before the scalar and raw filter).
 fn owned_result(r: &Rhs) -> bool {
     match r {
         Rhs::Imm(_) | Rhs::Int(_) | Rhs::Field(..) | Rhs::Static(_) | Rhs::Global(_) | Rhs::SetGlobal(..) | Rhs::Print(_) | Rhs::FreeToken(_) | Rhs::DropSpec { .. } => false,
@@ -594,7 +581,6 @@ fn owned_result(r: &Rhs) -> bool {
     }
 }
 
-/// Removes one reference of each consumed variable and returns what was removed.
 fn consume(o: &mut Vec<Owned>, cons: &[V]) -> Vec<Owned> {
     cons.iter().filter_map(|c| take(o, *c)).collect()
 }
@@ -710,7 +696,6 @@ mod tests {
 
     #[test]
     fn mixed_rec_group_lowers() {
-        // let rec f = \x -> g x; v = Pair v 1; g = \x -> v in f 0
         let main_expr = Ex::Let(
             vec![
                 ("f".into(), Ex::Abs("x".into(), Box::new(Ex::App(Box::new(Ex::Var("g".into())), Box::new(Ex::Var("x".into()))))), true),
@@ -737,7 +722,6 @@ mod tests {
     fn bind(n: &str, e: Ex, body: Ex) -> Ex { Ex::Let(vec![(n.into(), e, false)], Box::new(body)) }
     fn lam(n: &str, body: Ex) -> Ex { Ex::Abs(n.into(), Box::new(body)) }
 
-    /// Lowers `decls` as module Main and runs the reference counting pass and the cleanup pass over every function.
     fn counted(decls: Vec<(&str, Ex)>) -> (Vec<Func>, Rc) {
         let mods = vec![Module { name: "Main".into(), decls: decls.into_iter().map(|(n, e)| (n.into(), e)).collect(), foreign: vec![] }];
         let prog = lower(&mods, false).expect("lower");
@@ -765,8 +749,7 @@ mod tests {
 
     fn call_var(lets: &[(V, Rhs)]) -> V { lets.iter().find(|(_, r)| matches!(r, Rhs::Call(..))).expect("call").0 }
 
-    /// `h` borrows its argument and `g` consumes it. Both are recursive, so lowering keeps them as calls instead of
-    /// inlining them into their callers, and each has a non-exhaustive `Case` so `can_throw` treats them as unwinding.
+    /// Recursive `h` (borrowing) and `g` (consuming) have non-exhaustive cases so `can_throw` marks them unwinding.
     fn callees() -> Vec<(&'static str, Ex)> {
         let unwind = |body| Ex::Case(
             vec![Ex::Lit(Lit::Int(0))],
@@ -793,7 +776,6 @@ mod tests {
 
     #[test]
     fn call_records_owned_allocation_used_after() {
-        // main = \u -> let p = Pair 1 2 in let r = h 0 in Pair r p
         let main = lam("u", bind("p", pair(Ex::Lit(Lit::Int(1)), Ex::Lit(Lit::Int(2))), bind("r", call("h", Ex::Lit(Lit::Int(0))), pair(var("r"), var("p")))));
         let (funcs, rc) = counted(with_main(callees(), main));
         let (m, lets) = main_lets(&funcs);
@@ -803,7 +785,6 @@ mod tests {
 
     #[test]
     fn borrowed_parameter_never_appears() {
-        // f = \x -> let r = h 0 in let s = h x in case 0 of 0 -> Pair r s; _ -> f x, where h borrows its argument.
         let body = bind("r", call("h", Ex::Lit(Lit::Int(0))), bind("s", call("h", var("x")), pair(var("r"), var("s"))));
         let f = lam("x", Ex::Case(vec![Ex::Lit(Lit::Int(0))], vec![
             crate::corefn::Alt { binders: vec![crate::corefn::Binder::Lit(Lit::Int(0))], body: crate::corefn::Body::Plain(body) },
@@ -821,7 +802,6 @@ mod tests {
 
     #[test]
     fn consumed_argument_does_not_appear() {
-        // main = \u -> let p = Pair 1 2 in let r = g p in r, where g consumes its argument.
         let main = lam("u", bind("p", pair(Ex::Lit(Lit::Int(1)), Ex::Lit(Lit::Int(2))), bind("r", call("g", var("p")), var("r"))));
         let (funcs, rc) = counted(with_main(callees(), main));
         let (m, lets) = main_lets(&funcs);
@@ -831,7 +811,6 @@ mod tests {
 
     #[test]
     fn consumed_then_used_is_held_once_across_call() {
-        // main = \u -> let p = Pair 1 2 in let r = g p in Pair r p: g consumes one reference, the frame keeps the other.
         let main = lam("u", bind("p", pair(Ex::Lit(Lit::Int(1)), Ex::Lit(Lit::Int(2))), bind("r", call("g", var("p")), pair(var("r"), var("p")))));
         let (funcs, rc) = counted(with_main(callees(), main));
         let (m, lets) = main_lets(&funcs);

@@ -16,8 +16,6 @@ use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, L
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::{HashMap, HashSet};
 
-/// Declares the runtime functions that generated code calls directly: `RUNTIME` lists each symbol with its arity, and
-/// each name is a const holding the symbol's index in `RUNTIME` (which is also its index in the declared functions).
 macro_rules! runtime {
     ($($name:ident = $sym:literal, $arity:expr;)*) => {
         pub(crate) const RUNTIME: &[(&str, usize)] = &[$(($sym, $arity)),*];
@@ -59,9 +57,7 @@ runtime! {
     PATTERN_FAIL = "rt_pattern_fail", 0;
     CANDIDATE = "rt_cycle_store", 2;
 }
-/// Entries of the record slot hints (see `field_slot`).
 pub(crate) const HINTS: usize = 4096;
-/// Reference count of static cells (see the runtime): high enough that it never comes down to 1.
 pub(crate) const IMMORTAL_RC: u64 = 1 << 30;
 
 pub(crate) fn header(rc: u64, tag: u16, n: usize) -> u64 { rc | (tag as u64) << 32 | (n as u64 & 0xFFFF) << 48 }
@@ -214,7 +210,6 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
     Ok(product.object.write()?)
 }
 
-/// The landing pad of a call site's exception edge: the code offset the handler starts at.
 fn handler_offset(h: &MachExceptionHandler) -> u32 {
     let MachExceptionHandler::Default(at) = h else { unreachable!("pursc emits only default handlers") };
     at.as_offset()
@@ -236,7 +231,6 @@ struct Cg<'a, 'p> {
     cafs: Vec<Option<GlobalValue>>,
     joins: HashMap<Jn, Block>,
     num_blocks: HashSet<Block>,
-    /// Blocks whose result is an untagged 32-bit Int (`I32`).
     raw_blocks: HashSet<Block>,
     rc: &'p Rc,
     resume: FuncId,
@@ -250,12 +244,10 @@ struct Cg<'a, 'p> {
     bump: Option<GlobalValue>,
     hints: GlobalValue,
     cond: Option<(V, Value)>,
-    /// The untagged condition behind each Boolean made by a comparison or by `&&`/`||` of such Booleans.
     conds: HashMap<V, Value>,
     int_cmps: HashMap<V, (V, Op, i32)>,
     range_cmps: HashMap<V, (V, i32, u32, bool)>,
     const_ints: HashMap<V, i64>,
-    /// The fields of each cell the function allocates, by the variable that holds it.
     allocs: HashMap<V, Vec<V>>,
 }
 
@@ -377,7 +369,6 @@ impl Cg<'_, '_> {
     fn static_ref(&mut self, i: usize) -> GlobalValue { *self.statics[i].get_or_insert_with(|| self.m.declare_data_in_func(self.static_ids[i], self.b.func)) }
     fn caf_ref(&mut self, k: usize) -> GlobalValue { *self.cafs[k].get_or_insert_with(|| self.m.declare_data_in_func(self.caf_ids[k], self.b.func)) }
 
-    /// Runs `then` only when `x` is a heap pointer (low bit clear).
     fn if_ptr(&mut self, x: Value, then: impl FnOnce(&mut Self)) {
         let (bp, done) = (self.b.create_block(), self.b.create_block());
         let low = self.b.ins().band_imm_s(x, 1);
@@ -549,20 +540,16 @@ impl Cg<'_, '_> {
         }
     }
 
-    /// Whether a value returned to `k` is untagged: only a function's own return can be, a block gets a tagged value.
-    /// The references the frame owns across the call that starts at variable `v`.
     fn cleanup(&self, v: V) -> Vec<Owned> { self.rc.cleanups[self.me].get(&v).cloned().unwrap_or_default() }
 
     fn ret_raw(&self, k: Option<Block>) -> bool {
         match k { None => self.rc.ret_raw[self.me], Some(b) => self.raw_blocks.contains(&b) }
     }
 
-    /// Whether a value returned to `k` is the f64 bits of a Number: the function's own return, or a block's result.
     fn ret_num(&self, k: Option<Block>) -> bool {
         match k { None => self.rc.ret_num[self.me], Some(b) => self.num_blocks.contains(&b) }
     }
 
-    /// A block's value, as a parameter of its continuation: `I32` when `raw`, f64 bits when `num`, else tagged `I64`.
     fn block_val(&mut self, t: &T, num: bool, raw: bool) -> (Value, bool) {
         let done = self.b.create_block();
         self.b.append_block_param(done, if raw { I32 } else { I64 });
@@ -591,7 +578,6 @@ impl Cg<'_, '_> {
         self.t(b, k);
     }
 
-    /// New cell with header `rc=1, tag, n`: inline free-list pop, then inline bump pop, runtime call on a miss.
     fn alloc(&mut self, tag: u16, n: usize) -> Value {
         let (t, nv) = (self.b.ins().iconst(I64, tag as i64), self.b.ins().iconst(I64, n as i64));
         let (Some(free), Some(bump)) = (self.free.filter(|_| n < 16), self.bump) else { return self.rt(ALLOC, &[t, nv]) };
@@ -640,7 +626,6 @@ impl Cg<'_, '_> {
         self.b.block_params(done)[0]
     }
 
-    /// Returns a cell with `n` fields to its free list (children already released).
     fn free_cell(&mut self, x: Value, n: u16) {
         let Some(free) = self.free.filter(|_| n < 16) else { self.rt(FREE_RAW, &[x]); return };
         let base = self.b.ins().symbol_value(I64, free);
@@ -650,7 +635,6 @@ impl Cg<'_, '_> {
         self.b.ins().store(F, x, slot, 0);
     }
 
-    /// Returns a nullable reuse token to its free list inline when possible.
     fn free_tok(&mut self, x: Value, t: V) {
         if let (Some(_), Some(&nf)) = (self.free, self.rc.tok_nf.get(&t).filter(|&&n| n < 16)) {
             let (bf, done) = (self.b.create_block(), self.b.create_block());
@@ -725,19 +709,14 @@ impl Cg<'_, '_> {
         }
     }
 
-    /// A variable's value as it is stored: untagged for Ints, tagged otherwise.
-    /// Whether `v` is never a reference-counted cell: an immediate, or an untagged Int or Number.
     fn scalar(&self, v: V) -> bool { self.rc.scalar.contains(&v) || self.rc.raw.contains(&v) || self.rc.num_raw.contains(&v) }
 
     fn nat(&mut self, v: V) -> Value { let x = self.var(v); self.b.use_var(x) }
 
-    /// A variable's value, tagged.
     fn get(&mut self, v: V) -> Value { let x = self.nat(v); self.conv(x, self.rc.raw.contains(&v), false) }
 
-    /// A variable's value, untagged. Only for Ints.
     fn rw(&mut self, v: V) -> Value { let x = self.nat(v); self.conv(x, self.rc.raw.contains(&v), true) }
 
-    /// Converts between the untagged (`I32`) and tagged (`I64`) form of an Int.
     fn conv(&mut self, x: Value, from_raw: bool, to_raw: bool) -> Value {
         match (from_raw, to_raw) {
             (true, false) => {
@@ -753,12 +732,10 @@ impl Cg<'_, '_> {
         }
     }
 
-    /// The values of `vs`, each in the form `want` says (`I32` when raw, `I64` otherwise).
     fn vals(&mut self, vs: &[V], want: &[bool]) -> Vec<Value> {
         vs.iter().zip(want).map(|(v, &w)| { let x = self.nat(*v); self.conv(x, self.rc.raw.contains(v), w) }).collect()
     }
 
-    /// Call arguments for `AbiParam::new(I64)` signatures: `I32` raw args are sign-extended to `I64`.
     fn call_vals(&mut self, vs: &[V], want: &[bool]) -> Vec<Value> {
         vs.iter().zip(want).map(|(v, &w)| {
             if w {
@@ -770,7 +747,6 @@ impl Cg<'_, '_> {
         }).collect()
     }
 
-    /// The f64 of a Number operand: the bits of a num-raw var, else the field of its boxed cell.
     fn num_operand(&mut self, v: V) -> Value {
         if self.rc.num_raw.contains(&v) {
             let x = self.nat(v);
@@ -781,7 +757,6 @@ impl Cg<'_, '_> {
         }
     }
 
-    /// A Number op's result: the f64 bits when `num`, else a new boxed cell.
     fn num_result(&mut self, op: Op, a: &[V], num: bool) -> Value {
         let r = match op {
             Op::IntToNum => { let i = self.rw(a[0]); self.b.ins().fcvt_from_sint(F64, i) }
@@ -804,7 +779,6 @@ impl Cg<'_, '_> {
         }
     }
 
-    /// An ordered Number comparison: false when either side is NaN, as in JS.
     fn num_cmp(&mut self, op: Op, a: &[V]) -> Value {
         let (x, y) = (self.num_operand(a[0]), self.num_operand(a[1]));
         let cc = match op {
@@ -817,7 +791,6 @@ impl Cg<'_, '_> {
         self.b.ins().fcmp(cc, x, y)
     }
 
-    /// The value of `r` and whether it is untagged. `num` says the dest is num-raw: a Number is then its f64 bits.
     fn rhs(&mut self, r: &Rhs, cl: &[Owned], num: bool) -> (Value, bool) {
         match r {
             Rhs::Imm(n) => (self.b.ins().iconst(I64, *n), false),
@@ -1022,26 +995,22 @@ impl Cg<'_, '_> {
         self.b.ins().bor_imm_s(c, 1)
     }
 
-    /// Selects one of three tagged orderings (LT, EQ, GT) by the comparison flags.
     fn ordering(&mut self, lt: Value, eq: Value, ords: [Value; 3]) -> Value {
         let ge = self.b.ins().select(eq, ords[1], ords[2]);
         self.b.ins().select(lt, ords[0], ge)
     }
 
-    /// The untagged comparison of `a`'s two operands, as a condition for a branch.
     fn icmp(&mut self, op: Op, a: &[V]) -> Value {
         let (x, y) = self.cmp_operands(a[0], a[1]);
         let cc = match op { Op::Eq => IntCC::Equal, Op::Ne => IntCC::NotEqual, Op::Lt => IntCC::SignedLessThan, Op::Le => IntCC::SignedLessThanOrEqual, Op::Gt => IntCC::SignedGreaterThan, _ => IntCC::SignedGreaterThanOrEqual };
         self.b.ins().icmp(cc, x, y)
     }
 
-    /// Two Int operands for a comparison: untagged when both are, else tagged, which orders the same way.
     fn cmp_operands(&mut self, u: V, v: V) -> (Value, Value) {
         if self.rc.raw.contains(&u) && self.rc.raw.contains(&v) { (self.nat(u), self.nat(v)) } else { (self.get(u), self.get(v)) }
     }
 
-    /// Int ops follow PureScript semantics: 32-bit wrapping, Euclidean div/mod, x/0 = 0. Returns the value and
-    /// whether it is an untagged Int.
+    /// 32-bit wrapping Int ops with Euclidean div/mod (`x / 0 = 0`).
     fn prim(&mut self, op: Op, a: &[V], cl: &[Owned]) -> (Value, bool) {
         match op {
             Op::Fill(i) => {

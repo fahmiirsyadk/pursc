@@ -4,6 +4,7 @@
 //! JS meaning, and every literal is an escape. Matching runs on a UTF-8 copy of the units, and positions and captured
 //! substrings are mapped back to UTF-16 units, so the substrings keep their lone surrogates.
 use super::*;
+use crate::aff::Own;
 use crate::array::Parts;
 use crate::registry::label;
 use crate::string::{array, from_units, maybe, throw, units};
@@ -16,7 +17,6 @@ const S: u8 = 8;
 const Y: u8 = 16;
 const U: u8 = 32;
 const FLAG_CHARS: [(u8, char); 6] = [(G, 'g'), (I, 'i'), (M, 'm'), (S, 's'), (U, 'u'), (Y, 'y')];
-/// Labels of the `RegexFlagsRec` fields that `flags` builds.
 const FLAG_LABELS: [(i64, u8); 6] = [(label::MULTILINE as i64, M), (label::IGNORE_CASE as i64, I), (label::GLOBAL as i64, G), (label::DOT_ALL as i64, S), (label::STICKY as i64, Y), (label::UNICODE as i64, U)];
 
 const WORD: &[(u32, u32)] = &[(0x30, 0x39), (0x41, 0x5a), (0x5f, 0x5f), (0x61, 0x7a)];
@@ -29,8 +29,6 @@ struct Compiled { re: fancy_regex::Regex, flags: u8, source: Vec<u16>, names: Ve
 static mut PATTERNS: Vec<Box<Compiled>> = Vec::new();
 static mut INDEX: Option<HashMap<(Vec<u16>, u8), usize>> = None;
 
-/// The text of a string as UTF-8 for matching, with the positions of each unit and byte boundary. ASCII text maps to
-/// itself, so its tables are empty.
 struct Haystack { units: Vec<u16>, text: String, ascii: bool, byte_of: Vec<usize>, unit_of: Vec<usize> }
 
 impl Haystack {
@@ -53,16 +51,13 @@ impl Haystack {
         }
         Haystack { units, text, ascii, byte_of, unit_of }
     }
-    /// The byte offset of unit `u`, or of the next character when `u` is the second unit of a surrogate pair.
+    /// Trailing UTF-16 surrogate unit maps to the next UTF-8 boundary.
     fn byte(&self, u: usize) -> usize { if self.ascii { u } else { self.byte_of[u] } }
     fn unit(&self, b: usize) -> usize { if self.ascii { b } else { self.unit_of[b] } }
 }
 
-/// Captured groups as unit ranges; group 0 is the whole match.
 type Caps = Vec<Option<(usize, usize)>>;
 
-/// The JS translation of a pattern: classes as explicit ranges, `\d \w \s \b` and `.` with JS's ASCII and line
-/// terminator meanings, every literal escaped, and `(?<name>` and `\k<name>` as fancy-regex takes them.
 struct Translator<'a> { p: &'a [char], i: usize, flags: u8, out: String }
 
 impl Translator<'_> {
@@ -213,7 +208,6 @@ impl Translator<'_> {
 
 enum Atom { Ch(u32), Set(Vec<(u32, u32)>), Raw(String) }
 
-/// The complement of a set of ranges, within the Unicode scalar values.
 fn negate(rs: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let mut rs = rs.to_vec();
     rs.sort();
@@ -254,7 +248,6 @@ fn parse_flags(s: &[u16]) -> u8 {
     s.iter().fold(0, |f, &c| f | FLAG_CHARS.iter().find(|(_, ch)| *ch as u32 == c as u32).map_or(0, |&(bit, _)| bit))
 }
 
-/// The index of the compiled pattern for `source` and `flags`, compiled on first use.
 unsafe fn compile(source: Vec<u16>, flags: u8) -> Result<usize, String> {
     let index = INDEX.get_or_insert_with(HashMap::new);
     if let Some(&i) = index.get(&(source.clone(), flags)) { return Ok(i) }
@@ -380,7 +373,6 @@ fn substitute(out: &mut Vec<u16>, rep: &[u16], h: &Haystack, caps: &Caps, names:
     }
 }
 
-/// Replaces every match (of `matches`, in order) with what `piece` writes, copying the text between them.
 unsafe fn replace_with(rx: u64, h: &Haystack, mut piece: impl FnMut(&Caps, &mut Vec<u16>)) -> Vec<u16> {
     let (mut out, mut next) = (vec![], 0);
     for caps in matches(rx, h) {
@@ -473,12 +465,11 @@ pub unsafe extern "C-unwind" fn rt_regex_replace_by(just: u64, nothing: u64, rx:
         let mut groups = Parts(vec![]);
         for g in &caps[1..] { groups.0.push(maybe(just, nothing, g.map(|(x, y)| from_units(&h.units[x..y])))) }
         inc(f);
-        let g = rt_apply(f, from_units(&h.units[a..b]));
+        let g = Own(rt_apply(f, from_units(&h.units[a..b])));
         let arr = array(&groups.0);
         groups.0.clear();
-        let r = rt_apply(g, arr);
-        out.extend(units(r).to_vec());
-        dec(r);
+        let r = Own(rt_apply(g.into_raw(), arr));
+        out.extend(units(r.raw()).to_vec());
     });
     from_units(&out)
 }

@@ -4,7 +4,22 @@ Every number here was measured on fah-void (8 cores), a shared machine whose loa
 
 ## Compute
 
-`scripts/bench-suite.sh` builds the six programs in `examples/bench`, runs each 3 times on pursc and on Node, reports the median wall time and peak RSS, diffs the outputs and checks that a `--checked` build leaks no cells. The table in the README is its latest run.
+`scripts/bench-suite.sh` (pass `--llvm` for the LLVM backend) builds the eight programs in `examples/bench`, runs each 3 times on `pursc` and on Node, reports the median wall time and peak RSS, diffs the outputs and checks that a `--checked` build leaks no cells.
+
+### Current Compute Snapshot (Milestone 4.32, median of 3 runs)
+
+Measured with `--llvm` (`clang -O3`), Cranelift default, `mimalloc`, and `trim_heaps`: all 8 programs match Node output and exit with `0` live cells under `--checked`.
+
+| program | Cranelift s | Cranelift MB | LLVM s | LLVM MB | Node s | Node MB | output | leaks |
+|---|---:|---:|---:|---:|---:|---:|:---:|:---:|
+| Hello | 0.01 | 7 | 0.01 | 7 | 0.14 | 47 | ok | none |
+| Fib | 0.06 | 7 | 0.05 | 7 | 0.23 | 52 | ok | none |
+| ListOps | 0.16 | 53 | 0.20 | 53 | 2.21 | 448 | ok | none |
+| MapBench | 0.70 | 25 | 0.67 | 25 | 2.62 | 225 | ok | none |
+| RBTree | 0.61 | 49 | 0.57 | 49 | 5.05 | 239 | ok | none |
+| Records | 0.05 | 7 | 0.05 | 7 | 1.21 | 55 | ok | none |
+| NumBench | 0.12 | 7 | 0.05 | 7 | 0.28 | 56 | ok | none |
+| EffBench | 0.03 | 7 | 0.01 | 7 | 1.56 | 60 | ok | none |
 
 ## HTTP
 
@@ -39,10 +54,19 @@ Async handlers, `AsyncServer.purs` with `serveAff`, measured in the 2.4 session.
 
 The synchronous `serve` rows from that session are `/`, 50 at 67,767 req/s with one worker and 69,685 with four, and `/work`, 50 at 2,402 and 6,751. The Aff `/` is 6% behind the synchronous `/` at one worker, and its instruction count is 1.2 times the synchronous one (14.9k against 12.2k per request, callgrind). The 2.3 table's 10,943 req/s for this route does not reproduce here: the 2.3 build measured 54k to 63k req/s in spot checks this session with the same wrk settings, so the earlier gap was not the current Aff cost. Pooling is what moved `/proxy`: at four workers it went from 15.5k req/s (a connection per fetch, A/B in this session) to 31.9k in the A/B run and 38.5k in the table, which is 12 times the Node cluster on the same route.
 
+### Keep-Alive HTTP Snapshot (Milestone 4.30, `--llvm`, `mimalloc`, 50 conns, 5 s)
+
+| Route | 1 worker | 4 workers | errors |
+|---|---|---|---|
+| `Server` `/` | `55,720 req/s`, p50 `823 us`, p99 `2.09 ms` | `116,132 req/s`, p50 `339 us`, p99 `2.34 ms` | 0 |
+| `Server` `/work` | — | `14,370 req/s`, p50 `2.89 ms`, p99 `6.07 ms` | 0 |
+| `AsyncServer` `/` | — | `113,823 req/s`, p50 `318 us`, p99 `2.37 ms` | 0 |
+| `AsyncServer` `/sleep` (10 ms) | — | `4,264 req/s`, p50 `11.79 ms`, p99 `12.67 ms` | 0 |
+
 ## Reproducing
 
 ```bash
-scripts/bench-suite.sh   # compute programs
-scripts/server-test.sh   # correctness of the sync and async servers at 1 and 4 workers
-scripts/load-bench.sh    # the wrk tables above; set NODE_ES for the node-es column
+scripts/bench-suite.sh [--llvm]  # compute programs
+scripts/server-test.sh           # correctness of the sync and async servers at 1 and 4 workers
+scripts/load-bench.sh            # the wrk tables above; set NODE_ES for the node-es column
 ```

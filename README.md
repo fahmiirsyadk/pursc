@@ -31,9 +31,11 @@ target/release/pursc init hello && cd hello
 | `pursc build [-o dir]` | Compile every `src/` module with `main` into `bin/` (or `-o dir`) |
 | `pursc run [-- args]` | Build and run `Main` |
 | `pursc test [-- args]` | Build and run `Test.Main` |
-| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--ffi`, `--checked`, `--debug` keeps symbols, `--time`, `--list-missing`) |
+| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--llvm` compiles via `clang -O3`, `--ffi`, `--checked`, `--debug` keeps symbols, `--time`, `--list-missing`) |
 
-**Environment variables:** `PURSC_HOME` (cache directory), `PURSC_PURS` (custom `purs` binary), `PURSC_STATS=1|2` (exit allocation/leak stats with `--checked`), `PURSC_STACK_SIZE` (program thread stack, e.g. `64m`; default 1 GiB, retried smaller when the system refuses it), and HTTP tuning (`PURSC_WORKERS`, `PURSC_HOST`, `PURSC_MAX_BODY`, `PURSC_FETCH_TIMEOUT_MS`).
+**Environment variables:** `PURSC_HOME` (cache directory), `PURSC_PURS` (custom `purs` binary), `PURSC_CLANG` (C compiler for `--llvm`, default `clang`), `PURSC_STATS=1|2` (exit allocation/leak stats with `--checked`), `PURSC_STACK_SIZE` (program thread stack, e.g. `64m`; default 1 GiB, retried smaller when the system refuses it), `PURSC_KEEP_CHUNKS` (retired 1 MiB bump chunks kept cached before returning empty slabs to the OS, default `4`), `PURSC_TRACE` / `PURSC_TRACE_MAX_SIZE` (flight recorder trace path and rotation cap when `pursrt` is built with `--features dial9`), and HTTP tuning (`PURSC_WORKERS`, `PURSC_HOST`, `PURSC_MAX_BODY`, `PURSC_FETCH_TIMEOUT_MS`).
+
+The prebuilt runtime `pursrt` defaults to `mimalloc` (`--no-default-features` reverts to system `malloc`).
 
 ## Custom Native FFI
 
@@ -80,7 +82,7 @@ RUSTFLAGS="-D warnings" cargo build --release
 cargo test --workspace
 
 # Run end-to-end PureScript parity, server, and benchmark suites
-# (requires purs, spago, node, and curl in PATH)
+# (requires purs, spago, node, and curl in PATH; pass --llvm for the LLVM backend)
 scripts/test.sh
 scripts/server-test.sh
 scripts/bench-suite.sh
@@ -91,7 +93,7 @@ scripts/bench-suite.sh
 - **Platform:** Currently targets Linux (`x86_64`).
 - **JS FFI:** Arbitrary `.js` foreign modules not provided by the built-in runtime require C/Rust bindings via `package.ffi` / `--ffi`.
 - **Package solver:** Dependency installation resolves curated registry package sets rather than arbitrary semver ranges.
-- **Cycle & exception edge cases:** The cycle collector handles cycles closed through `Ref` writes, recursive boxes, and shared forced `Lazy` thunks (not ST arrays/objects or unshared `Lazy` thunks). Caught exceptions unwind generated frames cleanly, while throws through unguarded runtime callbacks can leak; `Error` values do not carry stack traces.
+- **Cycle & exception edge cases:** The cycle collector handles cycles closed through `Ref` writes, ST arrays/objects, recursive boxes, and shared forced `Lazy` thunks (not unshared `Lazy` thunks). Caught exceptions unwind generated frames cleanly and runtime callback paths (`array`, `object`, `record`, `regex`, `Data.Lazy`, `catchException`) guard live cells with `Own`, while remaining unguarded callbacks (e.g., async I/O/Aff/JSON helpers) can still leak on a throw and `Error` values do not carry stack traces.
 
 ## Documentation
 

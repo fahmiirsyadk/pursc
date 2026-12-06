@@ -1,6 +1,4 @@
-//! Runtime flight recorder (`PURSC_TRACE`) backed by the official `dial9` crate (`--features dial9`).
-//!
-//! In default builds (without `--features dial9`), every hook compiles to a zero-cost no-op.
+//! Flight recorder (`PURSC_TRACE`) backed by `dial9` (`--features dial9`; no-op otherwise).
 
 #[cfg(not(feature = "dial9"))]
 mod imp {
@@ -180,7 +178,6 @@ mod imp {
         }
     }
 
-    /// Starts an independent `dial9` recorder in the parent or forked worker process.
     pub(crate) unsafe fn after_fork(worker_idx: u64) {
         let Some((base, max_total)) = CONFIG.as_ref() else { return };
         let out = if worker_idx == 0 { base.clone() } else { worker_path(base, std::process::id()) };

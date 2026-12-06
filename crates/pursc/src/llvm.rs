@@ -1,8 +1,4 @@
-//! Native IR -> textual LLVM IR (compiled to an object file with `clang -O3`).
-//!
-//! Uses the exact same value representation, reference counting, and ABI as `codegen.rs`
-//! (all functions take/return `i64`, raw Ints stay in `i32` SSA slots inside functions,
-//! and cleanup landing pads unwind via `rust_eh_personality`).
+//! Native IR -> textual LLVM IR (`clang -O3`), sharing value representation and ABI with `codegen.rs`.
 use crate::codegen::{
     collect_allocs, collect_const_ints, find_int_const_cmp, find_range_cmp, header, is_cold_tail,
     known_rec_offset, static_str_bytes, APPLY, ARR_BIND, ARR_CONCAT, ARR_EQ, ARR_MAP, ARR_ORD,

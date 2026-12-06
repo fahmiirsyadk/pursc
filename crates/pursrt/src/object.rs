@@ -10,11 +10,8 @@ use crate::effect::cap;
 use crate::string::units;
 
 const SENTINEL: u64 = imm(i32::MIN as i64 - 2);
-/// Words before the pairs: `used`, `live` and `capacity`, all raw.
 const HEAD: usize = 4;
-/// Key of an unused or deleted pair slot: an immediate that no key is.
 const VACANT: u64 = imm(-1);
-/// Table entry of a deleted pair.
 const DELETED: u32 = u32::MAX;
 
 unsafe fn used(p: *mut u64) -> usize { *p.add(1) as usize }
@@ -24,13 +21,10 @@ unsafe fn key(p: *mut u64, s: usize) -> u64 { *p.add(HEAD + 2 * s) }
 unsafe fn val(p: *mut u64, s: usize) -> u64 { *p.add(HEAD + 2 * s + 1) }
 unsafe fn table(p: *mut u64) -> *mut u32 { p.add(HEAD + 2 * capacity(p)) as *mut u32 }
 
-/// The counted fields of an `OBJ` cell: its pair slots. The counters and the table are raw.
 pub(crate) unsafe fn pair_children(p: *mut u64) -> std::ops::RangeInclusive<usize> { HEAD..=HEAD - 1 + 2 * capacity(p) }
 
-/// Words after the header of an `OBJ` cell.
 pub(crate) unsafe fn cell_words(p: *mut u64) -> usize { HEAD + 3 * capacity(p) }
 
-/// Slots for `n` pairs: a power of two, so the table can be masked.
 fn capacity_for(n: usize) -> usize { if n == 0 { 0 } else { n.next_power_of_two().max(4) } }
 
 unsafe fn alloc(cap: usize) -> *mut u64 {
@@ -59,7 +53,6 @@ unsafe fn same_key(a: u64, b: u64) -> bool {
     ua.len() == ub.len() && ua.iter().eq(ub.iter())
 }
 
-/// The slot of key `k` in the object, if present.
 unsafe fn find_idx(obj: u64, k: u64) -> Option<usize> {
     let p = obj as *mut u64;
     let cap = capacity(p);
@@ -76,7 +69,6 @@ unsafe fn find_idx(obj: u64, k: u64) -> Option<usize> {
     }
 }
 
-/// Adds a pair at the end, for a key that is not present in a cell with room. The cell owns both words.
 unsafe fn append(p: *mut u64, k: u64, v: u64) {
     let s = used(p);
     *p.add(HEAD + 2 * s) = k;
@@ -89,7 +81,6 @@ unsafe fn append(p: *mut u64, k: u64, v: u64) {
     *t.add(i) = s as u32 + 1;
 }
 
-/// Stores `v` under `k` in a cell with room, both borrowed: a present key keeps its position.
 unsafe fn upsert(p: *mut u64, k: u64, v: u64) {
     match find_idx(p as u64, k) {
         Some(s) => {
@@ -106,7 +97,6 @@ unsafe fn upsert(p: *mut u64, k: u64, v: u64) {
     }
 }
 
-/// Removes the pair in slot `s` and releases its words; the slot stays vacant until the cell is rebuilt.
 unsafe fn remove(p: *mut u64, s: usize) {
     let (k, v) = (key(p, s), val(p, s));
     let (t, mask) = (table(p), 2 * capacity(p) - 1);
@@ -120,7 +110,6 @@ unsafe fn remove(p: *mut u64, s: usize) {
     dec(v);
 }
 
-/// A new cell of `cap` slots holding the live pairs of `src` in their order. It takes its own references.
 unsafe fn rebuild(src: *mut u64, cap: usize) -> *mut u64 {
     let p = alloc(cap);
     for s in 0..used(src) {
@@ -136,8 +125,6 @@ unsafe fn rebuild(src: *mut u64, cap: usize) -> *mut u64 {
 
 unsafe fn grown_capacity(p: *mut u64) -> usize { capacity_for(2 * (live(p) + 1)) }
 
-/// The STO's object, uniquely owned by the STO so it can be mutated in place. A shared object is copied, and a full
-/// one is copied into a larger cell when `grow` is set.
 unsafe fn writable(sto: u64, grow: bool) -> *mut u64 {
     let inner = sto_inner(sto) as *mut u64;
     let full = used(inner) == capacity(inner);
@@ -162,8 +149,6 @@ unsafe fn array_index(k: u64) -> Option<u32> {
     (n <= 4_294_967_294).then_some(n as u32)
 }
 
-/// Allocates an `OBJ` cell from `[k0, v0, ...]` owned words. A repeated key keeps its first position and takes the
-/// last value, as an object literal does.
 pub(crate) unsafe fn new_obj(pairs: &[u64]) -> u64 {
     let p = alloc(capacity_for(pairs.len() / 2));
     for c in pairs.chunks_exact(2) {
@@ -265,34 +250,36 @@ pub unsafe extern "C-unwind" fn rt_obj_to_array_with_key(f: u64, obj: u64) -> u6
     let es = entries(obj);
     let p = rt_alloc(ARR, 1 + es.len() as u64);
     *p.add(1) = es.len() as u64;
+    for i in 0..es.len() { *p.add(2 + i) = UNIT; }
+    let out = Own(p as u64);
     for (i, (k, v)) in es.into_iter().enumerate() {
-        *p.add(2 + i) = apply2(f, k, v);
+        *(out.raw() as *mut u64).add(2 + i) = apply2(f, k, v);
     }
-    p as u64
+    out.into_raw()
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_obj_fmap(obj: u64, f: u64) -> u64 {
     let es = entries(obj);
-    let out = alloc(capacity_for(es.len()));
+    let out = Own(alloc(capacity_for(es.len())) as u64);
     for (k, v) in es {
-        inc(k);
         let nv = apply1(f, v);
-        append(out, k, nv);
+        inc(k);
+        append(out.raw() as *mut u64, k, nv);
     }
-    out as u64
+    out.into_raw()
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_obj_map_with_key(obj: u64, f: u64) -> u64 {
     let es = entries(obj);
-    let out = alloc(capacity_for(es.len()));
+    let out = Own(alloc(capacity_for(es.len())) as u64);
     for (k, v) in es {
-        inc(k);
         let nv = apply2(f, k, v);
-        append(out, k, nv);
+        inc(k);
+        append(out.raw() as *mut u64, k, nv);
     }
-    out as u64
+    out.into_raw()
 }
 
 #[no_mangle]
@@ -340,10 +327,10 @@ pub unsafe extern "C-unwind" fn rt_obj_fold_sc(obj: u64, z: u64, f: u64, from_ma
         inc(k);
         let h = rt_apply(g, k);
         inc(v);
-        let mb = rt_apply(h, v);
+        let mb = Own(rt_apply(h, v));
         inc(from_maybe);
         let fm = rt_apply(from_maybe, SENTINEL);
-        let next = rt_apply(fm, mb);
+        let next = rt_apply(fm, mb.into_raw());
         if next == SENTINEL { break }
         acc = Own(next);
     }

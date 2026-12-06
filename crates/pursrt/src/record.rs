@@ -79,7 +79,6 @@ unsafe fn label_or_new(name: u64, table: u64) -> u64 {
     imm((1 << 40) + i as i64)
 }
 
-/// The name of label `l` as an owned string: from the program's table, or from the labels made at run time.
 pub(crate) unsafe fn label_name(l: u64, table: u64) -> u64 {
     if let Some(c) = pairs(table as *mut u64).chunks_exact(2).find(|c| c[1] == l) {
         inc(c[0]);
@@ -88,11 +87,9 @@ pub(crate) unsafe fn label_name(l: u64, table: u64) -> u64 {
     crate::string::new_str(&[&EXTRA[(((l as i64) >> 1) - (1 << 40)) as usize]])
 }
 
-/// The index of the label word of `l` in a pair list, if present.
 fn at(kv: &[u64], l: u64) -> Option<usize> { kv.chunks_exact(2).position(|c| c[0] == l).map(|i| 2 * i) }
 
-/// The pairs of an owned record, as owned values. A unique record gives up its values and its cell; a shared one is
-/// copied, and its reference is released.
+/// Unpacks an owned record into owned `[label, value]` pairs, consuming `r` (reusing if unique).
 unsafe fn open(r: u64) -> Vec<u64> {
     let p = r as *mut u64;
     let kv = pairs(p).to_vec();
@@ -105,7 +102,6 @@ unsafe fn open(r: u64) -> Vec<u64> {
     kv
 }
 
-/// Sets `l` to `v`, which is borrowed: the old value is released, or the pair is appended.
 unsafe fn set_borrowed(kv: &mut Vec<u64>, l: u64, v: u64) {
     inc(v);
     match at(kv, l) {
@@ -114,7 +110,6 @@ unsafe fn set_borrowed(kv: &mut Vec<u64>, l: u64, v: u64) {
     }
 }
 
-/// `Record.Builder.copyRecord`: a shallow copy of a borrowed record.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_builder_copy(r: u64) -> u64 {
     let mut kv = vec![];
@@ -125,7 +120,6 @@ pub unsafe extern "C-unwind" fn rt_builder_copy(r: u64) -> u64 {
     record(&kv)
 }
 
-/// `Record.Builder.unsafeInsert` on an owned record: in place when it is unique and the label is present.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_builder_insert(name: u64, a: u64, r: u64, table: u64) -> u64 {
     let l = label_or_new(name, table);
@@ -143,8 +137,6 @@ pub unsafe extern "C-unwind" fn rt_builder_insert(name: u64, a: u64, r: u64, tab
     record(&kv)
 }
 
-/// `Record.Builder.unsafeModify` on an owned record: the field's value goes to `f` and its result is stored, in
-/// place when the record is unique and the label is present. A missing field is `f undefined`, as in JS.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_builder_modify(name: u64, f: u64, r: u64, table: u64) -> u64 {
     let l = label_or_new(name, table);
@@ -158,18 +150,26 @@ pub unsafe extern "C-unwind" fn rt_builder_modify(name: u64, f: u64, r: u64, tab
             return rec.into_raw();
         }
     }
-    let mut kv = open(r);
-    let (v, i) = match at(&kv, l) { Some(i) => (kv[i + 1], Some(i)), None => (UNIT, None) };
+    struct KvGuard(Vec<u64>);
+    impl Drop for KvGuard {
+        fn drop(&mut self) { for c in self.0.chunks_exact(2) { unsafe { dec(c[1]) } } }
+    }
+    let mut kv = KvGuard(open(r));
+    let (v, i) = match at(&kv.0, l) {
+        Some(i) => (std::mem::replace(&mut kv.0[i + 1], UNIT), Some(i)),
+        None => (UNIT, None),
+    };
     inc(f);
     let nv = rt_apply(f, v);
     match i {
-        Some(i) => kv[i + 1] = nv,
-        None => kv.extend([l, nv]),
+        Some(i) => kv.0[i + 1] = nv,
+        None => kv.0.extend([l, nv]),
     }
-    record(&kv)
+    let out = record(&kv.0);
+    kv.0.clear();
+    out
 }
 
-/// `Record.Builder.unsafeDelete` on an owned record.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_builder_delete(name: u64, r: u64, table: u64) -> u64 {
     let l = label_or_new(name, table);
@@ -196,7 +196,6 @@ pub unsafe extern "C-unwind" fn rt_builder_rename(from: u64, to: u64, r: u64, ta
     record(&kv)
 }
 
-/// `unsafeUnionFn r1 r2`: the fields of `r2`, overridden by those of `r1`, as a new record.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_record_union(r1: u64, r2: u64) -> u64 {
     let mut kv = vec![];

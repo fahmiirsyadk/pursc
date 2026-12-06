@@ -8,7 +8,6 @@ use crate::effect::{cap, effect};
 use crate::string::{from_units, units};
 
 
-/// Arrays are `[header][length, raw][elements...]`. Callbacks take their function borrowed.
 pub unsafe fn elems<'a>(a: u64) -> &'a [u64] {
     std::slice::from_raw_parts((a as *const u64).add(2), *(a as *const u64).add(1) as usize)
 }
@@ -19,50 +18,40 @@ unsafe fn new_arr(n: usize) -> *mut u64 {
     p
 }
 
-/// An array of `n` units, so that releasing it before its elements are set is safe.
 unsafe fn new_arr_units(n: usize) -> *mut u64 {
     let p = new_arr(n);
     for i in 0..n { *p.add(2 + i) = UNIT }
     p
 }
 
-/// Owned results of a callback loop that have not been stored yet: released if a later callback throws.
 pub(crate) struct Parts(pub(crate) Vec<u64>);
 
 impl Drop for Parts {
     fn drop(&mut self) { for &q in &self.0 { unsafe { dec(q) } } }
 }
 
-/// `f x`, with `f` and `x` borrowed; the result is owned.
 unsafe fn apply1(f: u64, x: u64) -> u64 { inc(f); inc(x); rt_apply(f, x) }
 
-/// `f x y`, with `f`, `x` and `y` borrowed; the result is owned.
 unsafe fn apply2(f: u64, x: u64, y: u64) -> u64 { let g = apply1(f, x); inc(y); rt_apply(g, y) }
 
-/// A borrowed word as an owned one.
 unsafe fn borrowed(x: u64) -> u64 { inc(x); x }
 
-/// The array of borrowed elements `xs`, which gain a reference each.
 unsafe fn share(xs: &[u64]) -> u64 {
     let p = new_arr(xs.len());
     for (i, &x) in xs.iter().enumerate() { inc(x); *p.add(2 + i) = x }
     p as u64
 }
 
-/// The array of owned elements `xs`, which it takes over.
 unsafe fn own(xs: &[u64]) -> u64 {
     let p = new_arr(xs.len());
     std::ptr::copy_nonoverlapping(xs.as_ptr(), p.add(2), xs.len());
     p as u64
 }
 
-/// `nothing`, borrowed, as the owned result.
 unsafe fn none(nothing: u64) -> u64 { inc(nothing); nothing }
 
-/// `just x` for an owned `x`.
-unsafe fn some(just: u64, x: u64) -> u64 { let r = apply1(just, x); dec(x); r }
+unsafe fn some(just: u64, x: u64) -> u64 { inc(just); rt_apply(just, x) }
 
-/// Whether `p x` is true; the result is not kept.
 unsafe fn truthy(p: u64, x: u64) -> bool { let r = apply1(p, x); let t = r == TRUE; dec(r); t }
 
 #[no_mangle]
@@ -92,7 +81,6 @@ pub unsafe extern "C-unwind" fn rt_arr_concat(a: u64, b: u64) -> u64 {
     share(&[xs, ys].concat())
 }
 
-/// Joins the shown elements as `[a,b,c]`, as Prelude's `showArrayImpl` does.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_show_arr(f: u64, xs: u64) -> u64 {
     let mut out = vec![b'[' as u16];
@@ -106,7 +94,6 @@ pub unsafe extern "C-unwind" fn rt_show_arr(f: u64, xs: u64) -> u64 {
     from_units(&out)
 }
 
-/// Boolean immediate.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_eq(f: u64, a: u64, b: u64) -> u64 {
     let (xs, ys) = (elems(a), elems(b));
@@ -135,7 +122,6 @@ pub unsafe extern "C-unwind" fn rt_arr_range(a: u64, b: u64) -> u64 {
     p as u64
 }
 
-/// The prelude test's `makeArray`: `[0, 1, .., n - 1]`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_test_make_array(n: u64) -> u64 {
     let n = (n as i64 >> 1).max(0) as usize;
@@ -152,7 +138,6 @@ pub unsafe extern "C-unwind" fn rt_arr_replicate(n: u64, x: u64) -> u64 {
     p as u64
 }
 
-/// A list cell `[head, tail]` that `fromFoldableImpl`'s `foldr` builds with `curryCons`.
 extern "C-unwind" fn cons_tail(f: u64, t: u64) -> u64 {
     unsafe {
         let h = borrowed(cap(f, 0));
@@ -296,7 +281,6 @@ pub unsafe extern "C-unwind" fn rt_arr_filter(f: u64, xs: u64) -> u64 {
     share(&kept)
 }
 
-/// The record `{ yes, no }`, with the labels the runtime is given (see `label::YES` and `label::NO`).
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_partition(f: u64, xs: u64) -> u64 {
     let (mut yes, mut no) = (vec![], vec![]);
@@ -335,7 +319,6 @@ pub unsafe extern "C-unwind" fn rt_arr_scanr(f: u64, b: u64, xs: u64) -> u64 {
     out.into_raw()
 }
 
-/// The ordering `fromOrdering (compare x y)`, as an Int.
 unsafe fn order(cmp: u64, fo: u64, x: u64, y: u64) -> i64 {
     let r = Own(apply2(cmp, x, y));
     apply1(fo, r.raw()) as i64 >> 1
@@ -357,7 +340,6 @@ unsafe fn merge_from_to(cmp: u64, fo: u64, xs1: *mut u64, xs2: *mut u64, from: u
     while j < to { *xs1.add(k) = *xs2.add(j); j += 1; k += 1 }
 }
 
-/// Sorts the words in `v` (which it permutes, so their references are not counted again).
 unsafe fn sort_words(cmp: u64, fo: u64, v: &mut [u64]) {
     if v.len() < 2 { return }
     let mut scratch = v.to_vec();
@@ -404,24 +386,20 @@ pub unsafe extern "C-unwind" fn rt_arr_unsafe_index(xs: u64, i: u64) -> u64 { bo
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_foldr(f: u64, init: u64, xs: u64) -> u64 {
-    let mut acc = borrowed(init);
+    let mut acc = Own::share(init);
     for &x in elems(xs).iter().rev() {
-        let next = apply2(f, x, acc);
-        dec(acc);
-        acc = next;
+        acc = Own(apply2(f, x, acc.raw()));
     }
-    acc
+    acc.into_raw()
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_foldl(f: u64, init: u64, xs: u64) -> u64 {
-    let mut acc = borrowed(init);
+    let mut acc = Own::share(init);
     for &x in elems(xs) {
-        let next = apply2(f, acc, x);
-        dec(acc);
-        acc = next;
+        acc = Own(apply2(f, acc.raw(), x));
     }
-    acc
+    acc.into_raw()
 }
 
 extern "C-unwind" fn arr1(_: u64, a: u64) -> u64 { unsafe { own(&[a]) } }
@@ -470,63 +448,44 @@ extern "C-unwind" fn concat2_end(f: u64, ys: u64) -> u64 {
     }
 }
 
-/// `go(bot, top)` of `traverseArrayImpl`: the traversal of `es[bot..top]`, owned.
 unsafe fn traverse_go(ap: u64, mp: u64, pu: u64, f: u64, es: &[u64], bot: usize, top: usize) -> u64 {
     match top - bot {
         0 => {
-            let e = own(&[]);
-            let r = apply1(pu, e);
-            dec(e);
-            r
+            let e = Own(own(&[]));
+            apply1(pu, e.raw())
         }
         1 => {
-            let fx = apply1(f, es[bot]);
-            let c = effect(arr1, &[]);
-            let r = apply2(mp, c, fx);
-            dec(c);
-            dec(fx);
-            r
+            let fx = Own(apply1(f, es[bot]));
+            let c = Own(effect(arr1, &[]));
+            apply2(mp, c.raw(), fx.raw())
         }
         2 => {
-            let c = effect(arr2, &[]);
-            let fa = apply1(f, es[bot]);
-            let m = apply2(mp, c, fa);
-            dec(c);
-            dec(fa);
-            let fb = apply1(f, es[bot + 1]);
-            let r = apply2(ap, m, fb);
-            dec(m);
-            dec(fb);
-            r
+            let c = Own(effect(arr2, &[]));
+            let fa = Own(apply1(f, es[bot]));
+            let m = Own(apply2(mp, c.raw(), fa.raw()));
+            drop((c, fa));
+            let fb = Own(apply1(f, es[bot + 1]));
+            apply2(ap, m.raw(), fb.raw())
         }
         3 => {
-            let c = effect(arr3, &[]);
-            let fa = apply1(f, es[bot]);
-            let m = apply2(mp, c, fa);
-            dec(c);
-            dec(fa);
-            let fb = apply1(f, es[bot + 1]);
-            let m2 = apply2(ap, m, fb);
-            dec(m);
-            dec(fb);
-            let fc = apply1(f, es[bot + 2]);
-            let r = apply2(ap, m2, fc);
-            dec(m2);
-            dec(fc);
-            r
+            let c = Own(effect(arr3, &[]));
+            let fa = Own(apply1(f, es[bot]));
+            let m = Own(apply2(mp, c.raw(), fa.raw()));
+            drop((c, fa));
+            let fb = Own(apply1(f, es[bot + 1]));
+            let m2 = Own(apply2(ap, m.raw(), fb.raw()));
+            drop((m, fb));
+            let fc = Own(apply1(f, es[bot + 2]));
+            apply2(ap, m2.raw(), fc.raw())
         }
         n => {
             let pivot = bot + (n / 4) * 2;
-            let g1 = traverse_go(ap, mp, pu, f, es, bot, pivot);
-            let c = effect(concat2, &[]);
-            let m = apply2(mp, c, g1);
-            dec(c);
-            dec(g1);
-            let g2 = traverse_go(ap, mp, pu, f, es, pivot, top);
-            let r = apply2(ap, m, g2);
-            dec(m);
-            dec(g2);
-            r
+            let g1 = Own(traverse_go(ap, mp, pu, f, es, bot, pivot));
+            let c = Own(effect(concat2, &[]));
+            let m = Own(apply2(mp, c.raw(), g1.raw()));
+            drop((c, g1));
+            let g2 = Own(traverse_go(ap, mp, pu, f, es, pivot, top));
+            apply2(ap, m.raw(), g2.raw())
         }
     }
 }
@@ -539,55 +498,55 @@ pub unsafe extern "C-unwind" fn rt_arr_traverse(ap: u64, mp: u64, pu: u64, f: u6
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_unfoldr(is_nothing: u64, from_just: u64, fst: u64, snd: u64, f: u64, b: u64) -> u64 {
-    let mut out = vec![];
-    let mut v = borrowed(b);
+    let mut out = Parts(vec![]);
+    let mut v = Own::share(b);
     loop {
-        let m = apply1(f, v);
-        dec(v);
-        if truthy(is_nothing, m) { dec(m); break }
-        let t = apply1(from_just, m);
-        dec(m);
-        out.push(apply1(fst, t));
-        v = apply1(snd, t);
-        dec(t);
+        let m = Own(apply1(f, v.raw()));
+        if truthy(is_nothing, m.raw()) { break }
+        let t = Own(apply1(from_just, m.raw()));
+        drop(m);
+        out.0.push(apply1(fst, t.raw()));
+        v = Own(apply1(snd, t.raw()));
     }
-    own(&out)
+    let r = own(&out.0);
+    out.0.clear();
+    r
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_unfoldr1(is_nothing: u64, from_just: u64, fst: u64, snd: u64, f: u64, b: u64) -> u64 {
-    let mut out = vec![];
-    let mut v = borrowed(b);
+    let mut out = Parts(vec![]);
+    let mut v = Own::share(b);
     loop {
-        let t = apply1(f, v);
-        dec(v);
-        out.push(apply1(fst, t));
-        let m = apply1(snd, t);
-        dec(t);
-        if truthy(is_nothing, m) { dec(m); break }
-        v = apply1(from_just, m);
-        dec(m);
+        let t = Own(apply1(f, v.raw()));
+        out.0.push(apply1(fst, t.raw()));
+        let m = Own(apply1(snd, t.raw()));
+        drop(t);
+        if truthy(is_nothing, m.raw()) { break }
+        v = Own(apply1(from_just, m.raw()));
     }
-    own(&out)
+    let r = own(&out.0);
+    out.0.clear();
+    r
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_map_with_index(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
-    let p = new_arr(es.len());
-    for (i, &x) in es.iter().enumerate() { *p.add(2 + i) = apply2(f, imm(i as i64), x) }
-    p as u64
+    let out = Own(new_arr_units(es.len()) as u64);
+    for (i, &x) in es.iter().enumerate() { *(out.raw() as *mut u64).add(2 + i) = apply2(f, imm(i as i64), x) }
+    out.into_raw()
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_apply(fs: u64, xs: u64) -> u64 {
     let (fs, xs) = (elems(fs), elems(xs));
-    let p = new_arr(fs.len() * xs.len());
+    let out = Own(new_arr_units(fs.len() * xs.len()) as u64);
     let mut k = 0;
     for &f in fs {
-        for &x in xs { *p.add(2 + k) = apply1(f, x); k += 1 }
+        for &x in xs { *(out.raw() as *mut u64).add(2 + k) = apply1(f, x); k += 1 }
     }
-    p as u64
+    out.into_raw()
 }
 
 /// A mutable array's buffer: `[header][length, raw][capacity, raw][elements...]`. Slots past the length hold
@@ -772,52 +731,40 @@ pub unsafe extern "C-unwind" fn rt_st_arr_to_assoc(w: u64) -> u64 {
 pub unsafe extern "C-unwind" fn rt_nea_foldr1(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let n = es.len();
-    let mut acc = borrowed(es[n - 1]);
+    let mut acc = Own::share(es[n - 1]);
     for &x in es[..n - 1].iter().rev() {
-        let next = apply2(f, x, acc);
-        dec(acc);
-        acc = next;
+        acc = Own(apply2(f, x, acc.raw()));
     }
-    acc
+    acc.into_raw()
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_nea_foldl1(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
-    let mut acc = borrowed(es[0]);
+    let mut acc = Own::share(es[0]);
     for &x in &es[1..] {
-        let next = apply2(f, acc, x);
-        dec(acc);
-        acc = next;
+        acc = Own(apply2(f, acc.raw(), x));
     }
-    acc
+    acc.into_raw()
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_nea_traverse1(ap: u64, mp: u64, f: u64, xs: u64) -> u64 {
     let es = elems(xs);
     let n = es.len();
-    let fin = effect(final_cell, &[]);
-    let fx = apply1(f, es[n - 1]);
-    let mut acc = apply2(mp, fin, fx);
-    dec(fin);
-    dec(fx);
+    let fin = Own(effect(final_cell, &[]));
+    let fx = Own(apply1(f, es[n - 1]));
+    let mut acc = Own(apply2(mp, fin.raw(), fx.raw()));
+    drop((fin, fx));
     for &x in es[..n - 1].iter().rev() {
-        let c = effect(cons_head, &[]);
-        let fx = apply1(f, x);
-        let m = apply2(mp, c, fx);
-        dec(c);
-        dec(fx);
-        let next = apply2(ap, m, acc);
-        dec(m);
-        dec(acc);
-        acc = next;
+        let c = Own(effect(cons_head, &[]));
+        let fx = Own(apply1(f, x));
+        let m = Own(apply2(mp, c.raw(), fx.raw()));
+        drop((c, fx));
+        acc = Own(apply2(ap, m.raw(), acc.raw()));
     }
-    let lta = effect(list_to_array, &[]);
-    let r = apply2(mp, lta, acc);
-    dec(lta);
-    dec(acc);
-    r
+    let lta = Own(effect(list_to_array, &[]));
+    apply2(mp, lta.raw(), acc.raw())
 }
 
 #[no_mangle]

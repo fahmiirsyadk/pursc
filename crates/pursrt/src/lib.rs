@@ -36,32 +36,25 @@ mod registry {
 use registry::*;
 
 const CLASSES: usize = 16;
-/// Free list heads per field count. Generated code pops/pushes these inline (see codegen).
-#[no_mangle]
 pub static mut FREE: [*mut u64; CLASSES] = [std::ptr::null_mut(); CLASSES];
-/// Last slot of each record label (by label index), probed before scanning a record (see codegen).
 #[no_mangle]
 pub static mut HINTS: [u64; 4096] = [0; 4096];
 static mut PENDING: Vec<*mut u64> = Vec::new();
-static mut STATS: [u64; 3] = [0; 3]; // system allocations, cells allocated, cells freed (runtime paths only)
+static mut STATS: [u64; 3] = [0; 3];
 #[cfg(test)]
 thread_local! { static FREED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) } }
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-/// STATS and immortal cells when this process became a serving worker, which it reports relative to.
 static mut BASE: ([u64; 3], usize) = ([0; 3], 0);
-/// Heap cells made immortal as values of top-level constants.
 static mut ROOTS: Vec<*mut u64> = Vec::new();
-/// Every cell allocated and not yet freed, kept only under `PURSC_STATS=2` so that `report_stats` can list them.
 static mut LIVE: Option<HashSet<*mut u64>> = None;
 
-/// Reference count of static data and top-level constants. It never comes down to 1, so these cells are
-/// never freed and inc/dec on them need no check.
+/// Threshold above which cells are treated as immortal static/top-level roots.
 const IMMORTAL: u32 = 1 << 30;
 
 unsafe fn tag(p: *mut u64) -> u64 { (*p >> 32) & 0xFFFF }
 
-/// Words after the header. A string's count comes from its byte length, so it is not limited to 16 bits.
+/// Words after the header (strings store byte length separately so they aren't limited to 16 bits).
 #[inline(always)]
 unsafe fn fields(p: *mut u64) -> usize {
     match tag(p) {
@@ -70,7 +63,6 @@ unsafe fn fields(p: *mut u64) -> usize {
     }
 }
 
-/// The cell kinds whose word count is not in the header.
 #[cold]
 #[inline(never)]
 unsafe fn wide_fields(p: *mut u64) -> usize {
@@ -83,7 +75,7 @@ unsafe fn wide_fields(p: *mut u64) -> usize {
     }
 }
 
-/// Indices of the reference-counted fields: a closure's code address and a string's bytes are raw.
+/// Reference-counted word range (`CLO`/`ARR` skip raw word 1; leaf/special kinds use `leaf_children`).
 #[inline(always)]
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
     match tag(p) {
@@ -93,8 +85,6 @@ unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
     }
 }
 
-/// The cell kinds whose counted fields are not the generic `1..=fields`: leaves, and a view, whose only counted
-/// field is the buffer it views.
 #[cold]
 #[inline(never)]
 unsafe fn leaf_children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
@@ -105,10 +95,77 @@ unsafe fn immortal(p: *mut u64) -> bool { *(p as *mut u32) >= IMMORTAL / 2 }
 
 unsafe fn layout(n: usize) -> Layout { Layout::from_size_align_unchecked(8 * (n + 1), 8) }
 
-/// Fresh cells of the free-list classes come from a bump chunk, so a net-new cell costs no malloc call.
 #[no_mangle]
 pub static mut BUMP: [*mut u8; 2] = [std::ptr::null_mut(); 2];
 const BUMP_CHUNK: usize = 1 << 20;
+const TRIM_INTERVAL: usize = 16_384;
+const DEFAULT_KEEP_CHUNKS: usize = 4;
+static mut BUMP_BASE: *mut u8 = std::ptr::null_mut();
+static mut CHUNKS: Vec<(*mut u8, usize)> = Vec::new();
+static mut FREED_SINCE_TRIM: usize = 0;
+static mut KEEP_CHUNKS: Option<usize> = None;
+
+unsafe fn keep_chunks() -> usize {
+    *KEEP_CHUNKS.get_or_insert_with(|| {
+        std::env::var("PURSC_KEEP_CHUNKS").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(DEFAULT_KEEP_CHUNKS)
+    })
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn trim_heaps() -> usize {
+    let keep = keep_chunks();
+    if CHUNKS.len() <= keep { return 0; }
+    CHUNKS.sort_unstable_by_key(|&(b, _)| b as usize);
+    let mut reclaimed = vec![0usize; CHUNKS.len()];
+    for (n, &head) in FREE.iter().enumerate() {
+        let cell_bytes = 8 * (n.max(1) + 1);
+        let mut p = head;
+        while !p.is_null() {
+            let addr = p as usize;
+            let idx = CHUNKS.partition_point(|&(b, _)| (b as usize) <= addr);
+            if idx > 0 {
+                let ci = idx - 1;
+                let (base, used) = CHUNKS[ci];
+                if addr < (base as usize) + used { reclaimed[ci] += cell_bytes; }
+            }
+            p = *p.add(1) as *mut u64;
+        }
+    }
+    let max_drop = CHUNKS.len() - keep;
+    let mut dropped = 0usize;
+    let mut dead = vec![false; CHUNKS.len()];
+    for ci in 0..CHUNKS.len() {
+        if dropped == max_drop { break; }
+        if reclaimed[ci] == CHUNKS[ci].1 {
+            dead[ci] = true;
+            dropped += 1;
+        }
+    }
+    if dropped == 0 { return 0; }
+    for slot in &mut FREE {
+        let mut link: *mut *mut u64 = slot;
+        while !(*link).is_null() {
+            let p = *link;
+            let next = *p.add(1) as *mut u64;
+            let addr = p as usize;
+            let idx = CHUNKS.partition_point(|&(b, _)| (b as usize) <= addr);
+            let is_dead = idx > 0 && {
+                let ci = idx - 1;
+                let (base, used) = CHUNKS[ci];
+                dead[ci] && addr < (base as usize) + used
+            };
+            if is_dead { *link = next; } else { link = p.add(1) as *mut *mut u64; }
+        }
+    }
+    let l = Layout::from_size_align_unchecked(BUMP_CHUNK, 8);
+    let mut kept = Vec::with_capacity(CHUNKS.len() - dropped);
+    for (ci, &(base, used)) in CHUNKS.iter().enumerate() {
+        if dead[ci] { dealloc(base, l); } else { kept.push((base, used)); }
+    }
+    CHUNKS = kept;
+    dropped
+}
 
 unsafe fn get(n: usize) -> *mut u64 {
     if n < CLASSES && !FREE[n].is_null() {
@@ -125,9 +182,14 @@ unsafe fn get(n: usize) -> *mut u64 {
     }
     let bytes = 8 * (n.max(1) + 1);
     if (BUMP[1] as usize) - (BUMP[0] as usize) < bytes {
+        if !BUMP_BASE.is_null() {
+            let used = (BUMP[0] as usize) - (BUMP_BASE as usize);
+            if used > 0 { CHUNKS.push((BUMP_BASE, used)); }
+        }
         let l = Layout::from_size_align_unchecked(BUMP_CHUNK, 8);
         let chunk = alloc(l);
         if chunk.is_null() { std::alloc::handle_alloc_error(l) }
+        BUMP_BASE = chunk;
         BUMP = [chunk, chunk.add(BUMP_CHUNK)];
         trace::alloc_chunk(BUMP_CHUNK as u32, n as u16);
     }
@@ -143,10 +205,19 @@ unsafe fn put(p: *mut u64) {
     FREED_HERE.with(|c| c.set(c.get() + 1));
     if let Some(live) = LIVE.as_mut() { live.remove(&p); }
     let n = fields(p);
-    if n < CLASSES { *p.add(1) = FREE[n] as u64; FREE[n] = p } else { dealloc(p as *mut u8, layout(n)) }
+    if n < CLASSES {
+        *p.add(1) = FREE[n] as u64;
+        FREE[n] = p;
+        FREED_SINCE_TRIM += 1;
+        if FREED_SINCE_TRIM >= TRIM_INTERVAL {
+            FREED_SINCE_TRIM = 0;
+            if CHUNKS.len() > keep_chunks() { trim_heaps(); }
+        }
+    } else {
+        dealloc(p as *mut u8, layout(n))
+    }
 }
 
-/// Decrements every pointer field; cells reaching zero are queued (no recursion, so long lists are safe).
 #[inline(always)]
 unsafe fn release_children(p: *mut u64) {
     for i in children(p) {
@@ -191,7 +262,6 @@ unsafe fn dec(v: u64) {
     }
 }
 
-/// Makes the value of a top-level constant immortal. It owns the reference it is given.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_immortal(v: u64) -> u64 {
     let p = v as *mut u64;
@@ -199,8 +269,7 @@ pub unsafe extern "C-unwind" fn rt_immortal(v: u64) -> u64 {
     0
 }
 
-/// Calls closure `f` (a cell owned by the caller, whose code takes the environment borrowed and the
-/// argument owned) and releases `f` afterwards.
+/// Calls closure `f` (owned by the caller; code borrows `f` and consumes `x`) and releases `f` afterwards.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_apply(f: u64, x: u64) -> u64 {
     let code: extern "C-unwind" fn(u64, u64) -> u64 = std::mem::transmute(*(f as *const u64).add(1));
@@ -208,15 +277,12 @@ pub unsafe extern "C-unwind" fn rt_apply(f: u64, x: u64) -> u64 {
     code(f, x)
 }
 
-/// The value of `label` in record `r`, which is borrowed.
 pub unsafe fn field(r: u64, label: u64) -> u64 {
     let p = r as *mut u64;
     let pairs = std::slice::from_raw_parts(p.add(1), fields(p));
     pairs.chunks_exact(2).find(|c| c[0] == label).map(|c| c[1]).expect("record field")
 }
 
-/// Record cells are `[label, value]` pairs with immediate labels, so release_children skips the labels.
-/// A record about to be updated: the record itself when unique, otherwise a copy (`r` is consumed).
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_copy(r: u64) -> u64 {
     let p = r as *mut u64;
@@ -229,15 +295,12 @@ pub unsafe extern "C-unwind" fn rt_copy(r: u64) -> u64 {
     q as u64
 }
 
-/// `Effect a` is a closure that runs when applied to `unit`. These build the effects of `Effect`'s
-/// foreign imports; their code receives the closure (borrowed) and `unit`.
 const UNIT: u64 = 1;
 const TRUE: u64 = 3;
 const FALSE: u64 = 1;
 
 const fn imm(n: i64) -> u64 { ((n << 1) | 1) as u64 }
 
-/// Heap cells kept alive by top-level constants: the roots and what they reach.
 unsafe fn immortal_cells() -> HashSet<*mut u64> {
     let mut seen: HashSet<*mut u64> = ROOTS.iter().copied().collect();
     let mut stack = ROOTS.clone();
@@ -250,13 +313,11 @@ unsafe fn immortal_cells() -> HashSet<*mut u64> {
     seen
 }
 
-/// Starts counting from here: a forked worker reports only the cells it allocates and frees itself.
 pub unsafe fn stats_from_here() {
     BASE = (STATS, immortal_cells().len());
 }
 
-/// With `PURSC_STATS` set, reports this process's cells (allocated, freed, live at exit) tagged with its pid.
-/// With `PURSC_STATS=2`, every live cell that is not immortal follows, one line each.
+/// With `PURSC_STATS` set, reports cell allocations/frees and live count at exit (`2` dumps live cells).
 pub unsafe fn report_stats() {
     use std::io::Write;
     trace::finish();
@@ -277,7 +338,6 @@ pub unsafe fn report_stats() {
     let _ = std::io::stderr().write_all(out.as_bytes());
 }
 
-/// One line per live cell that is not immortal, sorted by address: its summary, then its words.
 unsafe fn live_cells(shared: &HashSet<*mut u64>) -> String {
     let Some(live) = LIVE.as_ref() else { return String::new() };
     let mut cells: Vec<*mut u64> = live.iter().copied().filter(|p| !immortal(*p) && !shared.contains(p)).collect();
@@ -294,14 +354,12 @@ unsafe fn live_cells(shared: &HashSet<*mut u64>) -> String {
     out
 }
 
-/// A word of a live cell: an immediate, a live cell (its summary), or a raw word such as a code address.
 unsafe fn word(v: u64) -> String {
     if v & 1 == 1 { return format!("imm {}", v as i64 >> 1) }
     let p = v as *mut u64;
     if LIVE.as_ref().is_some_and(|live| live.contains(&p)) { summary(p) } else { format!("raw {v:#x}") }
 }
 
-/// A cell's address, tag name, reference count and size, with the value of a string or a Number.
 unsafe fn summary(p: *mut u64) -> String {
     let t = tag(p);
     let name = TAGS.iter().find(|(_, v)| *v == t).map_or(format!("tag {t:#x}"), |(n, _)| n.to_string());
@@ -325,14 +383,11 @@ extern "C" { static pursc_inline_alloc: u8; }
 #[cfg(not(test))]
 const MIN_STACK: usize = 8 << 20;
 
-/// A clear message when the program thread runs off its stack. The runtime defines `main` itself, so Rust's own
-/// handler is never installed: a guard-page hit would be a bare segfault.
 #[cfg(not(test))]
 mod overflow {
     static mut LOW: usize = 0;
     static mut MSG: &[u8] = b"";
 
-    /// Records the calling thread's stack and gives it an alternate stack for the handler.
     pub unsafe fn watch(size: usize) {
         let mut attr: libc::pthread_attr_t = std::mem::zeroed();
         if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 { return }
@@ -354,8 +409,7 @@ mod overflow {
         libc::sigaction(libc::SIGBUS, &sa, std::ptr::null_mut());
     }
 
-    /// A fault within 1 MiB below the stack (its guard pages, or a frame that stepped past them) is an overflow:
-    /// say so and abort. Any other fault gets the default action when the instruction runs again.
+    /// A fault within 1 MiB below the stack (guard pages or stepped frame) is an overflow.
     unsafe extern "C" fn handler(sig: i32, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
         let at = (*info).si_addr() as usize;
         if LOW != 0 && at < LOW + 4096 && at + (1 << 20) >= LOW {
@@ -367,7 +421,6 @@ mod overflow {
     }
 }
 
-/// A stack size in bytes, with an optional `k`, `m` or `g` suffix.
 #[cfg(not(test))]
 fn stack_size(s: &str) -> Option<usize> {
     let s = s.trim().to_ascii_lowercase();
@@ -378,8 +431,6 @@ fn stack_size(s: &str) -> Option<usize> {
     n.trim().parse::<usize>().ok().and_then(|n| n.checked_shl(shift)).filter(|&n| n >= 64 << 10)
 }
 
-/// Runs the program on a thread with a large stack (deep non-tail recursion is common in FP): 1 GiB unless
-/// `PURSC_STACK_SIZE` says otherwise, and smaller when the system refuses to reserve that much.
 #[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
@@ -399,4 +450,134 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     t.join().expect("main thread");
     unsafe { report_stats() };
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_heaps_reclaims_empty_bump_chunks() {
+        let _g = TEST_LOCK.lock().unwrap();
+        unsafe {
+            let mut ptrs = Vec::new();
+            let mut allocated = 0usize;
+            let sizes = [1usize, 2, 4];
+            let mut k = 0usize;
+            while allocated < 7 * (1 << 20) {
+                let n = sizes[k % sizes.len()];
+                k += 1;
+                let p = rt_alloc(REC, n as u64);
+                for i in 1..=n { *p.add(i) = UNIT; }
+                ptrs.push(p);
+                allocated += 8 * (n + 1);
+            }
+            let chunks_before = CHUNKS.len();
+            assert!(chunks_before >= 6, "expected >= 6 retired chunks, got {chunks_before}");
+            for p in ptrs { rt_free_raw(p); }
+            let manual = trim_heaps();
+            let chunks_after = CHUNKS.len();
+            assert!(
+                chunks_before - chunks_after >= 2,
+                "expected >= 2 reclaimed chunks (before={chunks_before}, after={chunks_after}, manual={manual})"
+            );
+            assert!(chunks_after <= keep_chunks());
+            let q = rt_alloc(REC, 2);
+            *q.add(1) = UNIT;
+            *q.add(2) = UNIT;
+            rt_free(q);
+        }
+    }
+
+    static mut CALLS: usize = 0;
+
+    unsafe fn throw_after_one() -> u64 {
+        CALLS += 1;
+        if CALLS >= 2 {
+            let msg = string::new_str(&[b"boom"]);
+            let err = aff::rt_error(msg);
+            dec(msg);
+            effect::throw(err);
+        }
+        string::new_str(&[b"ok"])
+    }
+
+    extern "C-unwind" fn cb1(_f: u64, x: u64) -> u64 { unsafe { dec(x); throw_after_one() } }
+    extern "C-unwind" fn cb2_b(_f: u64, y: u64) -> u64 { unsafe { dec(y); throw_after_one() } }
+    extern "C-unwind" fn cb2_a(_f: u64, x: u64) -> u64 { unsafe { dec(x); effect::effect(cb2_b, &[]) } }
+
+    unsafe fn assert_no_leak(f: impl FnOnce()) {
+        let base = STATS[1] as i64 - STATS[2] as i64;
+        CALLS = 0;
+        let res = effect::catching(f);
+        assert!(res.is_err(), "expected callback to throw");
+        dec(effect::take_thrown());
+        let after = STATS[1] as i64 - STATS[2] as i64;
+        assert_eq!(after - base, 0, "leaked {} cell(s) during unwind", after - base);
+    }
+
+    unsafe fn make_str_arr(n: usize) -> u64 {
+        let arr = rt_alloc(ARR, 1 + n as u64);
+        *arr.add(1) = n as u64;
+        for i in 0..n { *arr.add(2 + i) = string::new_str(&[b"item"]); }
+        arr as u64
+    }
+
+    #[test]
+    fn unwind_guards_prevent_leaks_on_callback_throws() {
+        let _g = TEST_LOCK.lock().unwrap();
+        unsafe {
+            let xs = make_str_arr(3);
+            let f2 = effect::effect(cb2_a, &[]);
+            assert_no_leak(|| { let _ = array::rt_arr_map_with_index(f2, xs); });
+            assert_no_leak(|| { let _ = array::rt_arr_foldl(f2, UNIT, xs); });
+            dec(f2);
+            dec(xs);
+
+            let f1 = effect::effect(cb1, &[]);
+            let f1_b = effect::effect(cb1, &[]);
+            let fs = rt_alloc(ARR, 3);
+            *fs.add(1) = 2;
+            *fs.add(2) = f1;
+            *fs.add(3) = f1_b;
+            let xs2 = make_str_arr(2);
+            assert_no_leak(|| { let _ = array::rt_arr_apply(fs as u64, xs2); });
+            dec(fs as u64);
+            dec(xs2);
+
+            let k1 = string::new_str(&[b"k1"]);
+            let k2 = string::new_str(&[b"k2"]);
+            let v1 = string::new_str(&[b"v1"]);
+            let v2 = string::new_str(&[b"v2"]);
+            let pairs = [k1, v1, k2, v2];
+            let obj = abi::rt_obj_new(pairs.as_ptr(), 2);
+            let fn1 = effect::effect(cb1, &[]);
+            let fn2 = effect::effect(cb2_a, &[]);
+            assert_no_leak(|| { let _ = object::rt_obj_fmap(obj, fn1); });
+            assert_no_leak(|| { let _ = object::rt_obj_map_with_key(obj, fn2); });
+            dec(fn1);
+            dec(fn2);
+            dec(obj);
+
+            let name = string::new_str(&[b"a"]);
+            let lbl = imm(10);
+            let table = rt_alloc(REC, 2);
+            *table.add(1) = name;
+            *table.add(2) = lbl;
+            let rec = rt_alloc(REC, 4);
+            *rec.add(1) = lbl;
+            *rec.add(2) = string::new_str(&[b"va"]);
+            *rec.add(3) = imm(11);
+            *rec.add(4) = string::new_str(&[b"vb"]);
+            let fn1 = effect::effect(cb1, &[]);
+            assert_no_leak(|| {
+                CALLS = 1;
+                inc(rec as u64);
+                let _ = record::rt_builder_modify(name, fn1, rec as u64, table as u64);
+            });
+            dec(fn1);
+            dec(rec as u64);
+            dec(table as u64);
+        }
+    }
 }
