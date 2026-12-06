@@ -74,13 +74,18 @@ pub(crate) fn static_str_bytes(s: &[u16]) -> Vec<u8> {
 }
 
 /// `inline_alloc`: pop/push the runtime free lists in generated code (fast). Off routes every
-/// allocation and free through the runtime, which keeps exact counts for leak checking.
-pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
+/// allocation and free through the runtime, which keeps exact counts for leak checking. `target` is a target
+/// triple such as `aarch64-unknown-linux-gnu`; `None` compiles for the host.
+pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool, target: Option<&str>) -> Result<Vec<u8>> {
     let mut flags = settings::builder();
     flags.set("opt_level", "speed")?;
     flags.set("is_pic", "true")?;
     flags.set("unwind_info", "true")?;
-    let isa = cranelift_native::builder().map_err(|e| anyhow!(e))?.finish(settings::Flags::new(flags))?;
+    let isa = match target {
+        Some(t) => cranelift_codegen::isa::lookup_by_name(t).map_err(|e| anyhow!("target {t}: {e}"))?,
+        None => cranelift_native::builder().map_err(|e| anyhow!(e))?,
+    };
+    let isa = isa.finish(settings::Flags::new(flags))?;
     let mut m = ObjectModule::new(ObjectBuilder::new(isa, "pursc", default_libcall_names())?);
     let sig = |m: &ObjectModule, n: usize, nrets: usize| -> Signature {
         let mut s = m.make_signature();

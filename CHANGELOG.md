@@ -7,6 +7,14 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.36: aarch64 Linux, macOS arm64, and `--target`
+
+- **Mach-O `.eh_frame` (`crates/pursc/src/eh.rs`):** On arm64 Mach-O, the section is written with pc-relative pointers that the object crate encodes as `SUBTRACTOR`/`UNSIGNED` pairs, and the personality is reached through the GOT (`DW_EH_PE_indirect`, `ARM64_RELOC_POINTER_TO_GOT`), as clang writes it. x86_64 Mach-O is refused with a clear error.
+- **`--target <triple>` (`crates/pursc/src/{main,codegen}.rs`, `crates/pursc/Cargo.toml`):** The single-file invocation can now target another platform. It picks the Cranelift ISA by triple (cranelift-codegen now builds the `x86` and `arm64` backends), passes `--target` to clang under `--llvm`, chooses link flags by the target's OS, and links `target/<triple>/release/libpursrt.a` unless `PURSC_RUNTIME` names another archive. macOS links add `-liconv`.
+- **macOS runtime fixes (`crates/pursrt-ext/src/{fs,http}.rs`):** `libc::open`'s variadic mode is passed as `c_uint`, since macOS's `mode_t` is 16 bits. `become_worker`'s parent pid is used only on Linux.
+- **CI (`.github/workflows/ci.yml`):** The test job runs on `ubuntu-latest`, `ubuntu-24.04-arm` and `macos-14`. The Node reference runs fall back to the hard stack limit where `ulimit -s unlimited` is refused, and the 4-worker server suite runs only on Linux.
+- **Verification:** On aarch64 Linux (cross-built in Docker, run under qemu), `cargo test --workspace` passes (`40 pursc + 13 pursrt + 1 pursrt-ext`), and the 7 stdout example suites (`Tests`..`TrmcTests`) match Node under Cranelift and `--llvm`, normal and `--checked` (`live at exit=0`). x86_64 pursc with `--target aarch64-unknown-linux-gnu` builds `Tests` and `ThrowTests` binaries that match Node under qemu. For macOS, `RUSTFLAGS="-D warnings" cargo check --target aarch64-apple-darwin --workspace --tests` passes. `ThrowTests` built with `--target aarch64-apple-darwin` links with `ld64.lld` into an `__unwind_info` with DWARF-mode entries for its 46 LSDAs, under both Cranelift and `--llvm`. A run on real macOS is left to the `macos-14` CI job.
+
 ## 4.35: worker-wrapper two-word return unboxing
 
 - **Two-word returns in Native IR (`crates/pursc/src/{ir,lower/mod}.rs`):** Added `Func::ret2: bool`, `T::Ret2(V, V)`, and `T::Let2(V, V, usize, Vec<V>, Box<T>)` to pass and bind two scalar/reference words directly in registers instead of allocating a heap cell.

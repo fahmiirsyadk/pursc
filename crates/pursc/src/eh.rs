@@ -2,13 +2,17 @@
 //! functions with landing pads also name the personality routine `pursc_personality` (pursrt's `unwind.rs`) and point
 //! at their LSDA, the call-site table the personality reads. Written as cranelift-object's `.eh_frame` is, with
 //! pc-relative relocations only, so the object needs no text relocations.
+//!
+//! On Mach-O (arm64 only), the section is `__TEXT,__eh_frame` and ld64 turns it into compact unwind entries. arm64
+//! Mach-O has no pc-relative data relocation, so the object crate writes each one as a `SUBTRACTOR`/`UNSIGNED`
+//! pair. ld64 also requires the personality to be reached through the GOT, as clang emits it.
 use anyhow::{anyhow, Result};
 use cranelift_codegen::isa::unwind::UnwindInfo;
 use cranelift_object::object::{
     write::{Object, Relocation as ObjectRelocation, StandardSection, SymbolId},
-    BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind,
+    Architecture, BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind,
 };
-use gimli::constants::{DwEhPe, DW_EH_PE_absptr, DW_EH_PE_pcrel, DW_EH_PE_sdata4, DW_EH_PE_sdata2, DW_EH_PE_sdata8, DW_EH_PE_udata2, DW_EH_PE_udata4, DW_EH_PE_udata8};
+use gimli::constants::{DwEhPe, DW_EH_PE_absptr, DW_EH_PE_indirect, DW_EH_PE_pcrel, DW_EH_PE_sdata4, DW_EH_PE_sdata2, DW_EH_PE_sdata8, DW_EH_PE_udata2, DW_EH_PE_udata4, DW_EH_PE_udata8};
 use gimli::write::{Address, CommonInformationEntry, EhFrame, EndianVec, FrameTable, RelocateWriter, Relocation, RelocationTarget};
 
 /// A function's unwind info, and the LSDA of a function with landing pads.
@@ -23,13 +27,18 @@ pub struct Fde {
 pub fn write(object: &mut Object<'static>, cie: CommonInformationEntry, align: u64, personality: Option<SymbolId>, fdes: Vec<Fde>) -> Result<()> {
     let mut symbols = vec![];
     let mut table = FrameTable::default();
+    let (format, arch) = (object.format(), object.architecture());
+    if format == BinaryFormat::MachO && arch != Architecture::Aarch64 {
+        return Err(anyhow!("Mach-O .eh_frame is supported on arm64 only"));
+    }
     let pe = DwEhPe(DW_EH_PE_pcrel.0 | DW_EH_PE_sdata4.0);
+    let personality_pe = if format == BinaryFormat::MachO { DwEhPe(DW_EH_PE_indirect.0 | pe.0) } else { pe };
     let mut cie = cie;
     cie.fde_address_encoding = pe;
     let plain = table.add_cie(cie.clone());
     let with_lsda = personality.map(|p| {
         let mut c = cie;
-        c.personality = Some((pe, symbol_address(&mut symbols, p)));
+        c.personality = Some((personality_pe, symbol_address(&mut symbols, p)));
         c.lsda_encoding = Some(pe);
         table.add_cie(c)
     });
@@ -51,10 +60,9 @@ pub fn write(object: &mut Object<'static>, cie: CommonInformationEntry, align: u
     let EhFrame(Section { writer, relocations }) = eh;
     let section = object.section_id(StandardSection::EhFrame);
     object.append_section_data(section, &writer.into_vec(), align);
-    let format = object.format();
     for r in relocations {
         let RelocationTarget::Symbol(i) = r.target else { continue };
-        let flags = relocation_flags(r.eh_pe, r.size, format)?;
+        let flags = relocation_flags(r.eh_pe, r.size)?;
         object
             .add_relocation(section, ObjectRelocation { offset: r.offset as u64, symbol: symbols[i], addend: r.addend, flags })
             .map_err(|e| anyhow!("failed to record .eh_frame relocation: {e}"))?;
@@ -83,12 +91,14 @@ impl RelocateWriter for Section {
 }
 
 /// The object crate's flags for a gimli `.eh_frame` relocation.
-fn relocation_flags(eh_pe: Option<DwEhPe>, size: u8, format: BinaryFormat) -> Result<RelocationFlags> {
+fn relocation_flags(eh_pe: Option<DwEhPe>, size: u8) -> Result<RelocationFlags> {
     let Some(pe) = eh_pe else {
         return Ok(RelocationFlags::Generic { kind: RelocationKind::Absolute, encoding: RelocationEncoding::Generic, size: size * 8 });
     };
     let (application, encoding) = (pe.application(), pe.format());
-    let kind = if application == DW_EH_PE_absptr {
+    let kind = if pe.is_indirect() {
+        RelocationKind::GotRelative
+    } else if application == DW_EH_PE_absptr {
         RelocationKind::Absolute
     } else if application == DW_EH_PE_pcrel {
         RelocationKind::Relative
@@ -106,8 +116,5 @@ fn relocation_flags(eh_pe: Option<DwEhPe>, size: u8, format: BinaryFormat) -> Re
     } else {
         return Err(anyhow!("unsupported eh_frame pointer format {encoding:?}"));
     };
-    if matches!(format, BinaryFormat::MachO) && kind == RelocationKind::Relative {
-        return Err(anyhow!("Mach-O .eh_frame emission is not yet supported"));
-    }
     Ok(RelocationFlags::Generic { kind, encoding: RelocationEncoding::Generic, size: bits })
 }

@@ -22,7 +22,7 @@ mod pkg;
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
-const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--debug] [--release] [--llvm] [--dump-ir] [--time] [--list-missing]";
+const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--debug] [--release] [--llvm] [--target <triple>] [--dump-ir] [--time] [--list-missing]";
 
 fn include_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![];
@@ -39,15 +39,28 @@ fn include_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// The runtime archive for a cross `--target`: where `cargo build --release --target <triple>` puts it, beside the
+/// host `target/release/` that holds this pursc.
+fn cargo_target_runtime(triple: &str) -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let lib = exe.parent().and_then(Path::parent).map(|t| t.join(triple).join("release/libpursrt.a"));
+    match lib {
+        Some(lib) if lib.is_file() => Ok(lib),
+        _ => bail!("no runtime for {triple}: run `cargo build --release -p pursrt --target {triple}` or set PURSC_RUNTIME"),
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first().filter(|c| cli::COMMANDS.contains(&c.as_str())) { return cli::run(cmd, &args[1..]) }
     let (mut out, mut input, mut ffi_paths, mut checked, mut dump_ir, mut time, mut list, mut debug, mut use_llvm) = (None, None, vec![], false, false, false, false, false, false);
+    let mut target = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-o" => out = Some(it.next().context(USAGE)?.clone()),
             "--ffi" => ffi_paths.push(PathBuf::from(it.next().context(USAGE)?)),
+            "--target" => target = Some(it.next().context(USAGE)?.clone()),
             "--checked" => checked = true,
             "--debug" => debug = true,
             "--release" | "--llvm" => use_llvm = true,
@@ -93,6 +106,7 @@ fn main() -> Result<()> {
         let clang = std::env::var("PURSC_CLANG").unwrap_or_else(|_| "clang".into());
         let st = match Command::new(&clang)
             .args(["-O3", "-fPIC", "-Wno-override-module", "-c", "-x", "ir"])
+            .args(target.iter().map(|t| format!("--target={t}")))
             .arg(&ll_path)
             .arg("-o")
             .arg(&obj_path)
@@ -109,7 +123,7 @@ fn main() -> Result<()> {
         }
         let _ = std::fs::remove_file(&ll_path);
     } else {
-        let obj = codegen::emit(&prog, &rc, !checked)?;
+        let obj = codegen::emit(&prog, &rc, !checked, target.as_deref())?;
         std::fs::write(&obj_path, obj)?;
     }
     let t2 = Instant::now();
@@ -135,12 +149,17 @@ fn main() -> Result<()> {
         extra_flags.extend(ul.link_flags.iter().cloned());
     }
 
-    let runtime = match std::env::var_os("PURSC_RUNTIME") {
-        Some(p) => PathBuf::from(p),
-        None => std::env::current_exe()?.with_file_name("libpursrt.a"),
+    let runtime = match (std::env::var_os("PURSC_RUNTIME"), &target) {
+        (Some(p), _) => PathBuf::from(p),
+        (None, None) => std::env::current_exe()?.with_file_name("libpursrt.a"),
+        (None, Some(t)) => cargo_target_runtime(t)?,
     };
-    let mut link_flags: Vec<&str> = if cfg!(target_os = "macos") {
-        vec!["-o", &out, "-Wl,-dead_strip"]
+    let macos = match &target {
+        Some(t) => t.contains("-apple-"),
+        None => cfg!(target_os = "macos"),
+    };
+    let mut link_flags: Vec<&str> = if macos {
+        vec!["-o", &out, "-Wl,-dead_strip", "-liconv"]
     } else {
         vec!["-o", &out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
     };

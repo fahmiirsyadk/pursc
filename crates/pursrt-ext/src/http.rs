@@ -138,6 +138,7 @@ fn listener(host: std::net::IpAddr, port: u16, reuseport: bool) -> io::Result<St
 }
 
 /// First step in a forked worker: it dies with the parent's thread, and it counts its own cells from here on.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 unsafe fn become_worker(parent: i32) {
     #[cfg(target_os = "linux")]
     if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) != 0 || libc::getppid() != parent { std::process::exit(1) }

@@ -239,7 +239,7 @@ fn run(job: Job) -> Result<Out, String> {
         }
         Job::Open(p, flags, mode) => {
             let c = cpath_of(&p)?;
-            let fd = unsafe { libc::open(c.as_ptr(), open_flags(&flags)?, mode.unwrap_or(0o666) as libc::mode_t) };
+            let fd = unsafe { libc::open(c.as_ptr(), open_flags(&flags)?, mode.unwrap_or(0o666) as libc::c_uint) };
             if fd < 0 { fail(std::io::Error::last_os_error(), "open", &p) } else { Ok(Out::Int(fd as i64)) }
         }
         Job::Read(fd, len, pos) => read_at(fd, len, pos),
@@ -600,7 +600,7 @@ unsafe fn cpath(p: &[u8]) -> CString { CString::new(p.to_vec()).unwrap_or_else(|
 /// open descriptor. A read stream opens its file when it is created, as Node's does.
 unsafe fn open_stream(p: u64, write: bool) -> u64 {
     let flags = if write { libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC } else { libc::O_RDONLY };
-    let fd = libc::open(cpath(&utf8(p)).as_ptr(), flags, 0o666 as libc::mode_t);
+    let fd = libc::open(cpath(&utf8(p)).as_ptr(), flags, 0o666 as libc::c_uint);
     if fd < 0 { throw(&io_msg(std::io::Error::last_os_error(), "open", &utf8(p))) }
     crate::stream::stream(if write { 2 } else { 1 }, &utf8(p), fd as i64)
 }

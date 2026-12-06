@@ -59,6 +59,8 @@ All state lives in the project (manifest, lock, `bin/`) plus the global cache. N
 
 pursc ships as one static binary with the runtime library embedded for each supported target (linux x86_64/aarch64 musl first). Cranelift can target other architectures, so `--target` gives cross-compiled static binaries without the host toolchain. Linking currently uses the system `cc`; the long-term option is to ship a bundled linker (e.g. invoke lld or mold, or a minimal static link) so no C toolchain is needed.
 
+Built so far: pursc runs on Linux `x86_64`/`aarch64` (glibc) and macOS `arm64`. `--target <triple>` on the single-file invocation selects the Cranelift ISA (or clang's `--target` under `--llvm`) and links `target/<triple>/release/libpursrt.a` with `$CC`; the runtime is not yet embedded, and `pursc build` has no `--target`.
+
 ## Decisions needed
 
 1. **Project manifest**: (a) read `spago.yaml`, so existing projects work unchanged, or (b) a new small `pursc.toml`/`purs.json`-based manifest, which is cleaner and has no spago heritage. Recommendation: read spago.yaml (the dependencies and package set parts only) and accept purs.json, and write our own lock.

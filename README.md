@@ -8,6 +8,7 @@
 - **Low memory & no GC pauses:** Memory is freed deterministically without a tracing garbage collector, keeping tail latency predictable and memory usage ~5–10× lower than Node.js.
 - **Standalone toolchain:** Downloads and manages `purs` (`0.15.16`), resolves PureScript registry package sets (`pursc.lock`), and links only modules reachable from `main`.
 - **Batteries-included runtime:** `Aff` / `ParAff`, native `argonaut-core` JSON, `Foreign.Object`, UTF-16 strings & regex, `Pursc.IO` (files & TCP with cancellation), multi-worker `Pursc.HTTP` server + `https://` client, and Node-compatible stdlib modules (`Node.FS`, `Node.Buffer`, `Node.Process`, `Node.Path`, `Node.EventEmitter`).
+- **Linux and macOS:** runs on Linux `x86_64` and `aarch64` and on macOS `arm64`, and `--target` cross-compiles.
 - **Custom C / staticlib FFI:** Link project `.c` sources or `.a`/`.o` archives from `spago.yaml` or `--ffi` via [`include/pursc.h`](include/pursc.h).
 
 ## Benchmarks
@@ -44,7 +45,7 @@ A 4-worker `pursc` HTTP server peaks at ~2 MB PSS vs 429 MB PSS for a 4-worker N
 
 ## Quick Start
 
-Targets Linux (`x86_64`). Requires `cargo` and a system C linker (`cc`); `pursc` downloads the pinned `purs` binary and PureScript packages automatically on first use.
+Runs on Linux (`x86_64`, `aarch64`) and macOS (`arm64`). Requires `cargo` and a system C linker (`cc`); `pursc` downloads the pinned `purs` binary and PureScript packages automatically on first use.
 
 ```bash
 cargo build --release
@@ -62,7 +63,16 @@ target/release/pursc init hello && cd hello
 | `pursc build [--release] [-o dir]` | Compile every `src/` module with `main` into `bin/` (`--release` uses LLVM `-O3`) |
 | `pursc run [--release] [-- args]` | Build and run `Main` |
 | `pursc test [--release] [-- args]` | Build and run `Test.Main` |
-| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--release` / `--llvm`, `--ffi`, `--checked`, `--debug`) |
+| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--release` / `--llvm`, `--target <triple>`, `--ffi`, `--checked`, `--debug`) |
+
+## Cross-compiling
+
+`--target` picks the code generator's target. Build the runtime for it once, and give the linker for it in `CC`:
+
+```bash
+cargo build --release -p pursrt --target aarch64-unknown-linux-gnu
+CC=aarch64-linux-gnu-gcc target/release/pursc output/Main/corefn.json -o main --target aarch64-unknown-linux-gnu
+```
 
 ## Custom Native FFI
 

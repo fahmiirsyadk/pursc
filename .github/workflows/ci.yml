@@ -9,8 +9,13 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
-  linux:
-    runs-on: ubuntu-latest
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-14]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -64,7 +69,7 @@ jobs:
           compile_with_lock examples
           mkdir -p examples/bin examples/tmp
           for m in Tests AffTests ParTests StringTests ThrowTests CycleTests; do
-            (ulimit -s unlimited; node --stack-size=60000 -e "import('./examples/output/$m/index.js').then(m => m.main())") > examples/bin/expected-$m.txt
+            (ulimit -s unlimited 2>/dev/null || ulimit -s hard; node --stack-size=60000 -e "import('./examples/output/$m/index.js').then(m => m.main())") > examples/bin/expected-$m.txt
             for mode in "" "--checked" "--llvm" "--llvm --checked"; do
               target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
               PURSC_STATS=1 examples/bin/$m > examples/bin/actual-$m.txt 2> examples/bin/stats-$m.txt
@@ -76,7 +81,7 @@ jobs:
           done
           m=IoTests
           rm -rf examples/tmp/io-test
-          (cd examples && ulimit -s unlimited && printf 'from stdin\n' | node --stack-size=60000 -e "import('./output/$m/index.js').then(x => x.main())") > examples/bin/expected-$m.txt 2> examples/bin/expected-$m.err
+          (cd examples && { ulimit -s unlimited 2>/dev/null || ulimit -s hard; } && printf 'from stdin\n' | node --stack-size=60000 -e "import('./output/$m/index.js').then(x => x.main())") > examples/bin/expected-$m.txt 2> examples/bin/expected-$m.err
           for mode in "" "--checked" "--llvm" "--llvm --checked"; do
             rm -rf examples/tmp/io-test
             target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
@@ -131,7 +136,9 @@ jobs:
             trap - EXIT
             [ "$(grep -c "live at exit=0 " $stats)" -eq "$w" ] || { cat $stats; echo "$bin workers=$w: leak or missing stats"; exit 1; }
           }
-          for w in 1 4; do
+          # Only Linux forks workers; elsewhere the server is one process.
+          for w in 1 $([ "$RUNNER_OS" = Linux ] && echo 4); do
             serve_and_check examples/server/bin/server.checked $w examples/server/bin/stats-sync-$w.txt / /work "/work?x=1"
             serve_and_check examples/server/bin/async.checked $w examples/server/bin/stats-async-$w.txt / /work /sleep /proxy /par /boom /syncboom
           done
+
