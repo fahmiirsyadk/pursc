@@ -56,7 +56,8 @@ jobs:
             (
               cd "$dir"
               "$GITHUB_WORKSPACE/target/release/pursc" install
-              mapfile -t globs < <(python3 -c '
+              globs=()
+              while IFS= read -r g; do globs+=("$g"); done < <(python3 -c '
           import json, os
           home = os.path.expanduser("~/.cache/pursc/pkg")
           lock = json.load(open("pursc.lock"))
