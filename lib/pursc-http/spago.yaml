@@ -6,6 +6,8 @@ package:
     - effect
     - either
     - exceptions
+    - integers
+    - maybe
     - prelude
     - strings
 workspace:

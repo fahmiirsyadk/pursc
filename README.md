@@ -87,6 +87,19 @@ handle req r = case req.path of
 main = serveReply 8080 handle
 ```
 
+`Pursc.HTTP.Routes` declares routes as plain values. One `Path` matches requests, builds links and documents itself. Paths compose with `</>`, `segment` defines new capture types, and `mount` puts a list of routes under a prefix:
+
+```purescript
+userPost :: forall r. Path (Int -> String -> r) r
+userPost = lit "users" </> int "id" </> lit "posts" </> str "slug"
+
+app :: Array (Route Handler)
+app = [ get userPost \id slug _ r -> reply r { status: 200, headers: [], body: show id <> "/" <> slug } ]
+
+main = serveReply 8080 (dispatch app notFound)
+-- link userPost 7 "hi" == "/users/7/posts/hi"; describe app == ["GET /users/:id/posts/:slug"]
+```
+
 A streamed body or WebSocket buffers at most `PURSC_SEND_BUFFER` bytes (4 MiB) for a client that is behind; a write past that drops the client. To send more than that, write a chunk and continue in `onDrain w` (`onSocketDrain ws` for a WebSocket), which runs once the client has taken everything written so far.
 
 ## Cross-compiling

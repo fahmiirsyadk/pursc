@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # StreamServer's Reply API and backpressure, with a 256 KiB send buffer and a 1 MiB message cap. The server must
-# exit once its 8 requests are done, with 0 live cells. Needs: cargo, cc and curl.
+# exit once its 10 requests are done, with 0 live cells. Needs: cargo, cc and curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release -q
@@ -9,7 +9,7 @@ mkdir -p examples/server/bin
 target/release/pursc examples/server/output/StreamServer/corefn.json -o examples/server/bin/stream.checked --checked
 stats=examples/server/bin/stats-stream.txt
 out=examples/server/bin/stream-out
-PURSC_WORKERS=1 PURSC_MAX_REQUESTS=8 PURSC_SEND_BUFFER=262144 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/stream.checked 2> $stats &
+PURSC_WORKERS=1 PURSC_MAX_REQUESTS=10 PURSC_SEND_BUFFER=262144 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/stream.checked 2> $stats &
 pid=$!
 trap "kill $pid 2>/dev/null || true" EXIT
 for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2> /dev/null && break; sleep 0.1; done
@@ -33,6 +33,8 @@ ends_with_close() { [ "$(tail -c 2 $out | od -An -tx1 | tr -d ' \n')" = 8800 ]; 
 events=$(curl -s http://127.0.0.1:8080/events)
 [ "$events" = "$(printf 'event: tick\ndata: one\n\nevent: tick\ndata: two\n\nevent: tick\ndata: three\n\ndata: multi\ndata: line')" ] || fail "/events: $events"
 [ "$(curl -s http://127.0.0.1:8080/chunks)" = abc ] || fail "/chunks differs"
+[ "$(curl -s http://127.0.0.1:8080/users/7)" = "user 7" ] || fail "/users/7 differs"
+[ "$(curl -s http://127.0.0.1:8080/users/x)" = "Hello, World!" ] || fail "/users/x did not fall back"
 
 upgrade /ws
 printf '\x81\x82\0\0\0\0hi\x81\x83\0\0\0\0bye' >&3

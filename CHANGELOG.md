@@ -7,6 +7,11 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.43: `Pursc.HTTP.Routes`
+
+- **Routes as values (`lib/pursc-http/src/Pursc/HTTP/Routes.purs`):** A `Path f r` is a record of a parser, a printer and its segment docs, where `f` is the handler's type over the path's captures. `lit`, `int`, `str` and `segment` (a custom capture from a parse and a print function) compose with `</>`, so one value matches requests, builds links (`link userPost 7 "hi"`) and documents itself (`describe`). `get`/`post`/`put`/`delete` pair a path with a handler as a `Route a`, which is a `Functor`. `mount` puts routes under a prefix, `match` finds the first route for a method and path, and `dispatch routes fallback` is a `serveReply` handler. It's plain PureScript with no type classes beyond `Functor`, so Node runs it too.
+- **Tests:** `examples/src/RouteTests.purs` joins the example suites compared against Node, under both backends with and without `--checked`. It covers links, docs, a custom `Color` capture, a mounted `/api/v1`, and matches and misses by method, capture type, trailing slash and extra segments. `StreamServer` now routes with `dispatch`, and `stream-test.sh` checks a captured `/users/7` and a fallback for `/users/x`.
+
 ## 4.42: tests without Python, fewer comments
 
 - **`scripts/stream-test.sh`:** Drops `ws-client.py` and `backpressure-client.py`. The WebSocket cases write frames through bash's `/dev/tcp`, and the HTTP ones use `curl` (`--limit-rate` for the slow reader), so the script needs only cargo, cc and curl. With `onDrain` made to run without waiting, it still fails on the truncated download.

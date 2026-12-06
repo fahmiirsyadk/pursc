@@ -14,6 +14,7 @@ package:
     - maybe
     - ordered-collections
     - prelude
+    - pursc-http
     - pursc-io
     - strings
     - enums
@@ -24,5 +25,7 @@ workspace:
   packageSet:
     registry: 77.10.1
   extraPackages:
+    pursc-http:
+      path: ../lib/pursc-http
     pursc-io:
       path: ../lib/pursc-io
