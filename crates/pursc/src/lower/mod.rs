@@ -394,7 +394,7 @@ impl Lw {
         let r = self.resolve(e)?;
         let (h, args) = spine(&r);
         let c = match &h {
-            Ex::Lit(Lit::Int(n)) => return Ok(SVal::Imm(imm(*n as i32 as i64))),
+            Ex::Lit(Lit::Int(n)) => return Ok(SVal::Int(imm(*n as i32 as i64))),
             Ex::Lit(Lit::Bool(x)) => return Ok(SVal::Imm(if *x { TRUE } else { FALSE })),
             Ex::Lit(Lit::Str(s)) => return Ok(SVal::Ref(self.str_static(s))),
             Ex::Lit(Lit::Num(x)) => return Ok(SVal::Ref(self.num_static(*x))),

@@ -110,7 +110,7 @@ pub enum T {
 pub struct Func { pub name: String, pub params: Vec<V>, pub body: T, pub closure: bool }
 /// A word of static data: an immediate, the address of another static cell, or a function address.
 #[derive(Clone, Copy, Debug)]
-pub enum SVal { Imm(i64), Ref(usize), Code(usize) }
+pub enum SVal { Imm(i64), Int(i64), Ref(usize), Code(usize) }
 #[derive(Debug)]
 pub enum Static { Cell(u16, Vec<SVal>), Str(Vec<u16>) }
 pub struct UserExt {
@@ -156,5 +156,17 @@ pub fn each_child(t: &mut T, f: &mut dyn FnMut(&mut T)) {
         T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => f(&mut **b),
         T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => { f(&mut **a); f(&mut **b) }
         T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => {}
+    }
+}
+
+/// Whether `t` reaches a direct self-tail-call `Call(fi, _)` outside nested value blocks.
+pub fn has_self_tail(t: &T, fi: usize) -> bool {
+    match t {
+        T::Tail(Rhs::Call(g, _)) => *g == fi,
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => has_self_tail(b, fi),
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
+            has_self_tail(a, fi) || has_self_tail(b, fi)
+        }
+        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => false,
     }
 }

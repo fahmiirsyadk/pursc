@@ -7,6 +7,13 @@ All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load ave
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.26: loop record unboxing, native 32-bit raw Ints, and range-check fusion
+
+- **Loop record unboxing.** `unbox.rs` promotes a self-tail-recursive loop's monomorphic record parameter into per-field parameters (`f$unboxed`) and materializes the record only on exit paths (skipping loops where the record escapes before a self-tail call). `SVal::Int` and `repr.rs` record-field Int inference allow monomorphic `Int` record fields to unbox directly to raw `Int`s.
+- **Optimizer.** `opt.rs` flattens nested straight blocks, preserves `Select` CSE across pure prims and non-mutating blocks, folds `Or(FALSE, x)` / `And(TRUE, x)` identities, propagates branch truth into `If` arms, pushes small tail continuations into `Ret`-only `Block` leaves (`replace_rets`), and splits small correlated `Block(If)` expressions.
+- **Codegen.** `codegen.rs` keeps raw `Int`s and `raw_blocks` results in native 32-bit Cranelift `I32` variables (eliminating `wrap32` / `movslq` inside loops), fuses bounded `Int` range checks (`x < lo || x > hi`, `x >= lo && x <= hi`) to a single unsigned compare with late `If` re-emission, and marks loop-exit branches cold.
+- **Measured.** `-D warnings` build, `cargo test --workspace` (23/9/1), all 8 example suites (`Tests`..`IoTests`) and `Records` match Node with 0 live cells under `--checked`, and `Server` / `AsyncServer` pass at 1 and 4 workers with 0 live cells. 9-round pinned (`taskset -c 0`) interleaved benchmarks vs 4.25b (same output): `Records` 168.7 → 43.4 ms (3.89×, beating `gopurs`'s ~100 ms and matching `gcc -O3` at ~37–44 ms); `RBTree` (573.9 → 571.7 ms), `MapBench` (269.7 → 266.9 ms), `ListOps` (113.2 → 112.5 ms), `EffBench` (172.0 → 171.4 ms), `NumBench` (104.0 → 104.3 ms), and `Fib` (43.9 → 43.8 ms) unchanged (1.00×–1.01×).
+
 ## 4.25b: one label table
 
 - **Registry labels.** The labels the runtime reads or builds itself, those of the HTTP request and response records (`method`, `path`, `query`, `body`, `status`, `headers`) and of the date records (`year` … `millisecond`), are registered in `crates/registry.rs` with the rest (22–29, 48–52). The compiler numbers its own labels from 64 (was 50).

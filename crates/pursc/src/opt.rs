@@ -247,12 +247,107 @@ impl Path {
     }
 }
 
+fn may_mutate_rec(t: &T) -> bool {
+    match t {
+        T::Let(_, r, b) => rhs_may_mutate_rec(r) || may_mutate_rec(b),
+        T::Tail(r) => rhs_may_mutate_rec(r),
+        T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => may_mutate_rec(b),
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => {
+            may_mutate_rec(a) || may_mutate_rec(b)
+        }
+        T::Ret(_) | T::Jump(_) | T::Fail => false,
+    }
+}
+
+fn rhs_may_mutate_rec(r: &Rhs) -> bool {
+    match r {
+        Rhs::Set(..) | Rhs::Copy(_) | Rhs::Call(..) | Rhs::Apply(..) => true,
+        Rhs::Prim(op, _) => op.allocates() || matches!(op, Op::Fill(_) | Op::Serve),
+        Rhs::Block(t) => may_mutate_rec(t),
+        _ => false,
+    }
+}
+
+fn has_join(t: &T) -> bool {
+    match t {
+        T::Join(..) => true,
+        T::Let(_, Rhs::Block(bt), b) => has_join(bt) || has_join(b),
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => has_join(b),
+        T::Tail(Rhs::Block(bt)) => has_join(bt),
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) => has_join(a) || has_join(b),
+        T::Tail(_) | T::Ret(_) | T::Jump(_) | T::Fail => false,
+    }
+}
+
+fn is_small_tail(t: &T, budget: &mut usize) -> bool {
+    if *budget == 0 { return false }
+    *budget -= 1;
+    match t {
+        T::Let(_, r, b) => !matches!(r, Rhs::Block(_)) && is_small_tail(b, budget),
+        T::Tail(r) => !matches!(r, Rhs::Block(_)),
+        T::Ret(_) | T::Fail => true,
+        _ => false,
+    }
+}
+
+fn has_tail(t: &T) -> bool {
+    match t {
+        T::Tail(_) => true,
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => has_tail(b),
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => has_tail(a) || has_tail(b),
+        T::Ret(_) | T::Jump(_) | T::Fail => false,
+    }
+}
+
+fn ret_count(t: &T) -> usize {
+    match t {
+        T::Ret(_) => 1,
+        T::Let(_, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => ret_count(b),
+        T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) | T::Join(_, a, b) => ret_count(a) + ret_count(b),
+        T::Tail(_) | T::Jump(_) | T::Fail => 0,
+    }
+}
+
+fn replace_rets(t: T, v: V, cont: &T, base_map: &HashMap<V, V>, nvars: &mut V) -> T {
+    match t {
+        T::Ret(w) => {
+            let mut map = base_map.clone();
+            map.insert(v, w);
+            clone_alpha(cont, &mut map, nvars)
+        }
+        T::Let(x, r, b) => T::Let(x, r, bx(replace_rets(*b, v, cont, base_map, nvars))),
+        T::Dup(x, b) => T::Dup(x, bx(replace_rets(*b, v, cont, base_map, nvars))),
+        T::Drop(x, b) => T::Drop(x, bx(replace_rets(*b, v, cont, base_map, nvars))),
+        T::Cell(x, tag, nf, b) => T::Cell(x, tag, nf, bx(replace_rets(*b, v, cont, base_map, nvars))),
+        T::If(c, a, b) => T::If(
+            c,
+            bx(replace_rets(*a, v, cont, base_map, nvars)),
+            bx(replace_rets(*b, v, cont, base_map, nvars)),
+        ),
+        T::IsCtor(x, tag, nf, sole, a, b) => T::IsCtor(
+            x,
+            tag,
+            nf,
+            sole,
+            bx(replace_rets(*a, v, cont, base_map, nvars)),
+            bx(replace_rets(*b, v, cont, base_map, nvars)),
+        ),
+        other => other,
+    }
+}
+
+fn uses_var_via_sub(t: &T, target: V, st: &Path) -> bool {
+    let mut used = HashSet::new();
+    collect_uses(t, &mut used);
+    used.into_iter().any(|u| st.sub(u) == target)
+}
+
 fn straight_block(t: T) -> Result<(Vec<(V, Rhs)>, V), T> {
     let mut lets = vec![];
     let mut cur = t;
     loop {
         match cur {
-            T::Let(v, r, b) if !matches!(r, Rhs::Block(_)) => {
+            T::Let(v, r, b) => {
                 lets.push((v, r));
                 cur = *b;
             }
@@ -318,7 +413,9 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
                 Rhs::Block(inner) => {
                     let mut inner_st = st.clone();
                     let inner2 = simp(*inner, &mut inner_st, nvars);
-                    st.select.clear();
+                    if may_mutate_rec(&inner2) {
+                        st.select.clear();
+                    }
                     match straight_block(inner2) {
                         Ok((lets, w)) => {
                             let w = st.sub(w);
@@ -333,11 +430,38 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
                             let out = simp(*body, st, nvars);
                             return lets.into_iter().rev().fold(out, |k, (lv, lr)| T::Let(lv, lr, bx(k)));
                         }
+                        Err(T::If(c, then_t, else_t))
+                            if node_count(&body) <= 36
+                                && !has_join(&body)
+                                && uses_var_via_sub(&body, st.sub(c), st) =>
+                        {
+                            let c = st.sub(c);
+                            *nvars += 1;
+                            let v_else = *nvars;
+                            let body_else = clone_alpha(&body, &mut HashMap::from([(v, v_else)]), nvars);
+                            let mut sa = st.clone();
+                            sa.imm.insert(c, TRUE);
+                            let a_br = simp(T::Let(v, Rhs::Block(then_t), body), &mut sa, nvars);
+                            let mut sb = st.clone();
+                            sb.imm.insert(c, FALSE);
+                            let b_br = simp(T::Let(v_else, Rhs::Block(else_t), bx(body_else)), &mut sb, nvars);
+                            return T::If(c, bx(a_br), bx(b_br));
+                        }
                         Err(inner2) => {
                             if let T::Ret(w) = *body {
                                 if st.sub(w) == v {
                                     return inner2;
                                 }
+                            }
+                            let mut budget = 4;
+                            if is_small_tail(&body, &mut budget)
+                                && !has_tail(&inner2)
+                                && !has_join(&inner2)
+                                && (1..=8).contains(&ret_count(&inner2))
+                            {
+                                let base_map: HashMap<V, V> =
+                                    st.subst.keys().filter(|&&k| k != v).map(|&k| (k, st.sub(k))).collect();
+                                return replace_rets(inner2, v, &body, &base_map, nvars);
                             }
                             Rhs::Block(bx(inner2))
                         }
@@ -349,6 +473,23 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
                 Rhs::Prim(op, ref a) => fold_prim(op, a, st).unwrap_or(r),
                 other => other,
             };
+            let bool_alias = match &r {
+                Rhs::Prim(Op::Or, a) => {
+                    if st.imm.get(&a[0]) == Some(&FALSE) { Some(a[1]) }
+                    else if st.imm.get(&a[1]) == Some(&FALSE) { Some(a[0]) }
+                    else { None }
+                }
+                Rhs::Prim(Op::And, a) => {
+                    if st.imm.get(&a[0]) == Some(&TRUE) { Some(a[1]) }
+                    else if st.imm.get(&a[1]) == Some(&TRUE) { Some(a[0]) }
+                    else { None }
+                }
+                _ => None,
+            };
+            if let Some(alias) = bool_alias {
+                st.subst.insert(v, alias);
+                return simp(*body, st, nvars);
+            }
             match &r {
                 Rhs::Imm(n) => { st.imm.insert(v, *n); }
                 Rhs::Int(n) => { st.int.insert(v, *n); }
@@ -373,7 +514,10 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
                     }
                     st.select.insert((*x, *k), v);
                 }
-                Rhs::Set(..) | Rhs::Copy(_) | Rhs::Call(..) | Rhs::Apply(..) | Rhs::Prim(..) => {
+                Rhs::Set(..) | Rhs::Copy(_) | Rhs::Call(..) | Rhs::Apply(..) => {
+                    st.select.clear();
+                }
+                Rhs::Prim(op, _) if op.allocates() || matches!(op, Op::Fill(_) | Op::Serve) => {
                     st.select.clear();
                 }
                 Rhs::Alloc(REC, kv) if !kv.chunks_exact(2).any(|c| st.imm.get(&c[0]).copied() == st.box_label) => {
@@ -406,7 +550,9 @@ fn simp(t: T, st: &mut Path, nvars: &mut V) -> T {
                 Some(FALSE) => simp(*b, st, nvars),
                 _ => {
                     let mut sa = st.clone();
+                    sa.imm.insert(c, TRUE);
                     let mut sb = st.clone();
+                    sb.imm.insert(c, FALSE);
                     T::If(c, bx(simp(*a, &mut sa, nvars)), bx(simp(*b, &mut sb, nvars)))
                 }
             }
@@ -626,6 +772,60 @@ mod tests {
         let s = format!("{:?}", out.funcs[0].body);
         assert!(!s.contains("Join("), "Tiny join should be duplicated: {s}");
         assert!(s.contains("Let(11,") && s.contains("Let(12,"), "Alpha-renamed vars 11 & 12 expected: {s}");
+    }
+
+    #[test]
+    fn flattens_nested_blocks_and_folds_bool_identities() {
+        // let b1 = Block(let a = 1 in Ret(a))
+        // let x = Block(let inner = b1; y = inner + 2 in Ret(y))
+        // let f = Imm(FALSE); z = Or(f, 1)
+        // in Ret(z)
+        let inner_blk = Rhs::Block(bx(T::Let(10, Rhs::Int(1), bx(T::Ret(10)))));
+        let outer_blk = Rhs::Block(bx(
+            T::Let(11, inner_blk, bx(
+                T::Let(12, Rhs::Int(2), bx(
+                    T::Let(13, Rhs::Prim(Op::Add, vec![11, 12]), bx(T::Ret(13)))
+                ))
+            ))
+        ));
+        let body = T::Let(14, outer_blk, bx(
+            T::Let(15, Rhs::Imm(FALSE), bx(
+                T::Let(16, Rhs::Prim(Op::Or, vec![15, 1]), bx(T::Ret(16)))
+            ))
+        ));
+        let out = optimize(prog_of(body, 16));
+        let s = format!("{:?}", out.funcs[0].body);
+        assert!(!s.contains("Block("), "Nested straight blocks should flatten: {s}");
+        assert!(!s.contains("Prim(Or"), "Or(FALSE, 1) should fold to 1: {s}");
+        assert!(s.contains("Ret(1)"), "Folded Or(FALSE, 1) should return param 1: {s}");
+    }
+
+    #[test]
+    fn splits_correlated_block_if() {
+        // let x = Block(If(1, Ret(2), let k = Int(10) in Ret(k)))
+        // let c = If(1, Int(1), Int(2))  [via Let(_, Block(If(1, ..)))]
+        // Simplified test: x = Block(If(1, Ret(2), Ret(2))); or = Or(1, 2); y = Block(If(or, Ret(x), Ret(2))) in Ret(y)
+        let b1 = Rhs::Block(bx(T::If(1, bx(T::Ret(2)), bx(T::Let(10, Rhs::Int(9), bx(T::Ret(10)))))));
+        let b2 = Rhs::Block(bx(T::If(11, bx(T::Let(12, Rhs::Int(1), bx(T::Ret(12)))), bx(T::Let(13, Rhs::Int(2), bx(T::Ret(13)))))));
+        let body = T::Let(14, b1, bx(
+            T::Let(11, Rhs::Prim(Op::Or, vec![1, 2]), bx(
+                T::Let(15, b2, bx(T::Tail(Rhs::Alloc(1, vec![14, 15]))))
+            ))
+        ));
+        let out = optimize(prog_of(body, 15));
+        let s = format!("{:?}", out.funcs[0].body);
+        assert!(!s.contains("Prim(Or"), "Or should simplify in both branches: {s}");
+        assert!(s.starts_with("If(1,"), "Outer If(1, ..) should hoist: {s}");
+        assert!(s.contains("If(2,"), "Else branch should fold Or(FALSE, 2) into If(2, ..): {s}");
+    }
+
+    #[test]
+    fn preserves_block_ending_in_tail_without_dropping_cont() {
+        let inner = T::Tail(Rhs::Call(0, vec![1]));
+        let body = T::Let(10, Rhs::Block(bx(inner)), bx(T::Tail(Rhs::Print(2))));
+        let out = optimize(prog_of(body, 10));
+        let s = format!("{:?}", out.funcs[0].body);
+        assert!(s.contains("Print(2)"), "Continuation after tail-exiting Block must be preserved: {s}");
     }
 }
 

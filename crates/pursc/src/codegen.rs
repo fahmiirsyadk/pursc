@@ -112,7 +112,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
                 for (k, w) in ws.iter().enumerate() {
                     let off = 8 + 8 * k as u32;
                     match *w {
-                        SVal::Imm(n) => { v.extend(n.to_le_bytes()); continue }
+                        SVal::Imm(n) | SVal::Int(n) => { v.extend(n.to_le_bytes()); continue }
                         SVal::Ref(j) => { let gv = m.declare_data_in_data(statics[j], &mut d); d.write_data_addr(off, gv, 0); }
                         SVal::Code(f) => { let fr = m.declare_func_in_data(fns[f], &mut d); d.write_function_addr(off, fr); }
                     }
@@ -161,10 +161,11 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool) -> Result<Vec<u8>> {
         let mut cg = Cg {
             b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
             rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
-            joins: HashMap::new(), num_blocks: HashSet::new(), rc, me: i, params: &f.params, lp, free, hints, cond: None, conds: HashMap::new(), const_ints, allocs, resume, pads: HashMap::new(), pending: vec![],
+            joins: HashMap::new(), num_blocks: HashSet::new(), raw_blocks: HashSet::new(), rc, me: i, params: &f.params, has_self_loop: has_self_tail(&f.body, i), lp, free, hints, cond: None, conds: HashMap::new(), int_cmps: HashMap::new(), range_cmps: HashMap::new(), const_ints, allocs, resume, pads: HashMap::new(), pending: vec![],
         };
         for (k, v) in f.params.iter().enumerate() {
-            let x = cg.b.block_params(entry)[k];
+            let mut x = cg.b.block_params(entry)[k];
+            if cg.rc.raw.contains(v) { x = cg.b.ins().ireduce(I32, x); }
             let var = cg.var(*v);
             cg.b.def_var(var, x);
         }
@@ -231,18 +232,23 @@ struct Cg<'a, 'p> {
     cafs: Vec<Option<GlobalValue>>,
     joins: HashMap<Jn, Block>,
     num_blocks: HashSet<Block>,
+    /// Blocks whose result is an untagged 32-bit Int (`I32`).
+    raw_blocks: HashSet<Block>,
     rc: &'p Rc,
     resume: FuncId,
     pads: HashMap<Vec<Owned>, Block>,
     pending: Vec<(Block, Vec<Owned>)>,
     me: usize,
     params: &'p [V],
+    has_self_loop: bool,
     lp: Block,
     free: Option<GlobalValue>,
     hints: GlobalValue,
     cond: Option<(V, Value)>,
     /// The untagged condition behind each Boolean made by a comparison or by `&&`/`||` of such Booleans.
     conds: HashMap<V, Value>,
+    int_cmps: HashMap<V, (V, Op, i32)>,
+    range_cmps: HashMap<V, (V, i32, u32, bool)>,
     const_ints: HashMap<V, i64>,
     /// The fields of each cell the function allocates, by the variable that holds it.
     allocs: HashMap<V, Vec<V>>,
@@ -296,7 +302,8 @@ const FB: MemFlagsData = MemFlagsData::new().with_endianness(Endianness::Little)
 impl Cg<'_, '_> {
     fn var(&mut self, v: V) -> Variable {
         if let Some(x) = self.vars.get(&v) { return *x }
-        let x = self.b.declare_var(I64);
+        let ty = if self.rc.raw.contains(&v) { I32 } else { I64 };
+        let x = self.b.declare_var(ty);
         self.vars.insert(v, x);
         x
     }
@@ -402,8 +409,14 @@ impl Cg<'_, '_> {
         });
     }
 
-    fn ret(&mut self, x: Value, k: Option<Block>) {
-        match k { None => { self.b.ins().return_(&[x]); } Some(blk) => { self.b.ins().jump(blk, &[x.into()]); } }
+    fn ret(&mut self, mut x: Value, k: Option<Block>) {
+        match k {
+            None => {
+                if self.rc.ret_raw[self.me] { x = self.b.ins().sextend(I64, x); }
+                self.b.ins().return_(&[x]);
+            }
+            Some(blk) => { self.b.ins().jump(blk, &[x.into()]); }
+        }
     }
 
     fn t(&mut self, t: &T, k: Option<Block>) {
@@ -412,18 +425,33 @@ impl Cg<'_, '_> {
                 let num = self.rc.num_raw.contains(v);
                 let (x, raw) = match r {
                     Rhs::Prim(op @ (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe), a) => {
+                        if let Some((vx, norm_op, c)) = self.as_int_const_cmp(*op, a) {
+                            self.int_cmps.insert(*v, (vx, norm_op, c));
+                        }
                         let cond = if op.num_cmp() { self.num_cmp(*op, a) } else { self.icmp(*op, a) };
                         self.cond = Some((*v, cond));
                         self.conds.insert(*v, cond);
                         (self.to_bool(cond), false)
                     }
-                    Rhs::Prim(op @ (Op::And | Op::Or), a) if a.len() == 2 && self.conds.contains_key(&a[0]) && self.conds.contains_key(&a[1]) => {
-                        let (x, y) = (self.conds[&a[0]], self.conds[&a[1]]);
-                        let cond = if matches!(op, Op::And) { self.b.ins().band(x, y) } else { self.b.ins().bor(x, y) };
-                        self.cond = Some((*v, cond));
-                        self.conds.insert(*v, cond);
-                        (self.to_bool(cond), false)
+                    Rhs::Prim(op @ (Op::And | Op::Or), a) if a.len() == 2 => {
+                        if let Some((vx, lo, span, outside)) = self.as_range_cmp(*op, a) {
+                            let cond = self.emit_range_cmp(vx, lo, span, outside);
+                            self.range_cmps.insert(*v, (vx, lo, span, outside));
+                            self.cond = Some((*v, cond));
+                            self.conds.insert(*v, cond);
+                            (self.to_bool(cond), false)
+                        } else if self.conds.contains_key(&a[0]) && self.conds.contains_key(&a[1]) {
+                            let (x, y) = (self.conds[&a[0]], self.conds[&a[1]]);
+                            let cond = if matches!(op, Op::And) { self.b.ins().band(x, y) } else { self.b.ins().bor(x, y) };
+                            self.cond = Some((*v, cond));
+                            self.conds.insert(*v, cond);
+                            (self.to_bool(cond), false)
+                        } else {
+                            self.cond = None;
+                            self.rhs(r, &self.cleanup(*v), num)
+                        }
                     }
+                    Rhs::Block(bt) => { self.cond = None; self.block_val(bt, num, self.rc.raw.contains(v)) }
                     r => { self.cond = None; self.rhs(r, &self.cleanup(*v), num) }
                 };
                 let x = self.conv(x, raw, self.rc.raw.contains(v));
@@ -436,8 +464,7 @@ impl Cg<'_, '_> {
                 self.t(body, k);
             }
             T::Drop(v, body) => {
-                let x = self.nat(*v);
-                if self.rc.tokens.contains(v) { self.free_tok(x, *v); } else if !self.rc.scalar.contains(v) { self.dec(x); }
+                if self.rc.tokens.contains(v) { let x = self.nat(*v); self.free_tok(x, *v); } else if !self.rc.scalar.contains(v) { let x = self.nat(*v); self.dec(x); }
                 self.t(body, k);
             }
             T::Ret(v) => {
@@ -452,6 +479,7 @@ impl Cg<'_, '_> {
                 for (p, x) in params.iter().zip(xs) { let var = self.var(*p); self.b.def_var(var, x); }
                 self.b.ins().jump(self.lp, &[]);
             }
+            T::Tail(Rhs::Block(bt)) => { self.cond = None; self.t(bt, k); }
             T::Tail(r) => {
                 let num = self.ret_num(k);
                 let (x, raw) = self.rhs(r, &[], num);
@@ -461,9 +489,15 @@ impl Cg<'_, '_> {
             T::If(c, a, b) => {
                 let cond = match self.cond.take() {
                     Some((v, cond)) if v == *c => cond,
-                    _ => match self.conds.get(c) {
-                        Some(&cond) => cond,
-                        None => { let cv = self.get(*c); self.b.ins().icmp_imm_s(IntCC::Equal, cv, TRUE) }
+                    _ => match self.range_cmps.get(c).copied() {
+                        Some((x, lo, span, outside)) => self.emit_range_cmp(x, lo, span, outside),
+                        None => match self.int_cmps.get(c).copied() {
+                            Some((x, op, val)) => self.emit_int_const_cmp(x, op, val),
+                            None => match self.conds.get(c) {
+                                Some(&cond) => cond,
+                                None => { let cv = self.get(*c); self.b.ins().icmp_imm_s(IntCC::Equal, cv, TRUE) }
+                            },
+                        },
                     },
                 };
                 self.branch(cond, a, b, k);
@@ -514,27 +548,36 @@ impl Cg<'_, '_> {
     /// The references the frame owns across the call that starts at variable `v`.
     fn cleanup(&self, v: V) -> Vec<Owned> { self.rc.cleanups[self.me].get(&v).cloned().unwrap_or_default() }
 
-    fn ret_raw(&self, k: Option<Block>) -> bool { k.is_none() && self.rc.ret_raw[self.me] }
+    fn ret_raw(&self, k: Option<Block>) -> bool {
+        match k { None => self.rc.ret_raw[self.me], Some(b) => self.raw_blocks.contains(&b) }
+    }
 
     /// Whether a value returned to `k` is the f64 bits of a Number: the function's own return, or a block's result.
     fn ret_num(&self, k: Option<Block>) -> bool {
         match k { None => self.rc.ret_num[self.me], Some(b) => self.num_blocks.contains(&b) }
     }
 
-    /// A block's value, as a parameter of its continuation: the f64 bits when `num`, else a tagged value.
-    fn block_val(&mut self, t: &T, num: bool) -> (Value, bool) {
+    /// A block's value, as a parameter of its continuation: `I32` when `raw`, f64 bits when `num`, else tagged `I64`.
+    fn block_val(&mut self, t: &T, num: bool, raw: bool) -> (Value, bool) {
         let done = self.b.create_block();
-        self.b.append_block_param(done, I64);
+        self.b.append_block_param(done, if raw { I32 } else { I64 });
         if num { self.num_blocks.insert(done); }
+        if raw { self.raw_blocks.insert(done); }
         self.t(t, Some(done));
         self.b.switch_to_block(done);
-        (self.b.block_params(done)[0], false)
+        (self.b.block_params(done)[0], raw)
     }
 
     fn branch(&mut self, cond: Value, a: &T, b: &T, k: Option<Block>) {
         let (ba, bb) = (self.b.create_block(), self.b.create_block());
         if is_cold_tail(a, self.funcs) { self.b.set_cold_block(ba); }
         if is_cold_tail(b, self.funcs) { self.b.set_cold_block(bb); }
+        if k.is_none() && self.has_self_loop {
+            let ta = has_self_tail(a, self.me);
+            let tb = has_self_tail(b, self.me);
+            if !ta && tb { self.b.set_cold_block(ba); }
+            if ta && !tb { self.b.set_cold_block(bb); }
+        }
         self.cond = None;
         self.b.ins().brif(cond, ba, &[], bb, &[]);
         self.b.switch_to_block(ba);
@@ -666,18 +709,37 @@ impl Cg<'_, '_> {
     /// A variable's value, untagged. Only for Ints.
     fn rw(&mut self, v: V) -> Value { let x = self.nat(v); self.conv(x, self.rc.raw.contains(&v), true) }
 
-    /// Converts between the untagged and tagged form of an Int.
+    /// Converts between the untagged (`I32`) and tagged (`I64`) form of an Int.
     fn conv(&mut self, x: Value, from_raw: bool, to_raw: bool) -> Value {
         match (from_raw, to_raw) {
-            (true, false) => { let n = self.b.ins().ishl_imm_s(x, 1); self.b.ins().bor_imm_s(n, 1) }
-            (false, true) => self.b.ins().sshr_imm_s(x, 1),
+            (true, false) => {
+                let x64 = self.b.ins().sextend(I64, x);
+                let n = self.b.ins().ishl_imm_s(x64, 1);
+                self.b.ins().bor_imm_s(n, 1)
+            }
+            (false, true) => {
+                let n = self.b.ins().sshr_imm_s(x, 1);
+                self.b.ins().ireduce(I32, n)
+            }
             _ => x,
         }
     }
 
-    /// The values of `vs`, each in the form `want` says.
+    /// The values of `vs`, each in the form `want` says (`I32` when raw, `I64` otherwise).
     fn vals(&mut self, vs: &[V], want: &[bool]) -> Vec<Value> {
         vs.iter().zip(want).map(|(v, &w)| { let x = self.nat(*v); self.conv(x, self.rc.raw.contains(v), w) }).collect()
+    }
+
+    /// Call arguments for `AbiParam::new(I64)` signatures: `I32` raw args are sign-extended to `I64`.
+    fn call_vals(&mut self, vs: &[V], want: &[bool]) -> Vec<Value> {
+        vs.iter().zip(want).map(|(v, &w)| {
+            if w {
+                let x = self.rw(*v);
+                self.b.ins().sextend(I64, x)
+            } else {
+                self.get(*v)
+            }
+        }).collect()
     }
 
     /// The f64 of a Number operand: the bits of a num-raw var, else the field of its boxed cell.
@@ -731,7 +793,7 @@ impl Cg<'_, '_> {
     fn rhs(&mut self, r: &Rhs, cl: &[Owned], num: bool) -> (Value, bool) {
         match r {
             Rhs::Imm(n) => (self.b.ins().iconst(I64, *n), false),
-            Rhs::Int(n) => (self.b.ins().iconst(I64, *n), true),
+            Rhs::Int(n) => (self.b.ins().iconst(I32, *n as i32 as i64), true),
             Rhs::Prim(op, a) if op.yields_num() => (self.num_result(*op, a, num), false),
             Rhs::Prim(op, a) if op.num_cmp() => { let c = self.num_cmp(*op, a); (self.to_bool(c), false) }
             Rhs::Prim(op, a) => self.prim(*op, a, cl),
@@ -739,9 +801,11 @@ impl Cg<'_, '_> {
                 let funcs = self.funcs;
                 debug_assert_eq!(self.rc.ret_num[*f], num);
                 let want: Vec<bool> = funcs[*f].params.iter().map(|p| self.rc.raw.contains(p)).collect();
-                let xs = self.vals(a, &want);
+                let xs = self.call_vals(a, &want);
                 let c = self.callee(*f);
-                (self.call_pad(c, &xs, cl), self.rc.ret_raw[*f])
+                let mut res = self.call_pad(c, &xs, cl);
+                if self.rc.ret_raw[*f] { res = self.b.ins().ireduce(I32, res); }
+                (res, self.rc.ret_raw[*f])
             }
             Rhs::Alloc(tag, a) => {
                 let p = self.alloc(*tag, a.len());
@@ -844,7 +908,7 @@ impl Cg<'_, '_> {
                 (self.b.block_params(done)[0], false)
             }
             Rhs::Field(x, i, _) => { let xv = self.get(*x); (self.b.ins().load(I64, F, xv, 8 + 8 * *i as i32), false) }
-            Rhs::Block(t) => self.block_val(t, num),
+            Rhs::Block(t) => self.block_val(t, num, false),
             Rhs::DropSpec { x, nf, kept, reuse, mask } => {
                 let xv = self.get(*x);
                 let (uniq, shared, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
@@ -898,9 +962,75 @@ impl Cg<'_, '_> {
         }
     }
 
-    fn wrap32(&mut self, n: Value) -> Value {
-        let n32 = self.b.ins().ireduce(I32, n);
-        self.b.ins().sextend(I64, n32)
+    fn as_int_const_cmp(&self, op: Op, a: &[V]) -> Option<(V, Op, i32)> {
+        let flip = |op| match op {
+            Op::Lt => Op::Gt,
+            Op::Le => Op::Ge,
+            Op::Gt => Op::Lt,
+            Op::Ge => Op::Le,
+            other => other,
+        };
+        if !matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) { return None }
+        if self.rc.raw.contains(&a[0]) {
+            if let Some(&k) = self.const_ints.get(&a[1]) {
+                return i32::try_from(k).ok().map(|k32| (a[0], op, k32));
+            }
+        }
+        if self.rc.raw.contains(&a[1]) {
+            if let Some(&k) = self.const_ints.get(&a[0]) {
+                return i32::try_from(k).ok().map(|k32| (a[1], flip(op), k32));
+            }
+        }
+        None
+    }
+
+    fn as_range_cmp(&self, op: Op, a: &[V]) -> Option<(V, i32, u32, bool)> {
+        let &(x0, op0, k0) = self.int_cmps.get(&a[0])?;
+        let &(x1, op1, k1) = self.int_cmps.get(&a[1])?;
+        if x0 != x1 { return None }
+        let (lo, hi, outside) = match op {
+            Op::Or => {
+                let lower = |o, k: i32| match o { Op::Lt => Some(k), Op::Le => k.checked_add(1), _ => None };
+                let upper = |o, k: i32| match o { Op::Gt => Some(k), Op::Ge => k.checked_sub(1), _ => None };
+                let (lo, hi) = match (lower(op0, k0), upper(op1, k1)) {
+                    (Some(l), Some(h)) => (l, h),
+                    _ => (lower(op1, k1)?, upper(op0, k0)?),
+                };
+                (lo, hi, true)
+            }
+            Op::And => {
+                let lower = |o, k: i32| match o { Op::Ge => Some(k), Op::Gt => k.checked_add(1), _ => None };
+                let upper = |o, k: i32| match o { Op::Le => Some(k), Op::Lt => k.checked_sub(1), _ => None };
+                let (lo, hi) = match (lower(op0, k0), upper(op1, k1)) {
+                    (Some(l), Some(h)) => (l, h),
+                    _ => (lower(op1, k1)?, upper(op0, k0)?),
+                };
+                (lo, hi, false)
+            }
+            _ => return None,
+        };
+        if lo > hi || lo == i32::MIN { return None }
+        let span = (hi as i64 - lo as i64) as u64;
+        if span > i32::MAX as u64 { return None }
+        Some((x0, lo, span as u32, outside))
+    }
+
+    fn emit_int_const_cmp(&mut self, x: V, op: Op, k: i32) -> Value {
+        let xv = self.nat(x);
+        let cc = match op {
+            Op::Lt => IntCC::SignedLessThan,
+            Op::Le => IntCC::SignedLessThanOrEqual,
+            Op::Gt => IntCC::SignedGreaterThan,
+            _ => IntCC::SignedGreaterThanOrEqual,
+        };
+        self.b.ins().icmp_imm_s(cc, xv, k as i64)
+    }
+
+    fn emit_range_cmp(&mut self, x: V, lo: i32, span: u32, outside: bool) -> Value {
+        let xv = self.nat(x);
+        let diff = if lo == 0 { xv } else { self.b.ins().iadd_imm_s(xv, lo.wrapping_neg() as i64) };
+        let cc = if outside { IntCC::UnsignedGreaterThan } else { IntCC::UnsignedLessThanOrEqual };
+        self.b.ins().icmp_imm_s(cc, diff, span as i64)
     }
 
     fn to_bool(&mut self, c: Value) -> Value {
@@ -957,23 +1087,23 @@ impl Cg<'_, '_> {
             Op::Add | Op::Sub | Op::Mul => {
                 let (x, y) = (self.rw(a[0]), self.rw(a[1]));
                 let n = match op { Op::Add => self.b.ins().iadd(x, y), Op::Sub => self.b.ins().isub(x, y), _ => self.b.ins().imul(x, y) };
-                (self.wrap32(n), true)
+                (n, true)
             }
             Op::Div | Op::Mod => {
                 if let Some(&d) = self.const_ints.get(&a[1]).filter(|&&d| d >= 1 && d <= i32::MAX as i64) {
-                    let x = self.rw(a[0]);
+                    let x32 = self.rw(a[0]);
                     if d == 1 {
-                        return (if matches!(op, Op::Mod) { self.b.ins().iconst(I64, 0) } else { x }, true);
+                        return (if matches!(op, Op::Mod) { self.b.ins().iconst(I32, 0) } else { x32 }, true);
                     }
                     if (d as u64).is_power_of_two() {
                         let n = if matches!(op, Op::Mod) {
-                            self.b.ins().band_imm_s(x, d - 1)
+                            self.b.ins().band_imm_s(x32, d - 1)
                         } else {
-                            let q = self.b.ins().sshr_imm_s(x, d.trailing_zeros() as i64);
-                            self.wrap32(q)
+                            self.b.ins().sshr_imm_s(x32, d.trailing_zeros() as i64)
                         };
                         return (n, true);
                     }
+                    let x = self.b.ins().sextend(I64, x32);
                     let m = (((1u128 << 64) + (d as u128) - 1) / (d as u128)) as i64;
                     let mv = self.b.ins().iconst(I64, m);
                     let q0 = self.b.ins().smulhi(x, mv);
@@ -983,14 +1113,16 @@ impl Cg<'_, '_> {
                     let adj = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, rem, d);
                     if matches!(op, Op::Mod) {
                         let z = self.b.ins().iconst(I64, 0);
-                        return (self.b.ins().select(adj, z, rem), true);
+                        let r = self.b.ins().select(adj, z, rem);
+                        return (self.b.ins().ireduce(I32, r), true);
                     } else {
                         let q1 = self.b.ins().iadd_imm_s(q0, 1);
                         let q = self.b.ins().select(adj, q1, q0);
-                        return (self.wrap32(q), true);
+                        return (self.b.ins().ireduce(I32, q), true);
                     }
                 }
-                let (x, b) = (self.rw(a[0]), self.rw(a[1]));
+                let (x32, b32) = (self.rw(a[0]), self.rw(a[1]));
+                let (x, b) = (self.b.ins().sextend(I64, x32), self.b.ins().sextend(I64, b32));
                 let zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
                 let one = self.b.ins().iconst(I64, 1);
                 let bs = self.b.ins().select(zero, one, b);
@@ -1002,7 +1134,7 @@ impl Cg<'_, '_> {
                 let n = if matches!(op, Op::Mod) { r } else { let d = self.b.ins().isub(x, r); self.b.ins().sdiv(d, bs) };
                 let z = self.b.ins().iconst(I64, 0);
                 let n = self.b.ins().select(zero, z, n);
-                (self.wrap32(n), true)
+                (self.b.ins().ireduce(I32, n), true)
             }
             Op::Max | Op::Min => {
                 let (x, y) = self.cmp_operands(a[0], a[1]);
@@ -1109,6 +1241,41 @@ mod tests {
             let xs = [i32::MIN, i32::MIN + 1, (-d).saturating_sub(1), -d, (-d).saturating_add(1), -1, 0, 1, d - 1, d, d.saturating_add(1), i32::MAX - 1, i32::MAX];
             for x in xs {
                 assert_eq!(fast_euclid(x, d), ref_euclid(x, d), "mismatch for x={x}, d={d}");
+            }
+        }
+    }
+
+    #[test]
+    fn unsigned_range_check_matches_signed_bounds() {
+        let ranges = [
+            (0i32, 1000i32),
+            (0, 0),
+            (-100, 100),
+            (i32::MIN + 1, 0),
+            (-1000, i32::MAX - 1000),
+            (10, i32::MAX),
+        ];
+        for (lo, hi) in ranges {
+            let span = (hi as i64 - lo as i64) as u64;
+            assert!(span <= i32::MAX as u64);
+            let span = span as u32;
+            let pts = [
+                i32::MIN,
+                i32::MIN + 1,
+                lo.saturating_sub(1),
+                lo,
+                lo.saturating_add(1),
+                0,
+                hi.saturating_sub(1),
+                hi,
+                hi.saturating_add(1),
+                i32::MAX - 1,
+                i32::MAX,
+            ];
+            for x in pts {
+                let diff = (x as u32).wrapping_sub(lo as u32);
+                assert_eq!(diff > span, x < lo || x > hi, "outside mismatch lo={lo} hi={hi} x={x}");
+                assert_eq!(diff <= span, x >= lo && x <= hi, "inside mismatch lo={lo} hi={hi} x={x}");
             }
         }
     }

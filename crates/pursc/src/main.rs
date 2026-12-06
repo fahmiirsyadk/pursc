@@ -14,6 +14,7 @@ mod outline;
 mod trmc;
 mod rc;
 mod repr;
+mod unbox;
 mod cli;
 mod pkg;
 
@@ -71,6 +72,9 @@ fn main() -> Result<()> {
     }
     let prog = opt::optimize(prog);
     let repr = repr::analyze(&prog);
+    let (prog, unboxed) = unbox::run(prog, &repr);
+    let prog = if unboxed { opt::optimize(prog) } else { prog };
+    let repr = if unboxed { repr::analyze(&prog) } else { repr };
     let mut rc = rc::Rc::new(prog.nvars, repr, &prog.funcs);
     let mut prog = ir::Program { funcs: prog.funcs.into_iter().enumerate().map(|(i, f)| rc.func(i, f)).collect(), ..prog };
     trmc::run(&mut prog, &mut rc);

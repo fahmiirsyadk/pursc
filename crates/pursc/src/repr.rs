@@ -111,10 +111,10 @@ pub fn analyze(p: &Program) -> Repr {
                 for c in ws.chunks_exact(2) {
                     let SVal::Imm(k) = c[0] else { unreachable!() };
                     labels.push(k);
-                    if matches!(c[1], SVal::Imm(_)) {
-                        g.imm_src(Key::RecFld(k));
-                    } else {
-                        g.pointer_src(Key::RecFld(k));
+                    match c[1] {
+                        SVal::Int(_) => g.int_src(Key::RecFld(k)),
+                        SVal::Imm(_) => g.imm_src(Key::RecFld(k)),
+                        _ => g.pointer_src(Key::RecFld(k)),
                     }
                 }
                 if labels.windows(2).all(|w| w[0] < w[1]) {
@@ -126,7 +126,7 @@ pub fn analyze(p: &Program) -> Repr {
         if *tag >= RESERVED { continue }
         for (i, w) in ws.iter().enumerate() {
             let k = Key::Fld(*tag, ws.len() as u16, i as u16);
-            if matches!(w, SVal::Imm(_)) { g.imm_src(k) } else { g.pointer_src(k) }
+            if matches!(w, SVal::Imm(_) | SVal::Int(_)) { g.imm_src(k) } else { g.pointer_src(k) }
             g.shape_top(k);
         }
     }
@@ -395,7 +395,8 @@ impl Graph {
             }
             Rhs::Select(_, k) => {
                 self.edge_both(Key::RecFld(*k), dest);
-                self.imm_src(dest);
+                let di = self.id(dest);
+                self.bads.push(di);
             }
             Rhs::Copy(r) => {
                 self.shape_edge(Key::Var(*r), dest);
