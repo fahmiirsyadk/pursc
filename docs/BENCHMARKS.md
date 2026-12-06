@@ -1,6 +1,6 @@
 # Benchmarks
 
-Every number here was measured on fah-void (8 cores), a shared machine whose load average moves between 3 and 38, so wall times are approximate. Performance work is judged by callgrind instruction counts, which are recorded per milestone in [CHANGELOG.md](../CHANGELOG.md). Node runs the `purs` JavaScript output of the same program.
+Every number here was measured on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM; Node.js v24.22.0, Clang 22.1.8). Because the machine is shared and load varies, wall times are approximate. Performance work is judged by callgrind instruction counts, which are recorded per milestone in [CHANGELOG.md](../CHANGELOG.md). Node runs the `purs` JavaScript output of the same program.
 
 ## Compute
 

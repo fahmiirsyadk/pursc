@@ -1,6 +1,6 @@
 # Changelog
 
-All work was done on fah-void (8 cores) on 2026-12-03/04, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
+All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM) on 2026-12-03/04, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
 
 ## Background
 
@@ -379,7 +379,7 @@ Fixes three corpus regressions from adf6854 (optimizer pipeline), which CI did n
 - **Frontend.** purs 0.15.16 is downloaded from its GitHub release, checked against the sha256 pinned in `pkg/purs.rs`, and cached. `PURSC_PURS` uses a local binary.
 - **Dependencies.** ureq with rustls for HTTPS (no gzip feature, so checksums cover the bytes served), sha2, base64, flate2 and tar for archives, semver for purs version ranges, serde with serde_yaml_ng for `spago.yaml`, and serde_json for the lock.
 - **Exit test.** The examples, bench and server projects each ran `pursc install && pursc build` with no node, npm or spago on PATH. `Tests` and `AffTests` match the Node reference byte for byte. `Fib` and `RBTree` match the binaries built from spago's CoreFn. All six bench programs match their reference binaries. `Server` and `AsyncServer` answer every route (`/`, `/work`, `/sleep`, `/proxy`, `/boom`) as the reference-built binaries do. They ran in a private network namespace, since their port is fixed at 8080. `pursc init` and `pursc test` pass on a new project.
-- **Timings (fah-void, under other agents' load).** Cold install of the 42-package examples set into an empty cache: 0.46 s, 2.8 MB of archives. Cold build with the purs download and a full compile of 235 modules: 36 s. Warm build with no changes: 2.6 s. Incremental build after touching one file (`Fib.purs`): 5.5 s. Offline build from the lock and cache with the registry hosts pointed at an invalid host, after removing `output/`: 32 s, and an offline install with the lock present: 0.02 s.
+- **Timings (Intel Core i3-1315U, 6c/8t, under load).** Cold install of the 42-package examples set into an empty cache: 0.46 s, 2.8 MB of archives. Cold build with the purs download and a full compile of 235 modules: 36 s. Warm build with no changes: 2.6 s. Incremental build after touching one file (`Fib.purs`): 5.5 s. Offline build from the lock and cache with the registry hosts pointed at an invalid host, after removing `output/`: 32 s, and an offline install with the lock present: 0.02 s.
 - **Limits.** Package sets only, with no solver. No `pursc add`. No user FFI, so a project's own `foreign import` is a compile error unless the built-in table covers it. `--release` is accepted and changes nothing. The managed purs covers linux and macOS, x86_64 and arm64. Binaries link with the system `cc`. The examples' `pursc.lock` files are committed, and `output/` and `bin/` are ignored.
 
 ## 4.0: conformance corpus and modular foreign layer (`ed04ca1`)

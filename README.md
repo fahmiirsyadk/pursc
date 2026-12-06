@@ -1,27 +1,57 @@
 # pursc
 
-`pursc` compiles PureScript CoreFn directly into small, fast native binaries using [Cranelift](https://cranelift.dev/) and Perceus reference counting — with no generated Rust intermediate code, no tracing GC, and no Node.js or `spago` runtime dependency.
+`pursc` compiles PureScript CoreFn directly into small, fast native binaries using [Cranelift](https://cranelift.dev/) (or `--llvm` via `clang -O3`) and Perceus reference counting — no generated Rust intermediate code, no tracing GC, and no Node.js or `spago` runtime dependency.
 
-## Highlights
+## Features
 
-- **Native performance:** Unboxed `Int`, monomorphic scalar record layout, mid-level IR simplification, dictionary & higher-order specialization, direct saturated calls, TCO loops, Perceus in-place memory reuse, and a generational cycle collector.
-- **Standalone toolchain:** Manages `purs` (`0.15.16`), resolves PureScript registry package sets, builds binaries rapidly, and links only modules reachable from `main`.
-- **Batteries included:** `Aff` / `ParAff`, native `argonaut-core` JSON, `Foreign.Object`, UTF-16 strings & regex, `Pursc.IO` (files & TCP sockets with cancellation), multi-worker `Pursc.HTTP` server + `https://` client, and Node-compatible stdlib modules.
-- **Custom C / staticlib FFI:** Link project `.c` sources or `.a`/`.o` archives directly from `spago.yaml` or `--ffi` using [`include/pursc.h`](include/pursc.h).
+- **Fast native codegen:** Cranelift default backend and `--llvm` (`clang -O3`) backend, unboxed `Int`, monomorphic scalar record layout, IR simplification, dictionary & higher-order specialization, direct saturated calls, and TCO loops.
+- **Deterministic memory:** Perceus reference counting with in-place reuse, `mimalloc`, bounded bump-chunk reclamation, and a generational cycle collector.
+- **Standalone toolchain:** Downloads and manages `purs` (`0.15.16`), resolves PureScript registry package sets (`pursc.lock`), and links only modules reachable from `main`.
+- **Batteries-included runtime:** `Aff` / `ParAff`, native `argonaut-core` JSON, `Foreign.Object`, UTF-16 strings & regex, `Pursc.IO` (files & TCP with cancellation), multi-worker `Pursc.HTTP` server + `https://` client, and Node-compatible stdlib modules (`Node.FS`, `Node.Buffer`, `Node.Process`, `Node.Path`, `Node.EventEmitter`).
+- **Custom C / staticlib FFI:** Link project `.c` sources or `.a`/`.o` archives from `spago.yaml` or `--ffi` via [`include/pursc.h`](include/pursc.h).
+
+## Benchmarks
+
+Measured on `x86_64` Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM), comparing `pursc` (Cranelift and `--llvm` with Clang 22.1.8) against Node.js v24.22.0 running `purs` JS output.
+
+### Compute
+
+Median of 3 runs; all 8 programs match Node output with `0` leaked cells under `--checked`:
+
+| Program | Cranelift | LLVM | Node.js | Peak RSS (`pursc` / Node) |
+|---|---:|---:|---:|---:|
+| `Hello` | 0.01 s | 0.01 s | 0.14 s | 7 MB / 47 MB |
+| `Fib` | 0.06 s | 0.05 s | 0.23 s | 7 MB / 52 MB |
+| `ListOps` | 0.16 s | 0.20 s | 2.21 s | 53 MB / 448 MB |
+| `MapBench` | 0.70 s | 0.67 s | 2.62 s | 25 MB / 225 MB |
+| `RBTree` | 0.61 s | 0.57 s | 5.05 s | 49 MB / 239 MB |
+| `Records` | 0.05 s | 0.05 s | 1.21 s | 7 MB / 55 MB |
+| `NumBench` | 0.12 s | 0.05 s | 0.28 s | 7 MB / 56 MB |
+| `EffBench` | 0.03 s | 0.01 s | 1.56 s | 7 MB / 60 MB |
+
+### HTTP
+
+`Pursc.HTTP` (`--llvm`, 4 workers, 50 keep-alive connections, 0 errors):
+
+| Route | Throughput | p50 | p99 |
+|---|---:|---:|---:|
+| `Server` `/` | **116,132 req/s** | 339 us | 2.34 ms |
+| `Server` `/work` | **14,370 req/s** | 2.89 ms | 6.07 ms |
+| `AsyncServer` `/` (`Aff`) | **113,823 req/s** | 318 us | 2.37 ms |
+| `AsyncServer` `/sleep` (10 ms) | **4,264 req/s** | 11.79 ms | 12.67 ms |
+
+A 4-worker `pursc` HTTP server peaks at ~2 MB PSS vs 429 MB PSS for a 4-worker Node cluster. See [Benchmarks](docs/BENCHMARKS.md) for Node comparisons, methodology, and reproduction commands.
 
 ## Quick Start
 
-Requires `cargo` and a system C linker (`cc`). `pursc` downloads the pinned `purs` binary and PureScript packages automatically on first use.
+Targets Linux (`x86_64`). Requires `cargo` and a system C linker (`cc`); `pursc` downloads the pinned `purs` binary and PureScript packages automatically on first use.
 
 ```bash
 cargo build --release
-
 target/release/pursc init hello && cd hello
 ../target/release/pursc run        # build and run src/Main.purs
 ../target/release/pursc test       # build and run test/Main.purs
 ```
-
-### CLI Commands
 
 | Command | Purpose |
 |---|---|
@@ -31,15 +61,11 @@ target/release/pursc init hello && cd hello
 | `pursc build [-o dir]` | Compile every `src/` module with `main` into `bin/` (or `-o dir`) |
 | `pursc run [-- args]` | Build and run `Main` |
 | `pursc test [-- args]` | Build and run `Test.Main` |
-| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--llvm` compiles via `clang -O3`, `--ffi`, `--checked`, `--debug` keeps symbols, `--time`, `--list-missing`) |
-
-**Environment variables:** `PURSC_HOME` (cache directory), `PURSC_PURS` (custom `purs` binary), `PURSC_CLANG` (C compiler for `--llvm`, default `clang`), `PURSC_STATS=1|2` (exit allocation/leak stats with `--checked`), `PURSC_STACK_SIZE` (program thread stack, e.g. `64m`; default 1 GiB, retried smaller when the system refuses it), `PURSC_KEEP_CHUNKS` (retired 1 MiB bump chunks kept cached before returning empty slabs to the OS, default `4`), `PURSC_TRACE` / `PURSC_TRACE_MAX_SIZE` (flight recorder trace path and rotation cap when `pursrt` is built with `--features dial9`), and HTTP tuning (`PURSC_WORKERS`, `PURSC_HOST`, `PURSC_MAX_BODY`, `PURSC_FETCH_TIMEOUT_MS`).
-
-The prebuilt runtime `pursrt` defaults to `mimalloc` (`--no-default-features` reverts to system `malloc`).
+| `pursc <corefn.json> -o <bin>` | Lower & link a single CoreFn graph (`--llvm`, `--ffi`, `--checked`, `--debug`) |
 
 ## Custom Native FFI
 
-Projects can link custom `.c` files or prebuilt `.a`/`.o` libraries via `package.ffi` in `spago.yaml` (or `--ffi <manifest>`):
+Link custom `.c` sources or prebuilt `.a`/`.o` archives via `package.ffi` in `spago.yaml` (or `--ffi <manifest>`):
 
 ```yaml
 package:
@@ -62,38 +88,7 @@ uint64_t ps_c_add(uint64_t a, uint64_t b) {
 }
 ```
 
-Arguments are borrowed; return values must be owned (`include/pursc.h` declares `rt_alloc`, `rt_new_str`, `rt_utf8`, `rt_effect`, `rt_throw`, and helpers).
-
-## Project Layout & Contributing
-
-- [`crates/pursc`](crates/pursc) — compiler CLI, CoreFn loader, toolchain manager, and compilation pipeline (`lower` → `opt` → `repr` → `rc` → `codegen`)
-- [`crates/pursrt`](crates/pursrt) — core runtime (allocator, Perceus RC, generational cycle collector, primitives, HTTP, I/O, JSON, objects)
-- [`crates/pursrt-ext`](crates/pursrt-ext) — optional Node-compatible stdlib FFI (`Node.FS`, `Node.Buffer`, `Node.Process`, `Node.Path`, `Node.EventEmitter`)
-- [`include/pursc.h`](include/pursc.h) — C FFI header
-- [`examples/`](examples) — sample PureScript suites, HTTP server tests, and benchmarks
-
-### Building & Testing
-
-```bash
-# Build with strict warnings
-RUSTFLAGS="-D warnings" cargo build --release
-
-# Run Rust workspace unit tests
-cargo test --workspace
-
-# Run end-to-end PureScript parity, server, and benchmark suites
-# (requires purs, spago, node, and curl in PATH; pass --llvm for the LLVM backend)
-scripts/test.sh
-scripts/server-test.sh
-scripts/bench-suite.sh
-```
-
-## Known Limitations
-
-- **Platform:** Currently targets Linux (`x86_64`).
-- **JS FFI:** Arbitrary `.js` foreign modules not provided by the built-in runtime require C/Rust bindings via `package.ffi` / `--ffi`.
-- **Package solver:** Dependency installation resolves curated registry package sets rather than arbitrary semver ranges.
-- **Cycle & exception edge cases:** The cycle collector handles cycles closed through `Ref` writes, ST arrays/objects, recursive boxes, and shared forced `Lazy` thunks (not unshared `Lazy` thunks). Caught exceptions unwind generated frames cleanly and runtime callback paths (`array`, `object`, `record`, `regex`, `Data.Lazy`, `catchException`) guard live cells with `Own`, while remaining unguarded callbacks (e.g., async I/O/Aff/JSON helpers) can still leak on a throw and `Error` values do not carry stack traces.
+Arguments are borrowed; return values must be owned.
 
 ## Documentation
 
