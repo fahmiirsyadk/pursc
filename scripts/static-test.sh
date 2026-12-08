@@ -12,7 +12,7 @@ $pursc output/StaticServer/corefn.json -o bin/static-embed --embed public
 check() { # binary cwd
   (cd "$2" && PURSC_WORKERS=1 exec "$1") &
   local pid=$! u=http://127.0.0.1:8080 tag
-  trap "kill $pid 2> /dev/null" EXIT
+  trap "kill $pid 2> /dev/null || true" EXIT
   for _ in $(seq 100); do curl -s $u/ > /dev/null && break; sleep 0.1; done
   cmp -s <(curl -s $u/assets/logo.png) public/assets/logo.png || { echo "$1: logo.png differs"; exit 1; }
   tag=$(curl -sI $u/assets/logo.png | tr -d '\r' | sed -n 's/^etag: //Ip')

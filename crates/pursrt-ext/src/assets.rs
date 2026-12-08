@@ -49,6 +49,14 @@ fn file(root: &str, rel: &str) -> Option<(Cow<'static, [u8]>, String)> {
     Some((Cow::Owned(std::fs::read(&path).ok()?), format!("\"{:x}-{time:x}\"", meta.len())))
 }
 
+/// Whether a file name carries a content hash (`app-3f9a1c2b.js`, `chunk.8d2e4f61a0.css`): a last stem segment of
+/// 8 or more letters, digits and `_` with a digit in it. Such a file never changes, so browsers may cache it for good.
+fn hashed(name: &str) -> bool {
+    let stem = name.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map_or("", |(s, _)| s);
+    let h = stem.rsplit(['-', '.']).next().unwrap_or("");
+    h.len() >= 8 && h.len() < stem.len() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && h.bytes().any(|b| b.is_ascii_digit())
+}
+
 /// The answer for `path`: the file, `<dir>/index.html` for a directory, and with `spa` the root's `index.html` for
 /// a path whose last segment has no extension. `None` for no file, or a path that would leave `root`.
 fn answer(root: &str, path: &str, if_none_match: &str, spa: bool) -> Option<Out> {
@@ -61,7 +69,8 @@ fn answer(root: &str, path: &str, if_none_match: &str, spa: bool) -> Option<Out>
         .into_iter()
         .filter(|n| !n.is_empty())
         .find_map(|n| file(root, n).map(|f| (n.to_string(), f)))?;
-    let mut headers = vec![(b"etag".to_vec(), tag.clone().into_bytes()), (b"cache-control".to_vec(), b"no-cache".to_vec())];
+    let cache: &[u8] = if hashed(&name) { b"public, max-age=31536000, immutable" } else { b"no-cache" };
+    let mut headers = vec![(b"etag".to_vec(), tag.clone().into_bytes()), (b"cache-control".to_vec(), cache.to_vec())];
     if if_none_match == tag { return Some((304, headers, vec![])) }
     headers.push((b"content-type".to_vec(), crate::mime::content_type(&name).as_bytes().to_vec()));
     Some((200, headers, body.into_owned()))
@@ -87,7 +96,7 @@ extern "C-unwind" fn serve_file_code(f: u64, _: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::answer;
+    use super::{answer, hashed};
 
     #[test]
     fn serves_files_index_pages_and_spa_routes_inside_root() {
@@ -111,6 +120,8 @@ mod tests {
         assert!(get("/../etc/passwd", false).is_none());
         assert!(get("/%2E%2E/etc/passwd", false).is_none());
         assert!(get("/%2Fetc/passwd", false).is_none());
+        assert!(hashed("assets/app-3f9a1c2b.js") && hashed("chunk.8d2e4f61a0.css"));
+        assert!(!hashed("app.js") && !hashed("12345678.js") && !hashed("my-component.js") && !hashed("index.html"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
