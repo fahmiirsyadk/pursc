@@ -223,7 +223,7 @@ fn main() -> Result<()> {
         extra_flags.extend(ul.link_flags.iter().cloned());
     }
 
-    let runtime = runtime::archive(target.as_deref())?;
+    let archive = runtime::archive(target.as_deref())?;
     let effective = target.as_deref().unwrap_or(runtime::HOST);
     let macos = effective.contains("-apple-");
     let musl = effective.contains("-musl");
@@ -237,6 +237,7 @@ fn main() -> Result<()> {
     if debug { link_flags.retain(|f| *f != "-s" && *f != "-Wl,-S"); }
     let ld_override = std::env::var("PURSC_LINKER").ok();
     let fast_ld = fast_linker_flag_with(&cc, macos, musl, ld_override.as_deref());
+    let runtime = if macos || debug || fast_ld.is_some() { None } else { runtime::prelinked(&archive, &cc) }.unwrap_or(archive);
     let mut status = run_link(&cc, &obj_path, &user_inputs, &runtime, &link_flags, fast_ld, &extra_flags)?;
     if !status.success() && fast_ld.is_some() && ld_override.is_none() {
         status = run_link(&cc, &obj_path, &user_inputs, &runtime, &link_flags, None, &extra_flags)?;

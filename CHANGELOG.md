@@ -7,6 +7,10 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.64: faster native links
+
+- **Pre-linked runtime (`runtime::prelinked`):** on Linux the first link after the runtime archive changes turns it into one relocatable object (`cc -r --gc-sections -S`), rooted at the symbols the `pursrt` crates export, and caches it beside the archive (78 MB to 41 MB). Later links read that object instead of searching the archive: the link step drops from about 1.0-1.4 s to 0.5-0.9 s for StaticServer with GNU ld, no lld or mold needed; binaries grow about 3%. Skipped on macOS, for debug builds and when lld or mold is in use; if it cannot be built, the archive is linked as before.
+
 ## 4.63: production Postgres pool
 
 - **Pool limits (`Pursc.PG.connectWith`, `crates/pursrt-ext/src/pg.rs`):** `PoolOptions { max, idleTimeout, maxLifetime, statementCache }` (`poolDefaults`: 10, 30 s, 30 min, 256; `connect` and `connectPool` use them). Idle connections close after `idleTimeout` and every connection after `maxLifetime`, retired by a timer that does not keep the program alive; one idle for over a second is pinged before reuse and replaced if a server or proxy dropped it.

@@ -85,6 +85,40 @@ fn fetch_runtime(home: &Path, triple: &str, base_url: &str) -> Result<PathBuf> {
     Ok(lib)
 }
 
+/// `archive` linked once into one relocatable object (an ELF `ld -r` through `cc`) that holds only what the
+/// runtime's own exported symbols reach, without debug info, so a program's link reads a
+/// fraction of the archive. Cached beside it until the archive changes; `None` when it cannot be built, and the
+/// caller links the archive itself.
+pub fn prelinked(archive: &Path, cc: &str) -> Option<PathBuf> {
+    use object::{read::archive::ArchiveFile, Object, ObjectSymbol};
+    let obj = archive.with_extension("o");
+    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    if modified(&obj).is_some_and(|o| Some(o) >= modified(archive)) { return Some(obj) }
+    let bytes = fs::read(archive).ok()?;
+    let mut roots = std::collections::BTreeSet::new();
+    for m in ArchiveFile::parse(&*bytes).ok()?.members() {
+        let m = m.ok()?;
+        if !m.name().starts_with(b"pursrt") { continue }
+        for s in object::File::parse(m.data(&*bytes).ok()?).ok()?.symbols() {
+            let name = s.name().ok()?;
+            if s.is_global() && s.is_definition() && !name.starts_with("_ZN") && !name.starts_with("_R") { roots.insert(format!("-Wl,-u,{name}")); }
+        }
+    }
+    let tmp = obj.with_extension(format!("o.{}.{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let ok = std::process::Command::new(cc)
+        .args(["-r", "-nostdlib", "-Wl,-S", "-Wl,--gc-sections", "-Wl,--whole-archive"])
+        .arg(archive)
+        .arg("-Wl,--no-whole-archive")
+        .args(&roots)
+        .arg("-o")
+        .arg(&tmp)
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok && fs::rename(&tmp, &obj).is_ok() { return Some(obj) }
+    let _ = fs::remove_file(&tmp);
+    None
+}
+
 /// A directory holding `pursc.h`, for C FFI sources.
 pub fn include_dir() -> Result<PathBuf> {
     include_dir_in(&crate::pkg::home()?)

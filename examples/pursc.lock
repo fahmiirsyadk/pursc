@@ -241,8 +241,8 @@
       "sha256": "c69d7eac984d6274aa825f156565f4e93688d8ebd68932a64625272bd63260b9"
     },
     "pursc-http": {
-      "version": "0.1.3+e9605d435525",
-      "sha256": "e9605d435525817e7fd99c75da38e3bc2f47761cd938c5c5a3d754f0c86056fc"
+      "version": "0.1.3+07809c196fd5",
+      "sha256": "07809c196fd52aad878ac211a88780b628a426c392476b288ed650d1038c340f"
     },
     "pursc-io": {
       "version": "0.1.3+26b62a07acb5",

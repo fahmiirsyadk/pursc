@@ -1492,6 +1492,7 @@ dependencies = [
  "cranelift-object",
  "flate2",
  "gimli",
+ "object",
  "semver",
  "serde",
  "serde_json",
