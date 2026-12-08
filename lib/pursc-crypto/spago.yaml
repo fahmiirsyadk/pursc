@@ -1,7 +1,10 @@
 package:
   name: pursc-crypto
   dependencies:
+    - aff
     - effect
+    - either
+    - maybe
     - prelude
 workspace:
   packageSet:

@@ -152,6 +152,24 @@ struct Lw {
 
 fn declaration(k: &str) -> &str { &k[..k.find(['$', '<']).unwrap_or(k.len())] }
 
+fn missing_foreign_hint(k: &str) -> &'static str {
+    if k.starts_with("Node.HTTP") || k.starts_with("Fetch") || k.starts_with("Affjax") {
+        " (hint: use `Pursc.HTTP` / `pursc-http` for HTTP server/client)"
+    } else if k.starts_with("Node.FS") || k.starts_with("Node.Stream") || k.starts_with("Node.Net") {
+        " (hint: use `Pursc.IO` / `pursc-io` for native async file/socket/stream IO)"
+    } else if k.starts_with("Node.Crypto") || k.starts_with("Web.Crypto") {
+        " (hint: use `Pursc.Crypto` / `pursc-crypto` for hashes, HMAC, AEAD, scrypt, and CSPRNG)"
+    } else if k.contains("PostgreSQL") || k.contains(".PG.") || k.starts_with("Database.PostgreSQL") {
+        " (hint: use `Pursc.PG` / `pursc-pg` for native PostgreSQL)"
+    } else if k.contains("SQLite") {
+        " (hint: use `Pursc.SQLite` / `pursc-sqlite` for bundled SQLite)"
+    } else if k.starts_with("Web.") || k.starts_with("DOM.") || k.starts_with("Halogen") {
+        " (hint: browser DOM FFI is not available in native CLI/server binaries)"
+    } else {
+        " (hint: provide a C implementation via `ffi` in purs.json or `--ffi`, or run `pursc --list-missing`)"
+    }
+}
+
 /// Lowers the program whose entry is `main` of the last module (modules come dependencies first).
 #[cfg(test)]
 pub fn lower(mods: &[Module], collect: bool) -> Result<Program> {
@@ -353,7 +371,7 @@ impl Lw {
             Kind::Fn(ar) => { let i = self.reserve(); self.work.push((k.to_string(), i)); G::Fn(i, ar) }
             Kind::Fx(Some(fx)) => G::Fx(fx),
             Kind::Fx(None) if self.foreigns.contains(k) && self.collect => { self.missing.insert(k.to_string()); G::Fx(Fx::Imm(UNIT)) }
-            Kind::Fx(None) if self.foreigns.contains(k) => bail!("foreign import {k} is not implemented"),
+            Kind::Fx(None) if self.foreigns.contains(k) => bail!("foreign import {k} is not implemented{}", missing_foreign_hint(k)),
             Kind::Fx(None) => bail!("unknown {k}"),
             Kind::Val => {
                 self.g.insert(k.to_string(), G::Busy);
@@ -986,5 +1004,16 @@ mod tests {
         let prog = lower_with_ffi(&mods, false, &ffi).expect("user FFI should lower");
         assert_eq!(prog.user_libs.len(), 1);
         assert_eq!(prog.user_libs[0].path, PathBuf::from("used.c"));
+    }
+
+    #[test]
+    fn missing_foreign_error_includes_actionable_hint() {
+        let mods = vec![
+            Module { name: "Node.Crypto".into(), decls: vec![], foreign: vec!["randomBytes".into()] },
+            Module { name: "Main".into(), decls: vec![("main".into(), Ex::Global("Node.Crypto.randomBytes".into()))], foreign: vec![] },
+        ];
+        let Err(e) = lower(&mods, false) else { panic!("expected missing-foreign error") };
+        let err = e.to_string();
+        assert!(err.contains("pursc-crypto"), "expected pursc-crypto hint in: {err}");
     }
 }

@@ -41,6 +41,35 @@ fn include_dirs() -> Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
+fn on_path(bin: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+}
+
+fn fast_linker_flag_with(cc: &str, macos: bool, musl: bool, override_val: Option<&str>) -> Option<&'static str> {
+    if macos || musl { return None }
+    match override_val {
+        Some("default" | "ld") => return None,
+        Some("lld") => return Some("-fuse-ld=lld"),
+        Some("mold") => return Some("-fuse-ld=mold"),
+        _ => {}
+    }
+    if on_path("ld.lld") { Some("-fuse-ld=lld") }
+    else if on_path("mold") && cc.to_ascii_lowercase().contains("clang") { Some("-fuse-ld=mold") }
+    else { None }
+}
+
+fn run_link(cc: &str, obj: &Path, user_inputs: &[PathBuf], runtime: &Path, link_flags: &[&str], ld_flag: Option<&str>, extra: &[String]) -> Result<std::process::ExitStatus> {
+    Command::new(cc)
+        .arg(obj)
+        .args(user_inputs)
+        .arg(runtime)
+        .args(link_flags)
+        .args(ld_flag)
+        .args(extra)
+        .status()
+        .context("running the system linker (cc)")
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first().filter(|c| cli::COMMANDS.contains(&c.as_str())) { return cli::run(cmd, &args[1..]) }
@@ -170,9 +199,12 @@ fn main() -> Result<()> {
         vec!["-o", &out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
     };
     if debug { link_flags.retain(|f| *f != "-s" && *f != "-Wl,-S"); }
-    let status = Command::new(&cc)
-        .arg(&obj_path).args(&user_inputs).arg(&runtime).args(&link_flags).args(&extra_flags)
-        .status().context("running the system linker (cc)")?;
+    let ld_override = std::env::var("PURSC_LINKER").ok();
+    let fast_ld = fast_linker_flag_with(&cc, macos, musl, ld_override.as_deref());
+    let mut status = run_link(&cc, &obj_path, &user_inputs, &runtime, &link_flags, fast_ld, &extra_flags)?;
+    if !status.success() && fast_ld.is_some() && ld_override.is_none() {
+        status = run_link(&cc, &obj_path, &user_inputs, &runtime, &link_flags, None, &extra_flags)?;
+    }
     std::fs::remove_file(&obj_path)?;
     for uo in temp_objs { let _ = std::fs::remove_file(uo); }
     if !status.success() {
@@ -187,4 +219,18 @@ fn main() -> Result<()> {
         eprintln!("pursc: load {:.1} ms, ir {:.1} ms, codegen {:.1} ms, link {:.1} ms", ms(t0, tl), ms(tl, t1), ms(t1, t2), ms(t2, Instant::now()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fast_linker_flag_with;
+
+    #[test]
+    fn fast_linker_selection_respects_targets_and_overrides() {
+        assert_eq!(fast_linker_flag_with("cc", true, false, Some("lld")), None);
+        assert_eq!(fast_linker_flag_with("musl-gcc", false, true, Some("lld")), None);
+        assert_eq!(fast_linker_flag_with("cc", false, false, Some("default")), None);
+        assert_eq!(fast_linker_flag_with("cc", false, false, Some("lld")), Some("-fuse-ld=lld"));
+        assert_eq!(fast_linker_flag_with("clang", false, false, Some("mold")), Some("-fuse-ld=mold"));
+    }
 }

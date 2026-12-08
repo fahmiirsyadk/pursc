@@ -14,8 +14,10 @@ package:
     - maybe
     - node-buffer
     - node-child-process
+    - node-event-emitter
     - node-os
     - node-process
+    - node-streams
     - now
     - ordered-collections
     - prelude
@@ -24,6 +26,7 @@ package:
     - pursc-io
     - pursc-sqlite
     - random
+    - refs
     - strings
     - enums
     - foldable-traversable

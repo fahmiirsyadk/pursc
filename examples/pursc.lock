@@ -16,8 +16,10 @@
     "maybe",
     "node-buffer",
     "node-child-process",
+    "node-event-emitter",
     "node-os",
     "node-process",
+    "node-streams",
     "now",
     "ordered-collections",
     "parallel",
@@ -28,6 +30,7 @@
     "pursc-io",
     "pursc-sqlite",
     "random",
+    "refs",
     "strings",
     "tuples"
   ],
@@ -229,8 +232,8 @@
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
     },
     "pursc-crypto": {
-      "version": "0.1.2+8f484289c16f",
-      "sha256": "8f484289c16f69a66a1e707a27b21e341e86a648aa922ad303e6c858136f6ee0"
+      "version": "0.1.2+d9cf2d308d5a",
+      "sha256": "d9cf2d308d5a0022221582ba32f2b57b3e6d88b8e32ba4cf31563cf463d1ae82"
     },
     "pursc-http": {
       "version": "0.1.2+e1aa14819d17",

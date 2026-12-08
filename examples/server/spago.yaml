@@ -4,6 +4,7 @@ package:
     - aff
     - argonaut-core
     - arrays
+    - console
     - datetime
     - effect
     - exceptions
@@ -12,14 +13,21 @@ package:
     - maybe
     - node-process
     - prelude
+    - pursc-crypto
     - pursc-http
+    - pursc-pg
     - pursc-sqlite
+    - refs
     - tuples
 workspace:
   packageSet:
     registry: 77.10.1
   extraPackages:
+    pursc-crypto:
+      path: ../../lib/pursc-crypto
     pursc-http:
       path: ../../lib/pursc-http
+    pursc-pg:
+      path: ../../lib/pursc-pg
     pursc-sqlite:
       path: ../../lib/pursc-sqlite

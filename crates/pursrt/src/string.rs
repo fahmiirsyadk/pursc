@@ -53,8 +53,9 @@ pub(crate) unsafe fn utf8<'a>(s: u64) -> Cow<'a, [u8]> {
 
 #[inline(always)]
 unsafe fn cell(wide: bool, cap: usize) -> *mut u64 {
-    let p = rt_alloc(if wide { WSTR } else { STR }, 2 + ((1 + wide as usize) * cap).div_ceil(8) as u64);
-    *p.add(2) = cap as u64;
+    let words = ((1 + wide as usize) * cap).div_ceil(8);
+    let p = rt_alloc(if wide { WSTR } else { STR }, 2 + words as u64);
+    *p.add(2) = (words * if wide { 4 } else { 8 }) as u64;
     p
 }
 
@@ -204,6 +205,14 @@ pub unsafe extern "C-unwind" fn rt_str_eq(a: u64, b: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_str_cmp(a: u64, b: u64) -> i64 {
     if a == b { return 0 }
+    if (a | b) & 1 == 0 {
+        let (pa, pb) = (a as *const u64, b as *const u64);
+        if ((*pa >> 32) & 0xFFFF) == STR && ((*pb >> 32) & 0xFFFF) == STR {
+            let sa = std::slice::from_raw_parts(pa.add(3) as *const u8, *pa.add(1) as usize);
+            let sb = std::slice::from_raw_parts(pb.add(3) as *const u8, *pb.add(1) as usize);
+            return sa.cmp(sb) as i64;
+        }
+    }
     match (units(a), units(b)) {
         (Units::Narrow(x), Units::Narrow(y)) => x.cmp(y) as i64,
         (x, y) => x.iter().cmp(y.iter()) as i64,

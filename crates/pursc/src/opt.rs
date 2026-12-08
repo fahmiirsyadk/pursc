@@ -397,6 +397,15 @@ fn block_ctor_exits(t: &T, local_ctors: &mut HashSet<V>) -> Option<(usize, bool)
     }
 }
 
+fn scrutinizes_var(t: &T, target: V, st: &Path) -> bool {
+    match t {
+        T::IsCtor(x, .., a, b) => st.sub(*x) == target || scrutinizes_var(a, target, st) || scrutinizes_var(b, target, st),
+        T::If(_, a, b) | T::Join(_, a, b) => scrutinizes_var(a, target, st) || scrutinizes_var(b, target, st),
+        T::Let(_, _, b) | T::Let2(_, _, _, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => scrutinizes_var(b, target, st),
+        _ => false,
+    }
+}
+
 fn push_cont_to_exits(t: T, v: V, cont: &T, base_map: &HashMap<V, V>, nvars: &mut V) -> T {
     match t {
         T::Ret(w) => {
@@ -587,13 +596,10 @@ fn simp(t: T, st: &mut Path, nvars: &mut V, info: &SimpInfo) -> T {
                                     st.subst.keys().filter(|&&k| k != v).map(|&k| (k, st.sub(k))).collect();
                                 return push_cont_to_exits(inner2, v, &body, &base_map, nvars);
                             }
-                            if matches!(&*body, T::IsCtor(x, ..) if st.sub(*x) == v)
-                                && node_count(&body) <= 28
-                                && !has_join(&body)
-                                && !has_join(&inner2)
-                            {
+                            if scrutinizes_var(&body, v, st) && !has_join(&body) && !has_join(&inner2) {
+                                let nodes = node_count(&body);
                                 if let Some((n, true)) = block_ctor_exits(&inner2, &mut HashSet::new()) {
-                                    if (1..=8).contains(&n) {
+                                    if (nodes <= 28 && (1..=8).contains(&n)) || (nodes <= 64 && (1..=2).contains(&n)) {
                                         let base_map: HashMap<V, V> =
                                             st.subst.keys().filter(|&&k| k != v).map(|&k| (k, st.sub(k))).collect();
                                         return push_cont_to_exits(inner2, v, &body, &base_map, nvars);
@@ -1047,6 +1053,23 @@ mod tests {
         assert!(!s.contains("Alloc("), "Short-lived constructors should be deforested: {s}");
         assert!(!s.contains("IsCtor("), "IsCtor on known Block allocations should fold: {s}");
         assert!(s.contains("Call(0, [1, 10])") && s.contains("Ret(2)"), "Payload vars should flow directly: {s}");
+    }
+
+    #[test]
+    fn deforests_block_ctor_scrutinized_inside_nested_if() {
+        let blk = T::If(1, bx(T::Tail(Rhs::Alloc(1, vec![2]))), bx(T::Tail(Rhs::Imm(1))));
+        let inner_scrut = T::IsCtor(
+            11,
+            1,
+            1,
+            false,
+            bx(T::Let(12, Rhs::Field(11, 0, Some((1, 1))), bx(T::Cell(11, 1, 1, bx(T::Ret(12)))))),
+            bx(T::Ret(2)),
+        );
+        let cont = T::If(1, bx(inner_scrut), bx(T::Ret(2)));
+        let out = optimize(prog_of(T::Let(11, Rhs::Block(bx(blk)), bx(cont)), 12));
+        let s = format!("{:?}", out.funcs[0].body);
+        assert!(!s.contains("Alloc(") && !s.contains("IsCtor("), "Nested IsCtor should deforest: {s}");
     }
 
     #[test]

@@ -5,6 +5,7 @@
     "aff",
     "argonaut-core",
     "arrays",
+    "console",
     "datetime",
     "effect",
     "exceptions",
@@ -13,8 +14,11 @@
     "maybe",
     "node-process",
     "prelude",
+    "pursc-crypto",
     "pursc-http",
+    "pursc-pg",
     "pursc-sqlite",
+    "refs",
     "tuples"
   ],
   "packages": {
@@ -37,6 +41,10 @@
     "bifunctors": {
       "version": "6.1.0",
       "sha256": "0af6516fcb88ef978a22a8989ed47e934e5693ab4a94c4b9c3cb020360059dad"
+    },
+    "console": {
+      "version": "6.1.0",
+      "sha256": "dd3e4f3f3d660136665740b81b39029292e509ae711bbbbc64d8272ebaeb2354"
     },
     "const": {
       "version": "6.0.0",
@@ -186,9 +194,17 @@
       "version": "6.0.1",
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
     },
+    "pursc-crypto": {
+      "version": "0.1.2+d9cf2d308d5a",
+      "sha256": "d9cf2d308d5a0022221582ba32f2b57b3e6d88b8e32ba4cf31563cf463d1ae82"
+    },
     "pursc-http": {
-      "version": "0.1.2+331aaa97603c",
-      "sha256": "331aaa97603c2e8a1e7facf4ba7268d773b0d5260e0adbb607c6bcb710dd52f9"
+      "version": "0.1.2+e1aa14819d17",
+      "sha256": "e1aa14819d17f6045f17019266cd762437dfa8289210f5ea9fb3d777604eaf34"
+    },
+    "pursc-pg": {
+      "version": "0.1.2+d4d8d1db2160",
+      "sha256": "d4d8d1db2160deb5e1a19551c6f67e0c4e65cc46025a45fe24b0cf43293fcb74"
     },
     "pursc-sqlite": {
       "version": "0.1.2+2528a16a2930",

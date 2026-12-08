@@ -2,18 +2,26 @@ module StdlibTests where
 
 import Prelude
 
+import Data.Array as Array
 import Data.DateTime.Instant (unInstant)
+import Data.Either (Either(..))
 import Data.Maybe (Maybe(..))
 import Data.Newtype (unwrap)
 import Data.String as String
 import Effect (Effect)
+import Effect.Aff (launchAff_, makeAff, nonCanceler)
+import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Effect.Now (getTimezoneOffset, now)
 import Effect.Random (random)
+import Effect.Ref as Ref
 import Node.Buffer as Buffer
 import Node.ChildProcess as CP
+import Node.ChildProcess.Aff as CPAff
 import Node.Encoding (Encoding(..))
+import Node.EventEmitter as EE
 import Node.OS as OS
+import Node.Stream as Stream
 import Pursc.Crypto as Crypto
 
 main :: Effect Unit
@@ -75,3 +83,36 @@ main = do
   spRes <- CP.spawnSync' "/bin/cat" [] (_ { input = Just inBuf, cwd = Just "/tmp" })
   spOut <- Buffer.toString UTF8 spRes.stdout
   log $ "spawnSync: " <> spOut <> " / " <> show spRes.exitStatus
+
+  let keyHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  let b64 = Crypto.base64UrlEncode "hello+pursc/auth="
+  log $ "b64url: " <> show (Crypto.base64UrlDecode b64 == Just "hello+pursc/auth=" && Crypto.base64UrlDecode "!!!" == Nothing && Crypto.base64UrlDecode "AB" == Nothing)
+  aesOk <- case Crypto.aesKeyFromHex "short", Crypto.aesKeyFromHex keyHex of
+    Nothing, Just key -> do
+      tok <- Crypto.encryptAesGcm key "secret payload"
+      pure (Crypto.decryptAesGcm key tok == Just "secret payload" && Crypto.decryptAesGcm key (tok <> "x") == Nothing)
+    _, _ -> pure false
+  log $ "aesGcm: " <> show aesOk
+
+  launchAff_ do
+    phc <- Crypto.hashPassword "correct horse battery staple"
+    okValid <- Crypto.verifyPassword "correct horse battery staple" phc
+    okWrong <- Crypto.verifyPassword "wrong" phc
+    okDosLn <- Crypto.verifyPassword "x" "$scrypt$ln=20,r=8,p=1$c29tZXNhbHRoaGVyZQ$c29tZWRla2hheWhlcmUxMjM0NTY3ODkwMTIzNDU2"
+    okDosR <- Crypto.verifyPassword "x" "$scrypt$ln=14,r=999,p=1$c29tZXNhbHRoaGVyZQ$c29tZWRla2hheWhlcmUxMjM0NTY3ODkwMTIzNDU2"
+    liftEffect $ log $ "scrypt: " <> show (okValid && not okWrong && not okDosLn && not okDosR)
+    cp <- liftEffect $ CP.spawn "/bin/cat" []
+    chunksRef <- liftEffect $ Ref.new []
+    _ <- liftEffect $ EE.on Stream.dataH (\buf -> Ref.modify_ (\xs -> Array.snoc xs buf) chunksRef) (CP.stdout cp)
+    spawned <- CPAff.waitSpawned cp
+    pidOk <- pure $ case spawned of
+      Right pid -> unwrap pid > 0
+      Left _ -> false
+    exit <- makeAff \done -> do
+      _ <- EE.once CP.closeH (\st -> done (Right st)) cp
+      _ <- Stream.writeString (CP.stdin cp) UTF8 "async-hello\n"
+      Stream.end (CP.stdin cp)
+      pure nonCanceler
+    outStr <- liftEffect $ Ref.read chunksRef >>= Buffer.concat >>= Buffer.toString UTF8
+    code <- liftEffect $ CP.exitCode cp
+    liftEffect $ log $ "asyncSpawn: " <> outStr <> " / ok=" <> show pidOk <> " / exit=" <> show exit <> " / code=" <> show code

@@ -8,6 +8,7 @@ name = "pursrt_ext"
 crate-type = ["rlib"]
 
 [dependencies]
+base64 = "0.22"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "client", "http1"] }
@@ -17,9 +18,10 @@ ring = "0.17"
 rusqlite = { version = "0.38", default-features = false, features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
+scrypt = "0.11"
 socket2 = "0.6"
 subtle = "2.6"
-tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time", "io-util", "signal"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time", "io-util", "signal", "process"] }
 tokio-postgres = "0.7"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
