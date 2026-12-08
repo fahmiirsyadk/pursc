@@ -193,3 +193,98 @@ extern "C-unwind" fn argv0_code(_: u64, _: u64) -> u64 {
         new_str(&[&arg0])
     }
 }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_os_eol() -> u64 { new_str(&[b"\n"]) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_os_dev_null() -> u64 { new_str(&[b"/dev/null"]) }
+
+crate::effect_fn!(rt_os_arch, os_arch_code() {
+    let arch: &[u8] = if cfg!(target_arch = "aarch64") {
+        b"arm64"
+    } else if cfg!(target_arch = "x86_64") {
+        b"x64"
+    } else {
+        std::env::consts::ARCH.as_bytes()
+    };
+    new_str(&[arch])
+});
+
+crate::effect_fn!(rt_os_endianness, os_endianness_code() {
+    new_str(&[if cfg!(target_endian = "little") { b"LE" } else { b"BE" }])
+});
+
+crate::effect_fn!(rt_os_homedir, os_homedir_code() {
+    let h = std::env::var_os("HOME").map(|v| v.into_vec()).unwrap_or_default();
+    new_str(&[&h])
+});
+
+crate::effect_fn!(rt_os_tmpdir, os_tmpdir_code() {
+    for key in ["TMPDIR", "TMP", "TEMP"] {
+        if let Some(v) = std::env::var_os(key) {
+            let mut b = v.into_vec();
+            while b.len() > 1 && b.ends_with(b"/") { b.pop(); }
+            if !b.is_empty() { return new_str(&[&b]) }
+        }
+    }
+    new_str(&[b"/tmp"])
+});
+
+unsafe fn uname_str(pick: fn(&libc::utsname) -> &[libc::c_char]) -> u64 {
+    let mut u: libc::utsname = std::mem::zeroed();
+    if libc::uname(&mut u) != 0 { return new_str(&[b""]) }
+    let s = pick(&u);
+    let len = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+    let bytes = std::slice::from_raw_parts(s.as_ptr() as *const u8, len);
+    new_str(&[bytes])
+}
+
+crate::effect_fn!(rt_os_hostname, os_hostname_code() { uname_str(|u| &u.nodename) });
+crate::effect_fn!(rt_os_machine, os_machine_code() { uname_str(|u| &u.machine) });
+crate::effect_fn!(rt_os_release, os_release_code() { uname_str(|u| &u.release) });
+crate::effect_fn!(rt_os_type, os_type_code() { uname_str(|u| &u.sysname) });
+crate::effect_fn!(rt_os_version, os_version_code() { uname_str(|u| &u.version) });
+
+fn uptime_secs() -> f64 {
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = std::fs::read_to_string("/proc/uptime") {
+        if let Some(secs) = s.split_whitespace().next().and_then(|t| t.parse::<f64>().ok()) {
+            return secs;
+        }
+    }
+    unsafe {
+        let mut ts: libc::timespec = std::mem::zeroed();
+        if libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) == 0 {
+            return ts.tv_sec as f64 + (ts.tv_nsec as f64) * 1e-9;
+        }
+    }
+    0.0
+}
+
+fn load_avgs() -> [f64; 3] {
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = std::fs::read_to_string("/proc/loadavg") {
+        let mut xs = [0.0; 3];
+        for (i, tok) in s.split_whitespace().take(3).enumerate() {
+            if let Ok(v) = tok.parse::<f64>() { xs[i] = v; }
+        }
+        return xs;
+    }
+    #[cfg(not(target_os = "linux"))]
+    unsafe {
+        let mut xs = [0.0f64; 3];
+        if libc::getloadavg(xs.as_mut_ptr(), 3) > 0 { return xs }
+    }
+    [0.0; 3]
+}
+
+crate::effect_fn!(rt_os_uptime, os_uptime_code() { boxed_num(uptime_secs()) });
+
+crate::effect_fn!(rt_os_loadavg, os_loadavg_code() {
+    let xs = load_avgs();
+    let arr = rt_alloc(ARR, 4);
+    *arr.add(1) = 3;
+    for (i, x) in xs.into_iter().enumerate() { *arr.add(2 + i) = boxed_num(x); }
+    arr as u64
+});

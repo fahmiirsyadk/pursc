@@ -339,12 +339,22 @@ pub unsafe extern "C-unwind" fn rt_date_parse(s: u64) -> u64 { effect(parse_code
 
 extern "C-unwind" fn parse_code(f: u64, _: u64) -> u64 { unsafe { boxed(js(parse(&text(cap(f, 0))))) } }
 
-/// `Data.JSDate.now`: the current time, as an Effect.
+fn now_millis() -> i128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i128)
+}
+
+/// `Data.JSDate.now` / `Effect.Now.now`: the current time, as an Effect.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_date_now() -> u64 { effect(now_code, &[]) }
 
-extern "C-unwind" fn now_code(_: u64, _: u64) -> u64 {
-    unsafe { boxed(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()) as f64) }
+extern "C-unwind" fn now_code(_: u64, _: u64) -> u64 { unsafe { boxed(now_millis() as f64) } }
+
+/// `Effect.Now.getTimezoneOffset`: minutes from local time to UTC for the current clock.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_now_tz_offset() -> u64 { effect(now_tz_code, &[]) }
+
+extern "C-unwind" fn now_tz_code(_: u64, _: u64) -> u64 {
+    unsafe { boxed((-zone_at(now_millis()).0 / 60_000) as f64) }
 }
 
 /// `Data.JSDate.fromTime time`: the date of a number of milliseconds.

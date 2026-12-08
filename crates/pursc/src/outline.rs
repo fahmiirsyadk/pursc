@@ -195,34 +195,27 @@ fn is_heavy_arm(t: &T) -> bool {
             T::Ret(_) | T::Ret2(..) | T::Jump(_) | T::Fail => 1,
         }
     }
-    fn all_paths_heavy(t: &T, saw_drop_spec: bool, allocs: usize, joins_heavy: &mut HashMap<Jn, bool>) -> bool {
+    fn all_paths_heavy(t: &T, allocs: usize, joins_heavy: &mut HashMap<Jn, bool>) -> bool {
         match t {
-            T::Let(_, Rhs::DropSpec { .. }, b) => all_paths_heavy(b, true, allocs, joins_heavy),
-            T::Let(_, Rhs::Alloc(..) | Rhs::AllocAt(..), b) => {
-                all_paths_heavy(b, saw_drop_spec, allocs + 1, joins_heavy)
-            }
-            T::Let(_, Rhs::Block(_), b) => {
-                all_paths_heavy(b, saw_drop_spec, allocs, joins_heavy)
-            }
+            T::Let(_, Rhs::Alloc(..) | Rhs::AllocAt(..), b) => all_paths_heavy(b, allocs + 1, joins_heavy),
             T::Let(_, _, b) | T::Let2(_, _, _, _, b) | T::Dup(_, b) | T::Drop(_, b) | T::Cell(_, _, _, b) => {
-                all_paths_heavy(b, saw_drop_spec, allocs, joins_heavy)
+                all_paths_heavy(b, allocs, joins_heavy)
             }
-            T::Tail(Rhs::Alloc(..) | Rhs::AllocAt(..)) => saw_drop_spec || allocs + 1 >= 2,
-            T::Tail(_) | T::Ret(_) | T::Ret2(..) => saw_drop_spec || allocs >= 2,
+            T::Tail(Rhs::Alloc(..) | Rhs::AllocAt(..)) => allocs + 1 >= 3,
+            T::Tail(_) | T::Ret(_) | T::Ret2(..) => allocs >= 3,
             T::Fail => true,
-            T::Jump(j) => saw_drop_spec || allocs >= 2 || joins_heavy.get(j).copied().unwrap_or(false),
+            T::Jump(j) => allocs >= 3 || joins_heavy.get(j).copied().unwrap_or(false),
             T::If(_, a, b) | T::IsCtor(_, _, _, _, a, b) => {
-                all_paths_heavy(a, saw_drop_spec, allocs, joins_heavy)
-                    && all_paths_heavy(b, saw_drop_spec, allocs, joins_heavy)
+                all_paths_heavy(a, allocs, joins_heavy) && all_paths_heavy(b, allocs, joins_heavy)
             }
             T::Join(j, jb, m) => {
-                let jh = all_paths_heavy(jb, saw_drop_spec, allocs, joins_heavy);
+                let jh = all_paths_heavy(jb, allocs, joins_heavy);
                 joins_heavy.insert(*j, jh);
-                all_paths_heavy(m, saw_drop_spec, allocs, joins_heavy)
+                all_paths_heavy(m, allocs, joins_heavy)
             }
         }
     }
-    count_nodes(t) >= MIN_ARM_NODES && all_paths_heavy(t, false, 0, &mut HashMap::new())
+    count_nodes(t) >= MIN_ARM_NODES && all_paths_heavy(t, 0, &mut HashMap::new())
 }
 
 fn free_vars(t: &T) -> BTreeSet<V> {
@@ -329,8 +322,10 @@ mod tests {
     }
 
     fn heavy_arm(cell: V, kept_v: V, extra: V) -> T {
-        let mut t = T::Tail(Rhs::AllocAt(20, 1, vec![kept_v, extra, 21, 22]));
-        for k in 0..8u32 {
+        let mut t = T::Tail(Rhs::AllocAt(20, 1, vec![kept_v, 24, 25, extra]));
+        t = T::Let(25, Rhs::Alloc(1, vec![22, extra]), bx(t));
+        t = T::Let(24, Rhs::Alloc(1, vec![kept_v, 21]), bx(t));
+        for k in 0..6u32 {
             t = T::Let(30 + k, Rhs::Imm(1), bx(t));
         }
         t = T::Let(22, Rhs::Field(cell, 1, Some((1, 4))), bx(t));

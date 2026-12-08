@@ -3,11 +3,17 @@
 use crate::pkg::{self, Lock, manifest::{self, Manifest}, purs};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::{collections::{BTreeSet, HashSet}, fs, path::{Path, PathBuf}, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    time::{Duration, UNIX_EPOCH},
+};
 
-pub const COMMANDS: [&str; 7] = ["init", "add", "install", "build", "run", "test", "check"];
+pub const COMMANDS: [&str; 8] = ["init", "add", "install", "build", "run", "test", "check", "watch"];
 
-const USAGE: &str = "usage: pursc <init [dir]|add [--test] <pkg>...|install|build|check|run|test> [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]> [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
 pub const HELP: &str = "\
 usage: pursc <command> [options] [-- args]
@@ -20,6 +26,7 @@ commands:
   build                  compile every module with main into bin/
   run                    build and run Main
   test                   build and run Test.Main
+  watch [mode]           watch sources and re-run check, build, test, or run (default)
 
 options:
   --release, --llvm      optimize via LLVM IR (clang -O3; requires Clang 15+)
@@ -48,57 +55,163 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         return init(&target);
     }
     if cmd == "add" {
-        if args.iter().any(|a| a == "-h" || a == "--help") {
+        if has_help(args) {
             println!("usage: pursc add [--test] <pkg>...");
             return Ok(());
         }
         return add(&dir, args);
     }
-    if args.iter().take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help") {
+    if cmd == "watch" {
+        if has_help(args) {
+            println!("usage: pursc watch [run|test|build|check] [options] [-- args]");
+            return Ok(());
+        }
+        return watch(&dir, args);
+    }
+    if has_help(args) {
         println!("{HELP}");
         return Ok(());
     }
+    if cmd == "install" {
+        let m = manifest::load(&dir)?;
+        let lock = pkg::install(&dir, &m, &pkg::home()?)?;
+        eprintln!("pursc: {} locked {} packages in pursc.lock", m.name, lock.packages.len());
+        return Ok(());
+    }
     let opts = parse(args)?;
-    ensure!(opts.target.is_none() || cmd == "build", "--target only applies to build: a cross binary can't run here");
-    match cmd {
-        "install" => {
-            let m = manifest::load(&dir)?;
-            let lock = pkg::install(&dir, &m, &pkg::home()?)?;
-            eprintln!("pursc: {} locked {} packages in pursc.lock", m.name, lock.packages.len());
-            Ok(())
+    let _ = run_action(&dir, cmd, &opts, false)?;
+    Ok(())
+}
+
+fn has_help(args: &[String]) -> bool {
+    args.iter().take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help")
+}
+
+fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<Option<Child>> {
+    ensure!(matches!(action, "check" | "build" | "run" | "test"), USAGE);
+    ensure!(opts.target.is_none() || action == "build", "--target only applies to build: a cross binary can't run here");
+    let p = Project::open(dir)?;
+    let out_dir = p.compile(action == "test")?;
+    if action == "check" {
+        return Ok(None);
+    }
+    let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
+    let bin = opts.out.clone().unwrap_or_else(|| match &opts.target {
+        Some(t) => dir.join("bin").join(t),
+        None => dir.join("bin"),
+    });
+    let mains = match action {
+        "build" => with_main(dir, &dir.join("src"), &out_dir)?,
+        "run" => vec![p.manifest.run_main],
+        _ => vec![p.manifest.test_main],
+    };
+    link(&out_dir, &bin, &mains, ffi, opts)?;
+    if action == "build" {
+        return Ok(None);
+    }
+    let exe = bin.join(&mains[0]);
+    if spawn_run && action == "run" {
+        let child = Command::new(&exe).args(&opts.rest).spawn().with_context(|| format!("running {}", exe.display()))?;
+        return Ok(Some(child));
+    }
+    exec(&exe, &opts.rest)?;
+    Ok(None)
+}
+
+fn watch(dir: &Path, args: &[String]) -> Result<()> {
+    let (action, rest) = match args.first().map(String::as_str) {
+        Some(m @ ("run" | "test" | "build" | "check")) => (m, &args[1..]),
+        _ => ("run", args),
+    };
+    let opts = parse(rest)?;
+    ensure!(opts.target.is_none() || action == "build", "--target only applies to build: a cross binary can't run here");
+    let include_test = action == "test";
+    let mut snap = snapshot_project(dir, include_test);
+    let mut child: Option<Child> = None;
+    loop {
+        if let Some(mut c) = child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
         }
-        "check" => {
-            Project::open(&dir)?.compile(false)?;
-            Ok(())
+        match run_action(dir, action, &opts, action == "run") {
+            Ok(c) => {
+                child = c;
+                eprintln!("pursc: watching ({action})... Ctrl-C to stop");
+            }
+            Err(e) => eprintln!("pursc: {e:#}"),
         }
-        "build" => {
-            let p = Project::open(&dir)?;
-            let out_dir = p.compile(false)?;
-            let mains = with_main(&dir, &dir.join("src"), &out_dir)?;
-            let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
-            let bin = opts.out.clone().unwrap_or_else(|| match &opts.target {
-                Some(t) => dir.join("bin").join(t),
-                None => dir.join("bin"),
-            });
-            link(&out_dir, &bin, &mains, ffi, &opts)
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let next = snapshot_project(dir, include_test);
+            if next != snap {
+                std::thread::sleep(Duration::from_millis(50));
+                snap = snapshot_project(dir, include_test);
+                break;
+            }
         }
-        "run" => {
-            let p = Project::open(&dir)?;
-            let out_dir = p.compile(false)?;
-            let bin = opts.out.clone().unwrap_or_else(|| dir.join("bin"));
-            let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
-            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.run_main), ffi, &opts)?;
-            exec(&bin.join(&p.manifest.run_main), &opts.rest)
+    }
+}
+
+fn record_stamp(p: PathBuf, m: &fs::Metadata, out: &mut BTreeMap<PathBuf, (u128, u64)>) {
+    let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    out.insert(p, (t, m.len()));
+}
+
+fn collect_tree(dir: &Path, exts: &[&str], out: &mut BTreeMap<PathBuf, (u128, u64)>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_tree(&p, exts, out);
+        } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.contains(&e)) {
+            if let Ok(m) = entry.metadata() {
+                record_stamp(p, &m, out);
+            }
         }
-        "test" => {
-            let p = Project::open(&dir)?;
-            let out_dir = p.compile(true)?;
-            let bin = opts.out.clone().unwrap_or_else(|| dir.join("bin"));
-            let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
-            link(&out_dir, &bin, std::slice::from_ref(&p.manifest.test_main), ffi, &opts)?;
-            exec(&bin.join(&p.manifest.test_main), &opts.rest)
+    }
+}
+
+fn snapshot_project(dir: &Path, include_test: bool) -> BTreeMap<PathBuf, (u128, u64)> {
+    let mut out = BTreeMap::new();
+    for manifest in ["spago.yaml", "purs.json"] {
+        let p = dir.join(manifest);
+        if let Ok(m) = fs::metadata(&p) {
+            record_stamp(p, &m, &mut out);
         }
-        _ => bail!(USAGE),
+    }
+    collect_tree(&dir.join("src"), &["purs"], &mut out);
+    collect_tree(&dir.join("ffi"), &["c", "h"], &mut out);
+    if include_test {
+        collect_tree(&dir.join("test"), &["purs"], &mut out);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_detects_edits_and_new_files() {
+        let dir = std::env::temp_dir().join(format!("pursc-watch-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src/Sub")).unwrap();
+        fs::create_dir_all(dir.join("test")).unwrap();
+        fs::write(dir.join("spago.yaml"), "package:\n  name: demo\n").unwrap();
+        fs::write(dir.join("src/Main.purs"), "module Main where\n").unwrap();
+        fs::write(dir.join("test/Main.purs"), "module Test.Main where\n").unwrap();
+
+        let s1 = snapshot_project(&dir, false);
+        assert!(s1.contains_key(&dir.join("spago.yaml")));
+        assert!(s1.contains_key(&dir.join("src/Main.purs")));
+        assert!(!s1.contains_key(&dir.join("test/Main.purs")));
+
+        fs::write(dir.join("src/Sub/Mod.purs"), "module Sub.Mod where\n").unwrap();
+        let s2 = snapshot_project(&dir, true);
+        assert_ne!(s1, s2);
+        assert!(s2.contains_key(&dir.join("src/Sub/Mod.purs")));
+        assert!(s2.contains_key(&dir.join("test/Main.purs")));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

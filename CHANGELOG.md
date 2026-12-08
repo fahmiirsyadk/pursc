@@ -7,6 +7,23 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.53: inline `Op::AIdx`, unboxed `LogStats` fold accumulator, and tighter `$cold` outlining
+
+- **Inline array indexing (`crates/pursc/src/{ir.rs,foreign/array.rs,lower/specialize.rs,codegen.rs,llvm.rs,opt.rs}`):** Added `Op::AIdx` for `Data.Array.unsafeIndexImpl` and specialized `Data.Array.indexImpl` via `index_array_body` so `Just` cells deforest cleanly with `case`. `LogStats` checked heap allocations dropped from `2,201,062` to `1,801,063` cells.
+- **Fold step inlining (`crates/pursc/src/lower/specialize.rs`):** Raised the `small_wrapper` node limit from `45` to `120` at `inline_depth == 0` when lowering nested definitions, allowing `LogStats.step` to inline into the `foldlArray` loop (`pursc_local2$unboxed`) and unbox `Acc` across iterations.
+- **Tighter cold-arm outlining (`crates/pursc/src/outline.rs`):** Required at least 3 allocations (`allocs >= 3`) on heavy arms in `is_heavy_arm` (removing the 1-`DropSpec` shortcut), keeping `CFold.constFolding` hot arms inline (`0` `$cold` functions) while still outlining 3-alloc `RBTree`/`RBTreeCk` rebalance arms.
+- **Verification (`scripts/compare-bench.sh`, `docs/BENCHMARKS.md`):** `LogStats` improved to `0.16 s (35 MB)` (`5.2×` faster than Node.js), `RBTreeCk` `0.28 s (26 MB)` (`9.3×` faster), and all 9 example suites passed across Cranelift/LLVM and `--checked` with `0` leaked cells.
+
+## 4.52: `pursc watch` and native overlays for `Effect.Now` and `Node.OS`
+
+- **`pursc watch` (`crates/pursc/src/cli.rs`):** Added `pursc watch [run|test|build|check]` (reusing shared `run_action` + `snapshot_project`) to rebuild/re-run on `.purs`, `.c`, `.h`, and manifest changes and restart long-running `run` processes cleanly, with unit test `snapshot_detects_edits_and_new_files` and live rebuild verification.
+- **Stdlib overlays (`crates/pursrt/src/date.rs`, `crates/pursrt-ext/src/{lib.rs,node.rs}`, `crates/pursc/src/foreign/{date.rs,node.rs}`):** Added `Effect.Now.now` (`rt_date_now`), `Effect.Now.getTimezoneOffset` (`rt_now_tz_offset`), and `Node.OS` (`eol`, `devNull`, `archImpl`, `endiannessImpl`, `homedir`, `tmpdir`, `hostname`, `machine`, `release`, `type_`, `version`, `uptime`, `loadavgImpl`), backed by a shared `boxed_num` helper. Added [StdlibTests.purs](examples/src/StdlibTests.purs) and wired it into CI.
+
+## 4.51: expanded `pursc-sqlite` helpers and `NotesApi` CRUD example
+
+- **`pursc-sqlite` helpers (`lib/pursc-sqlite/`, `crates/pursrt-ext/src/sqlite.rs`, `crates/pursc/src/{foreign/sqlite.rs,pkg/builtin.rs}`):** Added `execBatch`, `lastInsertRowId`, `queryOne`, `asInt`, `asNum`, and `asText`, verified in [SqliteTests.purs](examples/src/SqliteTests.purs) against Node `node:sqlite` (`live at exit=0`).
+- **Full-stack JSON API (`examples/server/src/NotesApi.purs`):** Added a runnable `Pursc.HTTP.Routes` + `Pursc.SQLite` CRUD server (`GET /health`, `GET/POST /notes`, `GET/DELETE /notes/:id`), verified live over HTTP.
+
 ## 4.50: bundled `pursc-sqlite` package
 
 - **Built-in `pursc-sqlite` (`lib/pursc-sqlite/`, `crates/pursc/src/pkg/builtin.rs`):** Added a built-in SQLite library exposing `open`, `close`, `exec`, `query`, `withTransaction`, `Param` (`ToParam` instances including `Maybe`, `Value`, `nullParam`, `intParam`, `numParam`, `textParam`), and `Value` (`Null`, `IntVal`, `NumVal`, `TextVal`). Implemented on native targets in `crates/pursrt-ext/src/sqlite.rs` using bundled `rusqlite` `0.38` (`rt_sqlite_open`, `rt_sqlite_close`, `rt_sqlite_exec`, `rt_sqlite_query`, foreign specs in `crates/pursc/src/foreign/sqlite.rs`), and on Node.js via `node:sqlite` (`DatabaseSync`).

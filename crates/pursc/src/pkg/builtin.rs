@@ -74,6 +74,7 @@ mod tests {
         assert!(http.version().starts_with(env!("CARGO_PKG_VERSION")));
         let sqlite = get("pursc-sqlite").unwrap();
         assert!(sqlite.dependencies().contains(&"effect".to_string()));
+        assert!(sqlite.dependencies().contains(&"arrays".to_string()));
         let dir = std::env::temp_dir().join(format!("pursc-builtin-{}", std::process::id())).join("pursc-http");
         let _ = fs::remove_dir_all(dir.parent().unwrap());
         http.unpack(&dir).unwrap();

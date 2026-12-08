@@ -21,5 +21,7 @@ pub const EXT: &[Foreign] = &[
     rt("Data.JSDate.parse", "rt_date_parse", 1),
     rt("Data.JSDate.now", "rt_date_now", 0),
     rt("Data.JSDate.fromTime", "rt_date_from_time", 1),
+    rt("Effect.Now.now", "rt_date_now", 0),
+    rt("Effect.Now.getTimezoneOffset", "rt_now_tz_offset", 0),
     rt("Foreign.tagOf", "rt_foreign_tag_of", 1),
 ];

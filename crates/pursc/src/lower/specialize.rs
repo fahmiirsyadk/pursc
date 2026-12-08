@@ -2,6 +2,21 @@
 //! dictionary and higher-order arguments, eta expansion, and inlining of small functions.
 use super::*;
 
+fn bind_atom(outer: &mut Vec<(String, Ex, bool)>, name: String, e: Ex, allow_abs: bool) -> Ex {
+    if matches!(e, Ex::Lit(_) | Ex::Raw(_) | Ex::Var(_) | Ex::Global(_) | Ex::Ctor(..))
+        || (allow_abs && matches!(e, Ex::Abs(..)))
+    {
+        e
+    } else {
+        outer.push((name.clone(), e, false));
+        Ex::Var(name)
+    }
+}
+
+fn wrap_let(outer: Vec<(String, Ex, bool)>, body: Ex) -> Ex {
+    if outer.is_empty() { body } else { Ex::Let(outer, Box::new(body)) }
+}
+
 impl Lw {
     /// The position of a synthetic declaration for `e` owned by `owner`: after everything it mentions, so
     /// a constant initialized at startup never reads a declaration that is not yet initialized.
@@ -206,22 +221,10 @@ impl Lw {
             let n = self.ninl;
             let go = format!("$tr_go{n}");
             let mut outer = vec![];
-            let f_use = if matches!(f, Ex::Abs(..) | Ex::Var(_) | Ex::Global(_)) {
-                f
-            } else {
-                let fnm = format!("$tr_f{n}");
-                outer.push((fnm.clone(), f, false));
-                Ex::Var(fnm)
-            };
-            let a_use = if is_effect && !matches!(a_raw, Ex::Lit(_) | Ex::Raw(_) | Ex::Var(_) | Ex::Global(_)) {
-                let anm = format!("$tr_a{n}");
-                outer.push((anm.clone(), a_raw, false));
-                Ex::Var(anm)
-            } else {
-                a_raw
-            };
+            let f_use = bind_atom(&mut outer, format!("$tr_f{n}"), f, true);
+            let a_use = if is_effect { bind_atom(&mut outer, format!("$tr_a{n}"), a_raw, false) } else { a_raw };
             let go_fn = foreign::effect::tail_rec_body(f_use, is_effect, n);
-            let mut body = if is_effect {
+            let body = if is_effect {
                 let u = format!("$tr_u{n}");
                 let inner = Ex::Let(
                     vec![(go.clone(), go_fn, true)],
@@ -237,10 +240,7 @@ impl Lw {
                     Box::new(Ex::App(Box::new(Ex::Var(go)), Box::new(a_use))),
                 )
             };
-            if !outer.is_empty() {
-                body = Ex::Let(outer, Box::new(body));
-            }
-            return self.resolve(&rebuild(body, rest));
+            return self.resolve(&rebuild(wrap_let(outer, body), rest));
         }
         if matches!(k, "Data.Foldable.foldlArray" | "Data.Foldable.foldrArray") && args.len() >= 3 {
             let left = k == "Data.Foldable.foldlArray";
@@ -253,23 +253,29 @@ impl Lw {
             self.ninl += 1;
             let n = self.ninl;
             let mut outer = vec![];
-            let f_use = if matches!(f, Ex::Abs(..) | Ex::Var(_) | Ex::Global(_)) {
-                f
-            } else {
-                let fnm = format!("$fa_f{n}");
-                outer.push((fnm.clone(), f, false));
-                Ex::Var(fnm)
-            };
-            let xs_use = if matches!(xs_raw, Ex::Var(_) | Ex::Global(_)) {
-                xs_raw
-            } else {
-                let xnm = format!("$fa_xs{n}");
-                outer.push((xnm.clone(), xs_raw, false));
-                Ex::Var(xnm)
-            };
-            let mut body = foreign::array::fold_array_body(f_use, init_raw, xs_use, left, n);
-            if !outer.is_empty() { body = Ex::Let(outer, Box::new(body)); }
-            return self.resolve(&rebuild(body, rest));
+            let f_use = bind_atom(&mut outer, format!("$fa_f{n}"), f, true);
+            let xs_use = bind_atom(&mut outer, format!("$fa_xs{n}"), xs_raw, false);
+            let body = foreign::array::fold_array_body(f_use, init_raw, xs_use, left, n);
+            return self.resolve(&rebuild(wrap_let(outer, body), rest));
+        }
+        if k == "Data.Array.indexImpl" && args.len() >= 4 {
+            let mut args = args;
+            let rest = args.split_off(4);
+            let i_raw = args.pop().unwrap();
+            let xs_raw = args.pop().unwrap();
+            let nothing_raw = args.pop().unwrap();
+            let just_raw = args.pop().unwrap();
+            let just = self.resolve(&just_raw)?;
+            let nothing = self.resolve(&nothing_raw)?;
+            self.ninl += 1;
+            let n = self.ninl;
+            let mut outer = vec![];
+            let just_u = bind_atom(&mut outer, format!("$ai_j{n}"), just, true);
+            let nothing_u = bind_atom(&mut outer, format!("$ai_n{n}"), nothing, false);
+            let xs_u = bind_atom(&mut outer, format!("$ai_xs{n}"), xs_raw, false);
+            let i_u = bind_atom(&mut outer, format!("$ai_i{n}"), i_raw, false);
+            let body = foreign::array::index_array_body(just_u, nothing_u, xs_u, i_u);
+            return self.resolve(&rebuild(wrap_let(outer, body), rest));
         }
         match self.kind(k) {
             Kind::Val if !self.busy(k) => {
@@ -559,7 +565,13 @@ impl Lw {
             return false;
         }
         if self.caller_inlined >= 1000 { return false }
-        let limit = if self.inline_depth == 0 && self.running.is_empty() { 180 } else if self.inline_depth < 3 { 45 } else { return false };
+        let limit = if self.inline_depth == 0 {
+            if self.running.is_empty() { 180 } else { 120 }
+        } else if self.inline_depth < 3 {
+            45
+        } else {
+            return false;
+        };
         let Some(e) = self.decls.get(k) else { return false };
         if ast_nodes(e) > limit || has_rec_let(e) { return false }
         self.is_acyclic(k)

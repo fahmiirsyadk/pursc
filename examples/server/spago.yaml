@@ -2,14 +2,24 @@ package:
   name: pursc-server
   dependencies:
     - aff
+    - argonaut-core
+    - arrays
     - datetime
     - effect
     - exceptions
+    - foreign-object
+    - integers
+    - maybe
+    - node-process
     - prelude
     - pursc-http
+    - pursc-sqlite
+    - tuples
 workspace:
   packageSet:
     registry: 77.10.1
   extraPackages:
     pursc-http:
       path: ../../lib/pursc-http
+    pursc-sqlite:
+      path: ../../lib/pursc-sqlite

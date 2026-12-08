@@ -1879,6 +1879,19 @@ impl LlvmCg<'_> {
                 let ords = [self.get(a[0]), self.get(a[1]), self.get(a[2])];
                 (self.ordering(&lt, &eq, ords), false)
             }
+            Op::AIdx => {
+                let xs = self.get(a[0]);
+                let i32 = self.rw(a[1]);
+                let i64 = self.tmp();
+                let off = self.tmp();
+                let addr = self.tmp();
+                let _ = writeln!(self.body, "  {i64} = sext i32 {i32} to i64");
+                let _ = writeln!(self.body, "  {off} = shl i64 {i64}, 3");
+                let _ = writeln!(self.body, "  {addr} = add i64 {xs}, {off}");
+                let v = self.load_at(&addr, 16, "i64");
+                self.inc(&v);
+                (v, false)
+            }
             _ => {
                 let x: Vec<String> = a.iter().map(|v| self.get(*v)).collect();
                 (self.prim_tagged(op, &x, cl), false)
@@ -1888,7 +1901,7 @@ impl LlvmCg<'_> {
 
     fn prim_tagged(&mut self, op: Op, x: &[String], cl: &[Owned]) -> String {
         match op {
-            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt => unreachable!("prim handles {op:?}"),
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt | Op::AIdx => unreachable!("prim handles {op:?}"),
             Op::NumAdd | Op::NumSub | Op::NumMul | Op::NumDiv | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe | Op::IntToNum => unreachable!("rhs handles {op:?}"),
             Op::And => {
                 let r = self.tmp();

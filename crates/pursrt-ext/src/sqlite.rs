@@ -42,9 +42,7 @@ unsafe fn own_arr(mut items: Vec<Own>) -> Own {
 }
 
 unsafe fn num_cell(mk_num: u64, x: f64) -> Own {
-    let p = rt_alloc(NUM, 1);
-    *p.add(1) = x.to_bits();
-    let c = Own(p as u64);
+    let c = Own(boxed_num(x));
     inc(mk_num);
     Own(rt_apply(mk_num, c.into_raw()))
 }
@@ -116,6 +114,20 @@ crate::effect_fn!(rt_sqlite_exec, sqlite_exec_code(db, sql, params) {
         Err(e) => throw(&e.to_string()),
     };
     imm(n as i64)
+});
+
+crate::effect_fn!(rt_sqlite_exec_batch, sqlite_exec_batch_code(db, sql) {
+    let conn = db_mut(db);
+    let sql_s = text(sql);
+    if let Err(e) = conn.execute_batch(&sql_s) {
+        throw(&e.to_string());
+    }
+    UNIT
+});
+
+crate::effect_fn!(rt_sqlite_last_insert_rowid, sqlite_last_insert_rowid_code(db) {
+    let conn = db_mut(db);
+    imm(conn.last_insert_rowid() as i32 as i64)
 });
 
 crate::effect_fn!(rt_sqlite_query, sqlite_query_code(mk_null, mk_int, mk_num, mk_text, db, sql, params) {

@@ -12,12 +12,19 @@ module Pursc.SQLite
   , open
   , close
   , exec
+  , execBatch
+  , lastInsertRowId
   , query
+  , queryOne
+  , asInt
+  , asNum
+  , asText
   , withTransaction
   ) where
 
 import Prelude
 
+import Data.Array as Array
 import Data.Maybe (Maybe(..))
 import Effect (Effect)
 import Effect.Exception (catchException, throwException)
@@ -79,6 +86,8 @@ instance toParamValue :: ToParam Value where
 foreign import openImpl :: String -> Effect DB
 foreign import closeImpl :: DB -> Effect Unit
 foreign import execImpl :: DB -> String -> Array Param -> Effect Int
+foreign import execBatchImpl :: DB -> String -> Effect Unit
+foreign import lastInsertRowIdImpl :: DB -> Effect Int
 foreign import queryImpl :: Value -> (Int -> Value) -> (Number -> Value) -> (String -> Value) -> DB -> String -> Array Param -> Effect (Array (Array Value))
 
 open :: String -> Effect DB
@@ -90,8 +99,29 @@ close = closeImpl
 exec :: DB -> String -> Array Param -> Effect Int
 exec = execImpl
 
+execBatch :: DB -> String -> Effect Unit
+execBatch = execBatchImpl
+
+lastInsertRowId :: DB -> Effect Int
+lastInsertRowId = lastInsertRowIdImpl
+
 query :: DB -> String -> Array Param -> Effect (Array (Array Value))
 query = queryImpl Null IntVal NumVal TextVal
+
+queryOne :: DB -> String -> Array Param -> Effect (Maybe (Array Value))
+queryOne db sql params = Array.head <$> query db sql params
+
+asInt :: Value -> Maybe Int
+asInt (IntVal n) = Just n
+asInt _ = Nothing
+
+asNum :: Value -> Maybe Number
+asNum (NumVal x) = Just x
+asNum _ = Nothing
+
+asText :: Value -> Maybe String
+asText (TextVal s) = Just s
+asText _ = Nothing
 
 withTransaction :: forall a. DB -> Effect a -> Effect a
 withTransaction db action = do

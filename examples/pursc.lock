@@ -14,6 +14,8 @@
     "foreign-object",
     "lists",
     "maybe",
+    "node-os",
+    "now",
     "ordered-collections",
     "parallel",
     "partial",
@@ -21,6 +23,7 @@
     "pursc-http",
     "pursc-io",
     "pursc-sqlite",
+    "random",
     "strings",
     "tuples"
   ],
@@ -28,6 +31,10 @@
     "aff": {
       "version": "8.0.0",
       "sha256": "f41448ad2751a18c9b7e252606a80a27ae9c3eac581dbdbbedb55640c9fff6c8"
+    },
+    "arraybuffer-types": {
+      "version": "3.0.2",
+      "sha256": "a74e5c2674a4c9ea01ed51f333273611bd51c14681ecd974b104aa106344503f"
     },
     "arrays": {
       "version": "7.3.0",
@@ -89,6 +96,10 @@
       "version": "6.0.0",
       "sha256": "346196c828a8ff18dc7ba7cf3fbcb7c3083b0a17aa965203e9a26e743c5b5a10"
     },
+    "foreign": {
+      "version": "7.0.0",
+      "sha256": "8e20d131541fa2f1ac6db03f1736f361fea25a4f62d9be6036b223cfe8057ec2"
+    },
     "foreign-object": {
       "version": "4.1.0",
       "sha256": "c7f43bafcd33fef98744abcfc216261cffc39c97223edb3219f4533336b22885"
@@ -133,9 +144,25 @@
       "version": "5.0.0",
       "sha256": "76deb0d1cb72e0e4be3e3b7d7ec877894ea8b6da9253cde674066468412fa3a7"
     },
+    "node-buffer": {
+      "version": "9.0.0",
+      "sha256": "45d4238a59841eab13e1fc290abf0c6afc3c29369f62b4b764ceb3780015025f"
+    },
+    "node-os": {
+      "version": "5.1.0",
+      "sha256": "52d4223e2672e68b95f37dae6f0c3f53c2a5a55627cbdc6c5bc5967d838482d0"
+    },
     "nonempty": {
       "version": "7.0.0",
       "sha256": "0ad92af3ff8a886a82139dd8fcbbe26c0fdca32edebfd1ed45953e1984bbc9f4"
+    },
+    "now": {
+      "version": "6.0.0",
+      "sha256": "993c86e2cf2da6cdd721fd238d5fe5304dbf425c0cceb425cb6c2a7d2494337a"
+    },
+    "nullable": {
+      "version": "6.0.0",
+      "sha256": "08301993e2fd49cd060854e413c9fea9da7862cf1abef9e453e9b685500bb7b3"
     },
     "numbers": {
       "version": "9.0.1",
@@ -157,6 +184,10 @@
       "version": "4.0.0",
       "sha256": "99dae524102014c87bf613515b7f6ebfb73e0709e768eac0326761efe561121b"
     },
+    "posix-types": {
+      "version": "6.0.0",
+      "sha256": "25ee631b8dfd17f4853bf22f55ebd99d65710c8a27ade8652ae26479f3f69471"
+    },
     "prelude": {
       "version": "6.0.2",
       "sha256": "22aca4ac346ab86503fcb45269def2ef9859bf76d4b0643892773cb5d7b3f10c"
@@ -174,8 +205,12 @@
       "sha256": "26b62a07acb5a256102cf59329a1eca545848ce7e603fda4fa86437743b199d8"
     },
     "pursc-sqlite": {
-      "version": "0.1.1+ba55a5c0b886",
-      "sha256": "ba55a5c0b886a7dca4f35276c33f69d33ad22806828e93232fc3c20b23ecb6f2"
+      "version": "0.1.1+9c42aeb136c7",
+      "sha256": "9c42aeb136c7530a1d563b0bf328e04dcc558ca40c81a42acdf553bcd932ef3a"
+    },
+    "random": {
+      "version": "6.0.0",
+      "sha256": "eec651a3a3fd5088970d9f6cd902fd4fc877c252302dd42b478fa864a3a28d0c"
     },
     "refs": {
       "version": "6.0.0",

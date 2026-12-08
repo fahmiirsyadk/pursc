@@ -28,7 +28,6 @@ pub const EXT: &[Foreign] = &[
     rt("Data.Array.zipWithImpl", "rt_arr_zip_with", 3),
     rt("Data.Array.anyImpl", "rt_arr_any", 2),
     rt("Data.Array.allImpl", "rt_arr_all", 2),
-    rt("Data.Array.unsafeIndexImpl", "rt_arr_unsafe_index", 2),
     rt("Data.Foldable.foldrArray", "rt_arr_foldr", 3),
     rt("Data.Foldable.foldlArray", "rt_arr_foldl", 3),
     rt("Data.Traversable.traverseArrayImpl", "rt_arr_traverse", 5),
@@ -69,6 +68,7 @@ pub fn foreign(k: &str) -> Option<Fx> {
         "Data.Eq.eqArrayImpl" => Op::ArrEq,
         "Data.Ord.ordArrayImpl" => Op::ArrOrd,
         "Data.Array.length" => Op::ALen,
+        "Data.Array.unsafeIndexImpl" => Op::AIdx,
         _ => return None,
     }))
 }
@@ -83,14 +83,25 @@ pub fn shim(k: &str) -> Option<Ex> {
     Some(names.into_iter().rev().fold(body, |b, x| Ex::Abs(x, Box::new(b))))
 }
 
+fn app(h: Ex, x: Ex) -> Ex { Ex::App(Box::new(h), Box::new(x)) }
+fn var(s: &str) -> Ex { Ex::Var(s.to_string()) }
+fn gbl(s: &str) -> Ex { Ex::Global(s.to_string()) }
+fn lam(x: &str, b: Ex) -> Ex { Ex::Abs(x.to_string(), Box::new(b)) }
+fn int(k: i64) -> Ex { Ex::Lit(Lit::Int(k)) }
+
+fn if_bool(cond: Ex, then_e: Ex, else_e: Ex) -> Ex {
+    Ex::Case(
+        vec![cond],
+        vec![
+            Alt { binders: vec![Binder::Lit(Lit::Bool(true))], body: Body::Plain(then_e) },
+            Alt { binders: vec![Binder::Lit(Lit::Bool(false))], body: Body::Plain(else_e) },
+        ],
+    )
+}
+
 /// Replaces `Data.Foldable.foldlArray` / `foldrArray` with a tail-recursive index loop over `xs`,
 /// allowing `f` to inline and specialize at the call site without going through `rt_apply`.
 pub fn fold_array_body(f: Ex, init: Ex, xs: Ex, left: bool, n: usize) -> Ex {
-    let app = |h: Ex, x: Ex| Ex::App(Box::new(h), Box::new(x));
-    let var = |s: &str| Ex::Var(s.to_string());
-    let gbl = |s: &str| Ex::Global(s.to_string());
-    let lam = |x: &str, b: Ex| Ex::Abs(x.to_string(), Box::new(b));
-    let int = |k: i64| Ex::Lit(Lit::Int(k));
     let go = format!("$fa_go{n}");
     let i = format!("$fa_i{n}");
     let acc = format!("$fa_acc{n}");
@@ -112,13 +123,7 @@ pub fn fold_array_body(f: Ex, init: Ex, xs: Ex, left: bool, n: usize) -> Ex {
             app(gbl("Data.Ring.intSub"), xs_len.clone()),
         )
     };
-    let loop_body = Ex::Case(
-        vec![cond],
-        vec![
-            Alt { binders: vec![Binder::Lit(Lit::Bool(true))], body: Body::Plain(app(app(var(&go), next_i), step_acc)) },
-            Alt { binders: vec![Binder::Lit(Lit::Bool(false))], body: Body::Plain(var(&acc)) },
-        ],
-    );
+    let loop_body = if_bool(cond, app(app(var(&go), next_i), step_acc), var(&acc));
     let go_fn = lam(&i, lam(&acc, loop_body));
     if left {
         Ex::Let(
@@ -129,4 +134,13 @@ pub fn fold_array_body(f: Ex, init: Ex, xs: Ex, left: bool, n: usize) -> Ex {
         let start = app(init_i, int(1));
         Ex::Let(vec![(go.clone(), go_fn, true)], Box::new(app(app(var(&go), start), init)))
     }
+}
+
+/// Replaces `Data.Array.indexImpl just nothing xs i` with inline bounds checks and `Op::AIdx`,
+/// keeping `Just` open to deforest and leaving `xs` and `i` unboxed when possible.
+pub fn index_array_body(just: Ex, nothing: Ex, xs: Ex, i: Ex) -> Ex {
+    let zero_ok = app(app(gbl("Data.Ord.lessThanOrEq<Data.Ord.ordInt>"), int(0)), i.clone());
+    let len_ok = app(app(gbl("Data.Ord.lessThan<Data.Ord.ordInt>"), i.clone()), app(gbl("Data.Array.length"), xs.clone()));
+    let elem = app(app(gbl("Data.Array.unsafeIndexImpl"), xs), i);
+    if_bool(zero_ok, if_bool(len_ok, app(just, elem), nothing.clone()), nothing)
 }

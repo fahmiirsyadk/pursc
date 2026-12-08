@@ -12,11 +12,14 @@ package:
     - exceptions
     - lists
     - maybe
+    - node-os
+    - now
     - ordered-collections
     - prelude
     - pursc-http
     - pursc-io
     - pursc-sqlite
+    - random
     - strings
     - enums
     - foldable-traversable

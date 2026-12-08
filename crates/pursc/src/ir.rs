@@ -12,7 +12,7 @@ pub enum Op {
     Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge, Max, Min, And, Or, Not, OrdInt, SAppend, SEq, OrdStr, ShowInt, ShowStr,
     NumAdd, NumSub, NumMul, NumDiv, NumEq, NumLt, NumLe, NumGt, NumGe, IntToNum,
     PureE, BindE, UntilE, WhileE, ForE, Log,
-    ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen, Serve,
+    ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen, AIdx, Serve,
     /// An entry of `foreign::exts()`.
     Ext(usize),
     /// A user/project FFI import `(index in Program.user_exts, arity)`.
@@ -24,7 +24,7 @@ pub enum Op {
 impl Op {
     /// The result is a new heap value; every other op yields an immediate.
     pub fn allocates(self) -> bool {
-        matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::Serve | Op::Ext(_) | Op::UserExt(..))
+        matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::AIdx | Op::Serve | Op::Ext(_) | Op::UserExt(..))
     }
     /// A Number op, its operands are Numbers (boxed, or raw f64 bits when num-raw).
     pub fn num_op(self) -> bool {

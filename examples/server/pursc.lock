@@ -3,16 +3,32 @@
   "packageSet": "77.10.1",
   "direct": [
     "aff",
+    "argonaut-core",
+    "arrays",
     "datetime",
     "effect",
     "exceptions",
+    "foreign-object",
+    "integers",
+    "maybe",
+    "node-process",
     "prelude",
-    "pursc-http"
+    "pursc-http",
+    "pursc-sqlite",
+    "tuples"
   ],
   "packages": {
     "aff": {
       "version": "8.0.0",
       "sha256": "f41448ad2751a18c9b7e252606a80a27ae9c3eac581dbdbbedb55640c9fff6c8"
+    },
+    "argonaut-core": {
+      "version": "7.0.0",
+      "sha256": "81866286d0482ad855b975e888fa61328a2449ff0ce5a1f215891c216aa5c533"
+    },
+    "arraybuffer-types": {
+      "version": "3.0.2",
+      "sha256": "a74e5c2674a4c9ea01ed51f333273611bd51c14681ecd974b104aa106344503f"
     },
     "arrays": {
       "version": "7.3.0",
@@ -66,6 +82,14 @@
       "version": "6.0.0",
       "sha256": "346196c828a8ff18dc7ba7cf3fbcb7c3083b0a17aa965203e9a26e743c5b5a10"
     },
+    "foreign": {
+      "version": "7.0.0",
+      "sha256": "8e20d131541fa2f1ac6db03f1736f361fea25a4f62d9be6036b223cfe8057ec2"
+    },
+    "foreign-object": {
+      "version": "4.1.0",
+      "sha256": "c7f43bafcd33fef98744abcfc216261cffc39c97223edb3219f4533336b22885"
+    },
     "functions": {
       "version": "6.0.0",
       "sha256": "d2382d3abf9214ee1449c29ce34a00ffd55d71fdab2e7de1def66563429fa95a"
@@ -106,9 +130,29 @@
       "version": "5.0.0",
       "sha256": "76deb0d1cb72e0e4be3e3b7d7ec877894ea8b6da9253cde674066468412fa3a7"
     },
+    "node-buffer": {
+      "version": "9.0.0",
+      "sha256": "45d4238a59841eab13e1fc290abf0c6afc3c29369f62b4b764ceb3780015025f"
+    },
+    "node-event-emitter": {
+      "version": "3.0.0",
+      "sha256": "c28771ef53712413d739a6b0167d35575072601daf4fe23746e57682239528c8"
+    },
+    "node-process": {
+      "version": "11.2.0",
+      "sha256": "a27cca78d99a7987cddc74833ea4854ebacfd9897db6756c7ca2a19dfda99713"
+    },
+    "node-streams": {
+      "version": "9.0.1",
+      "sha256": "cae5469bf47fb41af8369862f9ad5af7ce19d1f92637d439c16b5299b9894e90"
+    },
     "nonempty": {
       "version": "7.0.0",
       "sha256": "0ad92af3ff8a886a82139dd8fcbbe26c0fdca32edebfd1ed45953e1984bbc9f4"
+    },
+    "nullable": {
+      "version": "6.0.0",
+      "sha256": "08301993e2fd49cd060854e413c9fea9da7862cf1abef9e453e9b685500bb7b3"
     },
     "numbers": {
       "version": "9.0.1",
@@ -130,6 +174,10 @@
       "version": "4.0.0",
       "sha256": "99dae524102014c87bf613515b7f6ebfb73e0709e768eac0326761efe561121b"
     },
+    "posix-types": {
+      "version": "6.0.0",
+      "sha256": "25ee631b8dfd17f4853bf22f55ebd99d65710c8a27ade8652ae26479f3f69471"
+    },
     "prelude": {
       "version": "6.0.2",
       "sha256": "22aca4ac346ab86503fcb45269def2ef9859bf76d4b0643892773cb5d7b3f10c"
@@ -139,8 +187,12 @@
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
     },
     "pursc-http": {
-      "version": "0.1.0+331aaa97603c",
+      "version": "0.1.1+331aaa97603c",
       "sha256": "331aaa97603c2e8a1e7facf4ba7268d773b0d5260e0adbb607c6bcb710dd52f9"
+    },
+    "pursc-sqlite": {
+      "version": "0.1.1+9c42aeb136c7",
+      "sha256": "9c42aeb136c7530a1d563b0bf328e04dcc558ca40c81a42acdf553bcd932ef3a"
     },
     "refs": {
       "version": "6.0.0",
@@ -173,6 +225,10 @@
     "type-equality": {
       "version": "4.0.1",
       "sha256": "041a983929c02a66b246f4799ad66809fe12958b368a96ad0fffb99d0c7bddac"
+    },
+    "typelevel-prelude": {
+      "version": "7.0.0",
+      "sha256": "fa91e2d78ff8d264e3ffe966096a8bd13ee25c85c3d7e35283f288b72ca80740"
     },
     "unfoldable": {
       "version": "6.0.0",

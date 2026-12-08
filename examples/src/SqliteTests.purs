@@ -7,7 +7,7 @@ import Data.Maybe (Maybe(..))
 import Effect (Effect)
 import Effect.Console (log)
 import Effect.Exception (error, throwException, try)
-import Pursc.SQLite (Value(..), close, exec, intParam, nullParam, numParam, open, query, textParam, toParam, withTransaction)
+import Pursc.SQLite (Value(..), asInt, asNum, asText, close, exec, execBatch, intParam, lastInsertRowId, nullParam, numParam, open, query, queryOne, textParam, toParam, withTransaction)
 
 main :: Effect Unit
 main = do
@@ -45,6 +45,14 @@ main = do
 
   afterTx <- query db "SELECT id, name, score FROM items ORDER BY id" []
   log $ "after tx: " <> show afterTx
+
+  execBatch db "CREATE TABLE log (id INTEGER PRIMARY KEY AUTOINCREMENT, tag TEXT); INSERT INTO log (tag) VALUES ('one'); INSERT INTO log (tag) VALUES ('two');"
+  rid <- lastInsertRowId db
+  log $ "rowid: " <> show rid
+  oneHit <- queryOne db "SELECT tag FROM log WHERE id = ?" [ toParam rid ]
+  oneMiss <- queryOne db "SELECT tag FROM log WHERE id = ?" [ toParam 999 ]
+  log $ "queryOne: " <> show oneHit <> " / " <> show oneMiss
+  log $ "decoders: " <> show (asInt (IntVal 7)) <> " " <> show (asNum (NumVal 3.25)) <> " " <> show (asText (TextVal "hi")) <> " " <> show (asInt Null)
 
   close db
   log "done"

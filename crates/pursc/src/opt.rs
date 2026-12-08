@@ -748,7 +748,7 @@ fn simp(t: T, st: &mut Path, nvars: &mut V, static_clos: &HashMap<usize, usize>)
 fn is_pure_rhs(r: &Rhs) -> bool {
     match r {
         Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Field(..) | Rhs::Select(..) | Rhs::Alloc(..) => true,
-        Rhs::Prim(op, _) => !op.allocates() && !matches!(op, Op::Serve),
+        Rhs::Prim(op, _) => (!op.allocates() || matches!(op, Op::AIdx)) && !matches!(op, Op::Serve),
         _ => false,
     }
 }

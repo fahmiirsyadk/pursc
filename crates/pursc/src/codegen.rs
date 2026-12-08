@@ -1316,6 +1316,16 @@ impl Cg<'_, '_> {
                 let ords = [self.get(a[0]), self.get(a[1]), self.get(a[2])];
                 (self.ordering(lt, eq, ords), false)
             }
+            Op::AIdx => {
+                let xs = self.get(a[0]);
+                let i32 = self.rw(a[1]);
+                let i64 = self.b.ins().sextend(I64, i32);
+                let off = self.b.ins().ishl_imm_s(i64, 3);
+                let addr = self.b.ins().iadd(xs, off);
+                let v = self.b.ins().load(I64, F, addr, 16);
+                self.inc(v);
+                (v, false)
+            }
             _ => {
                 let x: Vec<Value> = a.iter().map(|v| self.get(*v)).collect();
                 (self.prim_tagged(op, &x, cl), false)
@@ -1325,7 +1335,7 @@ impl Cg<'_, '_> {
 
     fn prim_tagged(&mut self, op: Op, x: &[Value], cl: &[Owned]) -> Value {
         match op {
-            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt => unreachable!("prim handles {op:?}"),
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt | Op::AIdx => unreachable!("prim handles {op:?}"),
             Op::NumAdd | Op::NumSub | Op::NumMul | Op::NumDiv | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe | Op::IntToNum => unreachable!("rhs handles {op:?}"),
             Op::And => self.b.ins().band(x[0], x[1]),
             Op::Or => self.b.ins().bor(x[0], x[1]),
