@@ -150,10 +150,10 @@ fn package_dir(home: &Path, name: &str, version: &str) -> PathBuf {
     home.join("pkg").join(format!("{name}-{version}"))
 }
 
-/// Source globs for purs: the project's own sources, then every locked package's.
-pub fn sources(dir: &Path, home: &Path, lock: &Lock, test: bool) -> Vec<PathBuf> {
+/// Source globs for purs: the project's `src/` and `extra` directory (`test` or `web`), then every locked package's.
+pub fn sources(dir: &Path, home: &Path, lock: &Lock, extra: Option<&str>) -> Vec<PathBuf> {
     let mut globs = vec![dir.join("src/**/*.purs")];
-    if test { globs.push(dir.join("test/**/*.purs")) }
+    globs.extend(extra.map(|d| dir.join(d).join("**/*.purs")));
     globs.extend(lock.packages.iter().map(|(name, l)| package_dir(home, name, &l.version).join("src/**/*.purs")));
     globs
 }

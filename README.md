@@ -25,7 +25,7 @@ pursc test                 # build + run test/Main.purs
 pursc build --release      # optimized binaries in bin/
 ```
 
-Commands: `init [dir]`, `add [--test] <pkg>...`, `install`, `check`, `build [--release] [-o dir]`, `run`, `test`, `watch [mode]`, `--version`, `--help`.
+Commands: `init [--web] [dir]`, `add [--test] <pkg>...`, `install`, `check`, `build [--web] [--release] [-o dir]`, `run`, `test`, `watch [mode]`, `serve [--port n]`, `--version`, `--help`.
 
 ## Examples
 
@@ -143,6 +143,32 @@ main = withDB ":memory:" \db -> do
 | Node.js (`cluster`) | 39,414 req/s | 12.41 ms | 1,277 req/s | 221.66 ms | 219–448 MB | — |
 
 See [Benchmarks](docs/BENCHMARKS.md) for compute, CLI, and async HTTP comparisons against Rust, Go, Haskell, and Node.js.
+
+## Browser Apps
+
+A project can ship a browser app from `web/`, sharing modules in `src/` with the native side. pursc compiles PureScript and serves it; bundling and CSS stay with your own tools (esbuild, Vite, purs-backend-es, Tailwind, ...), run from `node_modules/.bin`.
+
+```bash
+pursc init --web my-app && cd my-app && npm install   # Halogen + Tailwind template
+pursc serve                # dev server: unbundled ES modules, incremental rebuilds, live reload
+pursc build --web          # output/pursc-web.js, then your web.build commands
+```
+
+```yaml
+package:
+  web:
+    main: Web.Main          # module whose main starts the app
+    dependencies: [halogen] # browser-only packages
+    public: web/public      # served by pursc serve, copied into out
+    out: dist
+    dev:                    # run beside pursc serve
+      - tailwindcss -i web/index.css -o dist/index.css --watch
+    build:                  # run after pursc build --web
+      - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js
+      - tailwindcss -i web/index.css -o dist/index.css --minify
+```
+
+For smaller bundles, swap the esbuild line for `purs-backend-es bundle-app --main Web.Main --minify --to dist/index.js`.
 
 ## Cross-Compiling
 

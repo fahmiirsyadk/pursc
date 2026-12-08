@@ -25,9 +25,10 @@ pub fn binary(home: &Path) -> Result<PathBuf> {
     Ok(dir.join("purs"))
 }
 
-/// `purs compile --codegen corefn` into `<dir>/output`, the layout the native backend reads.
-pub fn compile(purs: &Path, dir: &Path, sources: &[PathBuf]) -> Result<()> {
-    let status = Command::new(purs).current_dir(dir).args(["compile", "--codegen", "corefn", "--output", "output"]).args(sources).status().context("running purs")?;
+/// `purs compile` into `<dir>/output`: CoreFn, the layout the native backend reads, and ES modules too when `js`.
+pub fn compile(purs: &Path, dir: &Path, sources: &[PathBuf], js: bool) -> Result<()> {
+    let codegen = if js { "js,corefn" } else { "corefn" };
+    let status = Command::new(purs).current_dir(dir).args(["compile", "--codegen", codegen, "--output", "output"]).args(sources).status().context("running purs")?;
     if !status.success() { bail!("purs compile failed") }
     Ok(())
 }

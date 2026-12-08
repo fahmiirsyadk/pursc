@@ -48,6 +48,23 @@ jobs:
           )
           rm -rf /tmp/ci-proj
 
+      - name: Web smoke test (init --web, build --web with the template's esbuild and Tailwind, serve)
+        run: |
+          rm -rf /tmp/ci-web
+          target/release/pursc init --web /tmp/ci-web
+          (
+            cd /tmp/ci-web
+            npm install --no-audit --no-fund
+            "$GITHUB_WORKSPACE/target/release/pursc" build --web
+            grep -q "Clicked " dist/index.js && grep -q "bg-indigo-500" dist/index.css && [ -f dist/index.html ]
+            "$GITHUB_WORKSPACE/target/release/pursc" serve --port 8090 < /dev/null > serve.log 2>&1 &
+            trap "kill $! 2>/dev/null || true" EXIT
+            for _ in $(seq 100); do curl -sf http://127.0.0.1:8090/ > page.html && break; sleep 0.2; done
+            grep -q "__pursc/reload" page.html && curl -sf http://127.0.0.1:8090/output/Web.Main/index.js > /dev/null
+            "$GITHUB_WORKSPACE/target/release/pursc" run
+          )
+          rm -rf /tmp/ci-web
+
       - name: Example suites vs Node (Cranelift & LLVM, normal and --checked)
         run: |
           PURS=$(ls "$HOME/.cache/pursc/purs/"*/purs | head -1)

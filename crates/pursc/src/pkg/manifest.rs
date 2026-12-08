@@ -1,5 +1,5 @@
 //! The project manifest: `spago.yaml`, or `purs.json` in the same shape (JSON is YAML). Only the package name,
-//! dependencies, test and run entries, and the package set are read; spago's other fields are ignored.
+//! dependencies, run, test and web entries, and the package set are read; spago's other fields are ignored.
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
@@ -43,21 +43,40 @@ struct Package {
     #[serde(default)]
     ffi: Vec<FfiLib>,
     #[serde(default)]
-    test: Test,
+    test: Entry,
     #[serde(default)]
-    run: Run,
+    run: Entry,
+    #[serde(default)]
+    web: WebEntry,
 }
 
 #[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct Test {
+struct WebEntry {
+    #[serde(flatten)]
+    entry: Entry,
+    public: Option<String>,
+    out: Option<String>,
+    #[serde(default)]
+    dev: Vec<String>,
+    #[serde(default)]
+    build: Vec<String>,
+}
+
+/// `package.web`: the browser app in `web/`. `public` (default `web/public`) is served and copied into `out`
+/// (default `dist`); `build` commands run after each web build and `dev` commands run beside `pursc serve`.
+pub struct Web {
+    pub main: String,
+    pub public: PathBuf,
+    pub out: PathBuf,
+    pub dev: Vec<String>,
+    pub build: Vec<String>,
+}
+
+/// `run`, `test` or `web`: the entry module and the dependencies only it needs.
+#[derive(Deserialize, Default)]
+struct Entry {
     #[serde(default)]
     dependencies: Vec<String>,
-    main: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-struct Run {
     main: Option<String>,
 }
 
@@ -75,10 +94,11 @@ struct PackageSet {
 pub struct Manifest {
     pub name: String,
     pub set: String,
-    /// Dependencies and test dependencies, sorted and without duplicates.
+    /// Dependencies of the package and of its run, test and web entries, sorted and without duplicates.
     pub direct: Vec<String>,
     pub run_main: String,
     pub test_main: String,
+    pub web: Web,
     pub ffi: Vec<FfiLib>,
     pub file: PathBuf,
 }
@@ -88,13 +108,20 @@ pub fn load(dir: &Path) -> Result<Manifest> {
     let config: Config = serde_yaml_ng::from_str(&fs::read_to_string(&file)?).with_context(|| format!("reading {}", file.display()))?;
     let Some(workspace) = config.workspace else { bail!("{} needs workspace.packageSet.registry", file.display()) };
     let p = config.package;
-    let direct = p.dependencies.into_iter().chain(p.test.dependencies).collect::<BTreeSet<_>>().into_iter().collect();
+    let direct = [p.dependencies, p.test.dependencies, p.run.dependencies, p.web.entry.dependencies].concat().into_iter().collect::<BTreeSet<_>>().into_iter().collect();
     Ok(Manifest {
         name: p.name,
         set: workspace.package_set.registry,
         direct,
         run_main: p.run.main.unwrap_or_else(|| "Main".into()),
         test_main: p.test.main.unwrap_or_else(|| "Test.Main".into()),
+        web: Web {
+            main: p.web.entry.main.unwrap_or_else(|| "Web.Main".into()),
+            public: p.web.public.unwrap_or_else(|| "web/public".into()).into(),
+            out: p.web.out.unwrap_or_else(|| "dist".into()).into(),
+            dev: p.web.dev,
+            build: p.web.build,
+        },
         ffi: p.ffi,
         file,
     })

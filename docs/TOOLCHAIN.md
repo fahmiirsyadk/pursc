@@ -39,7 +39,7 @@ Library FFI is JavaScript (`Data/Array.js`) and can't run natively. pursc reads 
 2. **Project FFI**: the user's own foreign functions. *Decision needed* (see below).
 3. **Missing**: `pursc build` fails with the full list of missing foreigns and the packages they come from, never a runtime crash.
 
-Packages that are thin JS wrappers (DOM, React, etc.) are out of scope; a native program has no browser.
+Packages that are thin JS wrappers (DOM, React, etc.) are out of scope for native binaries, since a native program has no browser; code under `web/` uses them through `pursc build --web`.
 
 ## 4. CLI
 

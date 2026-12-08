@@ -11,22 +11,25 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-pub const COMMANDS: [&str; 8] = ["init", "add", "install", "build", "run", "test", "check", "watch"];
+pub const COMMANDS: [&str; 9] = ["init", "add", "install", "build", "run", "test", "check", "watch", "serve"];
 
-const USAGE: &str = "usage: pursc <init [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]> [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [--web] [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]|serve [--port <n>]> [--web] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
 pub const HELP: &str = "\
 usage: pursc <command> [options] [-- args]
 
 commands:
-  init [dir]             create a new PureScript project
+  init [--web] [dir]     create a new PureScript project (--web: plus a Halogen + Tailwind app in web/)
   add [--test] <pkg>...  add dependencies from the package set or pursc builtins
   install                resolve dependencies and update pursc.lock
   check                  type-check the project into output/
   build                  compile every module with main into bin/
+  build --web            compile src/ and web/ to ES modules in output/, copy web.public into dist/, then run web.build
   run                    build and run Main
   test                   build and run Test.Main
   watch [mode]           watch sources and re-run check, build, test, or run (default)
+  serve [--port <n>]     dev server for web/ (default port 8000): unbundled ES modules, rebuilds and live reload,
+                         with the web.dev commands running beside it
 
 options:
   --release, --llvm      optimize via LLVM IR (clang -O3; requires Clang 15+)
@@ -40,10 +43,11 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let dir = std::env::current_dir()?;
     if cmd == "init" {
         if matches!(args, [a] if a == "-h" || a == "--help") {
-            println!("usage: pursc init [dir]");
+            println!("usage: pursc init [--web] [dir]");
             return Ok(());
         }
-        let target = match args {
+        let web = args.first().is_some_and(|a| a == "--web");
+        let target = match &args[usize::from(web)..] {
             [] => dir,
             [d] if !d.starts_with('-') => {
                 let p = dir.join(d);
@@ -52,7 +56,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             }
             _ => bail!(USAGE),
         };
-        return init(&target);
+        return init(&target, web);
     }
     if cmd == "add" {
         if has_help(args) {
@@ -60,6 +64,9 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             return Ok(());
         }
         return add(&dir, args);
+    }
+    if cmd == "serve" {
+        return serve(&dir, args);
     }
     if cmd == "watch" {
         if has_help(args) {
@@ -83,6 +90,11 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The source directory compiled beside `src/`: `test/` for test, `web/` for a web build.
+fn extra_dir(action: &str, opts: &Opts) -> Option<&'static str> {
+    if action == "test" { Some("test") } else if opts.web { Some("web") } else { None }
+}
+
 fn has_help(args: &[String]) -> bool {
     args.iter().take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help")
 }
@@ -90,9 +102,17 @@ fn has_help(args: &[String]) -> bool {
 fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<Option<Child>> {
     ensure!(matches!(action, "check" | "build" | "run" | "test"), USAGE);
     ensure!(opts.target.is_none() || action == "build", "--target only applies to build: a cross binary can't run here");
+    ensure!(!opts.web || (action == "build" && !opts.llvm && opts.target.is_none()), "--web only applies to build, without --release/--llvm or --target: web.build commands optimize");
     let p = Project::open(dir)?;
-    let out_dir = p.compile(action == "test")?;
+    let out_dir = p.compile(extra_dir(action, opts))?;
     if action == "check" {
+        return Ok(None);
+    }
+    if opts.web {
+        let web = &p.manifest.web;
+        let out = opts.out.clone().unwrap_or_else(|| dir.join(&web.out));
+        crate::web::build(dir, web, &out)?;
+        eprintln!("pursc: built output/pursc-web.js (runs {}){}", web.main, if web.build.is_empty() { "; add web.build commands to bundle it" } else { "" });
         return Ok(None);
     }
     let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
@@ -125,8 +145,8 @@ fn watch(dir: &Path, args: &[String]) -> Result<()> {
     };
     let opts = parse(rest)?;
     ensure!(opts.target.is_none() || action == "build", "--target only applies to build: a cross binary can't run here");
-    let include_test = action == "test";
-    let mut snap = snapshot_project(dir, include_test);
+    let extra = extra_dir(action, &opts);
+    let mut snap = snapshot_project(dir, extra);
     let mut child: Option<Child> = None;
     loop {
         if let Some(mut c) = child.take() {
@@ -142,12 +162,53 @@ fn watch(dir: &Path, args: &[String]) -> Result<()> {
         }
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            let next = snapshot_project(dir, include_test);
+            let next = snapshot_project(dir, extra);
             if next != snap {
                 std::thread::sleep(Duration::from_millis(50));
-                snap = snapshot_project(dir, include_test);
+                snap = snapshot_project(dir, extra);
                 break;
             }
+        }
+    }
+}
+
+/// `pursc serve`: compiles the web app, starts the `web.dev` commands and the dev server, then recompiles on
+/// source changes and reloads the page after a rebuild or when `web.public` or the output directory changes.
+fn serve(dir: &Path, args: &[String]) -> Result<()> {
+    let opts = parse(args)?;
+    let p = Project::open(dir)?;
+    let web = &p.manifest.web;
+    let out = opts.out.clone().unwrap_or_else(|| dir.join(&web.out));
+    let rebuild = || match p.compile(Some("web")).and_then(|_| crate::web::entry(dir, web)) {
+        Ok(()) => true,
+        Err(e) => { eprintln!("pursc: {e:#}"); false }
+    };
+    rebuild();
+    let mut dev = web.dev.iter().map(|c| crate::web::shell(dir, c).spawn().map(|k| (c, Some(k))).with_context(|| format!("running {c}"))).collect::<Result<Vec<_>>>()?;
+    let port = opts.port.unwrap_or(8000);
+    let server = crate::web::listen(port, vec![dir.join(&web.public), out.clone()], dir.join("output"))?;
+    eprintln!("pursc: serving {} on http://127.0.0.1:{port}... Ctrl-C to stop", web.main);
+    let assets = || {
+        let mut m = BTreeMap::new();
+        collect_tree(&dir.join(&web.public), &[], &mut m);
+        collect_tree(&out, &[], &mut m);
+        m
+    };
+    let (mut src, mut seen) = (snapshot_project(dir, Some("web")), assets());
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        for (cmd, child) in &mut dev {
+            if let Some(status) = child.as_mut().and_then(|k| k.try_wait().ok().flatten()) {
+                eprintln!("pursc: web.dev command exited ({status}): {cmd}");
+                *child = None;
+            }
+        }
+        let next = snapshot_project(dir, Some("web"));
+        let rebuilt = next != src && { src = next; rebuild() };
+        let now = assets();
+        if rebuilt || now != seen {
+            seen = now;
+            server.reload();
         }
     }
 }
@@ -163,7 +224,7 @@ fn collect_tree(dir: &Path, exts: &[&str], out: &mut BTreeMap<PathBuf, (u128, u6
         let p = entry.path();
         if p.is_dir() {
             collect_tree(&p, exts, out);
-        } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.contains(&e)) {
+        } else if exts.is_empty() || p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.contains(&e)) {
             if let Ok(m) = entry.metadata() {
                 record_stamp(p, &m, out);
             }
@@ -171,7 +232,7 @@ fn collect_tree(dir: &Path, exts: &[&str], out: &mut BTreeMap<PathBuf, (u128, u6
     }
 }
 
-fn snapshot_project(dir: &Path, include_test: bool) -> BTreeMap<PathBuf, (u128, u64)> {
+fn snapshot_project(dir: &Path, extra: Option<&str>) -> BTreeMap<PathBuf, (u128, u64)> {
     let mut out = BTreeMap::new();
     for manifest in ["spago.yaml", "purs.json"] {
         let p = dir.join(manifest);
@@ -181,8 +242,8 @@ fn snapshot_project(dir: &Path, include_test: bool) -> BTreeMap<PathBuf, (u128, 
     }
     collect_tree(&dir.join("src"), &["purs"], &mut out);
     collect_tree(&dir.join("ffi"), &["c", "h"], &mut out);
-    if include_test {
-        collect_tree(&dir.join("test"), &["purs"], &mut out);
+    if let Some(d) = extra {
+        collect_tree(&dir.join(d), &["purs", "js"], &mut out);
     }
     out
 }
@@ -201,13 +262,13 @@ mod tests {
         fs::write(dir.join("src/Main.purs"), "module Main where\n").unwrap();
         fs::write(dir.join("test/Main.purs"), "module Test.Main where\n").unwrap();
 
-        let s1 = snapshot_project(&dir, false);
+        let s1 = snapshot_project(&dir, None);
         assert!(s1.contains_key(&dir.join("spago.yaml")));
         assert!(s1.contains_key(&dir.join("src/Main.purs")));
         assert!(!s1.contains_key(&dir.join("test/Main.purs")));
 
         fs::write(dir.join("src/Sub/Mod.purs"), "module Sub.Mod where\n").unwrap();
-        let s2 = snapshot_project(&dir, true);
+        let s2 = snapshot_project(&dir, Some("test"));
         assert_ne!(s1, s2);
         assert!(s2.contains_key(&dir.join("src/Sub/Mod.purs")));
         assert!(s2.contains_key(&dir.join("test/Main.purs")));
@@ -223,6 +284,8 @@ struct Opts {
     debug: bool,
     llvm: bool,
     target: Option<String>,
+    web: bool,
+    port: Option<u16>,
     rest: Vec<String>,
 }
 
@@ -232,6 +295,8 @@ fn parse(args: &[String]) -> Result<Opts> {
         match arg.as_str() {
             "--release" | "--llvm" => o.llvm = true,
             "--debug" => o.debug = true,
+            "--web" => o.web = true,
+            "--port" => o.port = Some(it.next().context(USAGE)?.parse().context("--port takes a number")?),
             "--target" => o.target = Some(it.next().context(USAGE)?.clone()),
             "-o" => o.out = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--" => {
@@ -266,9 +331,9 @@ impl Project {
     }
 
     /// Type-checks the project and its packages into `<dir>/output`, with the CoreFn the backend reads.
-    fn compile(&self, test: bool) -> Result<PathBuf> {
-        let sources = pkg::sources(&self.dir, &self.home, &self.lock, test);
-        purs::compile(&purs::binary(&self.home)?, &self.dir, &sources)?;
+    fn compile(&self, extra: Option<&str>) -> Result<PathBuf> {
+        let sources = pkg::sources(&self.dir, &self.home, &self.lock, extra);
+        purs::compile(&purs::binary(&self.home)?, &self.dir, &sources, extra == Some("web"))?;
         Ok(self.dir.join("output"))
     }
 
@@ -327,18 +392,106 @@ fn add(dir: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn init(dir: &Path) -> Result<()> {
+fn init(dir: &Path, web: bool) -> Result<()> {
     ensure!(!dir.join("spago.yaml").exists() && !dir.join("purs.json").exists() && !dir.join("src").exists(), "{} already has a project", dir.display());
     let name: String = dir.file_name().and_then(|n| n.to_str()).unwrap_or("app").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    fs::write(dir.join("spago.yaml"), format!("package:\n  name: {name}\n  dependencies:\n    - console\n    - effect\n    - prelude\nworkspace:\n  packageSet:\n    registry: 77.10.1\n"))?;
+    let web_entry = if web { WEB_ENTRY } else { "" };
+    fs::write(dir.join("spago.yaml"), format!("package:\n  name: {name}\n  dependencies:\n    - console\n    - effect\n    - prelude\n{web_entry}workspace:\n  packageSet:\n    registry: 77.10.1\n"))?;
     fs::create_dir_all(dir.join("src"))?;
     fs::create_dir_all(dir.join("test"))?;
     fs::write(dir.join("src/Main.purs"), "module Main where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log \"Hello, world!\"\n")?;
     fs::write(dir.join("test/Main.purs"), "module Test.Main where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log \"test passed\"\n")?;
-    fs::write(dir.join(".gitignore"), "output/\nbin/\n")?;
-    eprintln!("pursc: created {name}; run `pursc run` or `pursc test`");
+    fs::write(dir.join(".gitignore"), if web { "output/\nbin/\ndist/\nnode_modules/\n" } else { "output/\nbin/\n" })?;
+    if web {
+        fs::create_dir_all(dir.join("web/Web"))?;
+        fs::create_dir_all(dir.join("web/public"))?;
+        fs::write(dir.join("src/Greeting.purs"), WEB_GREETING)?;
+        fs::write(dir.join("web/Web/Main.purs"), WEB_MAIN)?;
+        fs::write(dir.join("web/index.css"), "@import \"tailwindcss\";\n")?;
+        fs::write(dir.join("web/public/index.html"), WEB_HTML.replace("{name}", &name))?;
+        fs::write(dir.join("package.json"), WEB_PACKAGE)?;
+    }
+    eprintln!("pursc: created {name}; run `pursc run` or `pursc test`{}", if web { ", and `npm install` then `pursc serve` for web/" } else { "" });
     Ok(())
 }
+
+const WEB_ENTRY: &str = "  web:
+    main: Web.Main
+    dependencies:
+      - halogen
+    dev:
+      - tailwindcss -i web/index.css -o dist/index.css --watch
+    build:
+      - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js
+      - tailwindcss -i web/index.css -o dist/index.css --minify
+";
+
+const WEB_PACKAGE: &str = r#"{
+  "private": true,
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "esbuild": "^0.28.2"
+  }
+}
+"#;
+
+const WEB_GREETING: &str = r#"-- | Shared by the native program in src/ and the browser app in web/.
+module Greeting where
+
+import Prelude
+
+greeting :: Int -> String
+greeting n = "Clicked " <> show n <> (if n == 1 then " time" else " times")
+"#;
+
+const WEB_MAIN: &str = r#"module Web.Main where
+
+import Prelude
+
+import Effect (Effect)
+import Greeting (greeting)
+import Halogen as H
+import Halogen.Aff as HA
+import Halogen.HTML as HH
+import Halogen.HTML.Events as HE
+import Halogen.HTML.Properties as HP
+import Halogen.VDom.Driver (runUI)
+
+main :: Effect Unit
+main = HA.runHalogenAff (HA.awaitBody >>= runUI counter unit)
+
+data Action = Increment
+
+counter :: forall q i o m. H.Component q i o m
+counter = H.mkComponent
+  { initialState: const 0
+  , render
+  , eval: H.mkEval H.defaultEval { handleAction = \Increment -> H.modify_ (_ + 1) }
+  }
+  where
+  render n =
+    HH.main [ HP.class_ (HH.ClassName "grid min-h-screen place-items-center bg-slate-900") ]
+      [ HH.button
+          [ HP.class_ (HH.ClassName "rounded-xl bg-indigo-500 px-6 py-3 text-xl font-semibold text-white hover:bg-indigo-400")
+          , HE.onClick \_ -> Increment
+          ]
+          [ HH.text (greeting n) ]
+      ]
+"#;
+
+const WEB_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{name}</title>
+  <link rel="stylesheet" href="/index.css">
+</head>
+<body>
+  <script type="module" src="/index.js"></script>
+</body>
+</html>
+"#;
 
 /// Module names of `.purs` files under `src` that define a `main`, read from their CoreFn in `out`.
 fn with_main(dir: &Path, src: &Path, out: &Path) -> Result<Vec<String>> {

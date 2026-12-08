@@ -19,6 +19,7 @@ mod unbox;
 mod cli;
 mod pkg;
 mod runtime;
+mod web;
 
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
