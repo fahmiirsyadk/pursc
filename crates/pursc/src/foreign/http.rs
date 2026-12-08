@@ -14,11 +14,12 @@ pub const EXT: &[Foreign] = &[
     rt("Pursc.HTTP.sendText", "rt_ws_send", 2),
     rt("Pursc.HTTP.closeWebSocket", "rt_ws_close", 1),
     rt("Pursc.HTTP.onSocketDrain", "rt_ws_on_drain", 2),
-    rt("Pursc.HTTP.fetchTextFx", "rt_fetch_text", 3),
-    rt("Pursc.HTTP.fetchFx", "rt_fetch", 6),
+    rt("Pursc.HTTP.Client.fetchTextFx", "rt_fetch_text", 3),
+    rt("Pursc.HTTP.Client.fetchFx", "rt_fetch", 6),
     rt("Pursc.HTTP.runAffFx", "rt_run_aff", 2),
-    rt("Pursc.HTTP.percentDecodeImpl", "rt_percent_decode", 3),
-    rt("Pursc.HTTP.percentEncode", "rt_percent_encode", 1),
+    rt("Pursc.HTTP.Client.percentDecodeImpl", "rt_percent_decode", 3),
+    rt("Pursc.HTTP.Client.percentEncode", "rt_percent_encode", 1),
+    rt("Pursc.HTTP.Static.serveFileFx", "rt_serve_file", 5),
 ];
 
 pub fn foreign(k: &str) -> Option<Fx> {

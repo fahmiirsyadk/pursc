@@ -77,7 +77,7 @@ pub(crate) fn static_str_bytes(s: &[u16]) -> Vec<u8> {
 
 /// `inline_alloc`: pop/push the runtime free lists in generated code (fast). Off routes every
 /// allocation and free through the runtime, which keeps exact counts for leak checking. `target: None` is the host.
-pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool, target: Option<&str>) -> Result<Vec<u8>> {
+fn module(target: Option<&str>) -> Result<ObjectModule> {
     let mut flags = settings::builder();
     flags.set("opt_level", "speed")?;
     flags.set("is_pic", "true")?;
@@ -86,8 +86,22 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool, target: Option<&str>) -> R
         Some(t) => cranelift_codegen::isa::lookup_by_name(t).map_err(|e| anyhow!("target {t}: {e}"))?,
         None => cranelift_native::builder().map_err(|e| anyhow!(e))?,
     };
-    let isa = isa.finish(settings::Flags::new(flags))?;
-    let mut m = ObjectModule::new(ObjectBuilder::new(isa, "pursc", default_libcall_names())?);
+    Ok(ObjectModule::new(ObjectBuilder::new(isa.finish(settings::Flags::new(flags))?, "pursc", default_libcall_names())?))
+}
+
+/// An object defining the read-only, 8-byte aligned data symbol `name`, linked beside either backend's code.
+pub fn data_object(target: Option<&str>, name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let mut m = module(target)?;
+    let id = m.declare_data(name, Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.set_align(8);
+    d.define(bytes.into_boxed_slice());
+    m.define_data(id, &d)?;
+    Ok(m.finish().object.write()?)
+}
+
+pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool, target: Option<&str>) -> Result<Vec<u8>> {
+    let mut m = module(target)?;
     let sig = |m: &ObjectModule, n: usize, nrets: usize| -> Signature {
         let mut s = m.make_signature();
         s.params.extend((0..n).map(|_| AbiParam::new(I64)));

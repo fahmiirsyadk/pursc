@@ -2,7 +2,11 @@
 //! `Pursc.HTTP`. The core runtime is a separate archive, so everything here reaches it through the C ABI
 //! that `sys` declares: the two archives share no object.
 #![allow(static_mut_refs, clippy::missing_safety_doc)]
+mod assets;
 mod buffer;
+mod mime {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../mime.rs"));
+}
 mod child_process;
 mod crypto;
 mod fs;

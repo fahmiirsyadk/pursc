@@ -5,10 +5,8 @@
 -- | handler the request's `Reply` instead, which can also stream the body (server-sent events, long downloads) or
 -- | accept a WebSocket.
 module Pursc.HTTP
-  ( Header
+  ( module Pursc.HTTP.Client
   , Request
-  , Response
-  , FetchRequest
   , Reply
   , BodyWriter
   , WebSocket
@@ -30,32 +28,22 @@ module Pursc.HTTP
   , sendText
   , closeWebSocket
   , onSocketDrain
-  , fetchText
-  , fetch
   , runAffFx
-  , percentDecode
-  , percentEncode
   ) where
 
 import Prelude
 
 import Data.Array (intercalate)
-import Data.Either (Either(..), either)
-import Data.Maybe (Maybe(..))
+import Data.Either (Either, either)
 import Data.String (Pattern(..), split)
 import Effect (Effect)
-import Effect.Aff (Aff, effectCanceler, makeAff, nonCanceler)
-import Effect.Exception (Error, error)
-
-type Header = { name :: String, value :: String }
+import Effect.Aff (Aff)
+import Effect.Exception (Error)
+import Pursc.HTTP.Client (FetchRequest, Header, Response, fetch, fetchText, percentDecode, percentEncode)
 
 -- | `path` excludes the query string, which is in `query` without its `?`. The body is read whole, up to
 -- | `PURSC_MAX_BODY` bytes (10 MiB by default); a larger one is answered with 413 before the handler runs.
 type Request = { method :: String, path :: String, query :: String, headers :: Array Header, body :: String }
-
-type Response = { status :: Int, headers :: Array Header, body :: String }
-
-type FetchRequest = { method :: String, url :: String, headers :: Array Header, body :: String }
 
 -- | Serves `port`, answering each request with the response the handler's effect returns. A handler that throws
 -- | gets a 500, and the server keeps serving.
@@ -80,15 +68,6 @@ serveAsync :: Int -> (Request -> (Response -> Effect Unit) -> Effect Unit) -> Ef
 serveAsync port handler = serveReply port \req r -> handler req (reply r)
 
 foreign import runAffFx :: forall a. (Either Error a -> Effect Unit) -> Aff a -> Effect Unit
-
-foreign import percentDecodeImpl :: (String -> Maybe String) -> Maybe String -> String -> Maybe String
-
--- | `decodeURIComponent`: `Nothing` for a bad `%` escape or escaped bytes that are not UTF-8.
-percentDecode :: String -> Maybe String
-percentDecode = percentDecodeImpl Just Nothing
-
--- | `encodeURIComponent`.
-foreign import percentEncode :: String -> String
 
 -- | Serves `port` with an `Aff` handler. A handler that fails gets a 500.
 serveAff :: Int -> (Request -> Aff Response) -> Effect Unit
@@ -167,20 +146,3 @@ foreign import closeWebSocket :: WebSocket -> Effect Unit
 -- | Like `onDrain` for a socket: runs the effect once every message sent so far has gone to the connection, on a
 -- | later turn of the event loop, and never if the socket closes first.
 foreign import onSocketDrain :: WebSocket -> Effect Unit -> Effect Unit
-
-foreign import fetchTextFx :: String -> (String -> Effect Unit) -> (String -> Effect Unit) -> Effect Unit
-
--- | GETs `url` (`http://` or `https://`) and gives the body. It fails on a network error or after
--- | `PURSC_FETCH_TIMEOUT_MS` (30 s by default); an HTTP error status still gives its body.
-fetchText :: String -> Aff String
-fetchText url = makeAff \k -> do
-  fetchTextFx url (k <<< Right) (k <<< Left <<< error)
-  pure nonCanceler
-
-foreign import fetchFx :: String -> String -> Array Header -> String -> (Response -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect Unit)
-
--- | Sends a request and gives the whole response. Killing the fiber cancels the request.
-fetch :: FetchRequest -> Aff Response
-fetch req = makeAff \k -> do
-  cancel <- fetchFx req.method req.url req.headers req.body (k <<< Right) (k <<< Left <<< error)
-  pure (effectCanceler cancel)

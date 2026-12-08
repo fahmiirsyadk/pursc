@@ -20,11 +20,14 @@ mod cli;
 mod pkg;
 mod runtime;
 mod web;
+mod mime {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../mime.rs"));
+}
 
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
-const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--checked] [--debug] [--release] [--llvm] [--target <triple>] [--dump-ir] [--time] [--list-missing]";
+const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--embed <dir>] [--checked] [--debug] [--release] [--llvm] [--target <triple>] [--dump-ir] [--time] [--list-missing]";
 
 fn include_dirs() -> Result<Vec<PathBuf>> {
     let mut dirs = vec![];
@@ -59,6 +62,35 @@ fn fast_linker_flag_with(cc: &str, macos: bool, musl: bool, override_val: Option
     else { None }
 }
 
+/// The files under `dir` for `Pursc.HTTP.Static`: `[u64 size of the rest][u32 n][dir]`, then per file
+/// `[u32 n][path relative to dir][u64 n][bytes]`. Without a directory, only the empty size.
+fn embedded(dir: Option<&str>) -> Result<Vec<u8>> {
+    fn walk(base: &Path, rel: &str, out: &mut Vec<u8>) -> Result<()> {
+        let mut entries = std::fs::read_dir(base.join(rel)).with_context(|| format!("embedding {}", base.join(rel).display()))?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = format!("{rel}{}", entry.file_name().to_string_lossy());
+            if entry.file_type()?.is_dir() { walk(base, &format!("{name}/"), out)?; continue }
+            let bytes = std::fs::read(entry.path())?;
+            out.extend((name.len() as u32).to_le_bytes());
+            out.extend(name.as_bytes());
+            out.extend((bytes.len() as u64).to_le_bytes());
+            out.extend(bytes);
+        }
+        Ok(())
+    }
+    let mut out = vec![0; 8];
+    if let Some(dir) = dir {
+        let root = dir.trim_start_matches("./").trim_end_matches('/');
+        out.extend((root.len() as u32).to_le_bytes());
+        out.extend(root.as_bytes());
+        walk(Path::new(root), "", &mut out)?;
+    }
+    let size = (out.len() - 8) as u64;
+    out[..8].copy_from_slice(&size.to_le_bytes());
+    Ok(out)
+}
+
 fn run_link(cc: &str, obj: &Path, user_inputs: &[PathBuf], runtime: &Path, link_flags: &[&str], ld_flag: Option<&str>, extra: &[String]) -> Result<std::process::ExitStatus> {
     Command::new(cc)
         .arg(obj)
@@ -88,12 +120,13 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let (mut out, mut input, mut ffi_paths, mut checked, mut dump_ir, mut time, mut list, mut debug, mut use_llvm) = (None, None, vec![], false, false, false, false, false, false);
-    let mut target = None;
+    let (mut target, mut embed) = (None, None);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-o" => out = Some(it.next().context(USAGE)?.clone()),
             "--ffi" => ffi_paths.push(PathBuf::from(it.next().context(USAGE)?)),
+            "--embed" => embed = Some(it.next().context(USAGE)?.clone()),
             "--target" => target = Some(it.next().context(USAGE)?.clone()),
             "--checked" => checked = true,
             "--debug" => debug = true,
@@ -163,8 +196,10 @@ fn main() -> Result<()> {
     let t2 = Instant::now();
     let cc = std::env::var("CC").unwrap_or("cc".into());
     let inc_dirs = if prog.user_libs.is_empty() { vec![] } else { include_dirs()? };
-    let mut user_inputs = vec![];
-    let mut temp_objs = vec![];
+    let embed_obj = PathBuf::from(format!("{out}.embed.o"));
+    std::fs::write(&embed_obj, codegen::data_object(target.as_deref(), "pursc_embed", embedded(embed.as_deref())?)?)?;
+    let mut user_inputs = vec![embed_obj.clone()];
+    let mut temp_objs = vec![embed_obj];
     let mut extra_flags = vec![];
     for (i, ul) in prog.user_libs.iter().enumerate() {
         ensure!(ul.path.exists(), "{out} uses FFI from {}, which does not exist", ul.path.display());

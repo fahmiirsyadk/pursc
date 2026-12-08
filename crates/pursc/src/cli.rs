@@ -13,7 +13,7 @@ use std::{
 
 pub const COMMANDS: [&str; 9] = ["init", "add", "install", "build", "run", "test", "check", "watch", "serve"];
 
-const USAGE: &str = "usage: pursc <init [--web] [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]|serve [--port <n>]> [--web] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [--web] [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
 pub const HELP: &str = "\
 usage: pursc <command> [options] [-- args]
@@ -35,6 +35,7 @@ options:
   --release, --llvm      optimize via LLVM IR (clang -O3; requires Clang 15+)
   --debug                keep debug symbols in output binaries
   --target <triple>      cross-compile target (pursc build only)
+  --embed <dir>          link <dir> (such as dist) into the binaries, where Pursc.HTTP.Static serves it
   -o <dir>               output directory for binaries
   -h, --help             show help
   -V, --version          show version and embedded runtime targets";
@@ -286,6 +287,7 @@ struct Opts {
     target: Option<String>,
     web: bool,
     port: Option<u16>,
+    embed: Option<String>,
     rest: Vec<String>,
 }
 
@@ -296,6 +298,7 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--release" | "--llvm" => o.llvm = true,
             "--debug" => o.debug = true,
             "--web" => o.web = true,
+            "--embed" => o.embed = Some(it.next().context(USAGE)?.clone()),
             "--port" => o.port = Some(it.next().context(USAGE)?.parse().context("--port takes a number")?),
             "--target" => o.target = Some(it.next().context(USAGE)?.clone()),
             "-o" => o.out = Some(PathBuf::from(it.next().context(USAGE)?)),
@@ -352,6 +355,7 @@ fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>, opts: &O
         if opts.debug { cmd.arg("--debug"); }
         if opts.llvm { cmd.arg("--llvm"); }
         if let Some(t) = &opts.target { cmd.arg("--target").arg(t); }
+        if let Some(d) = &opts.embed { cmd.arg("--embed").arg(d); }
         let status = cmd.status()?;
         ensure!(status.success(), "linking {m} failed");
         eprintln!("pursc: built {}", bin.join(&m).display());

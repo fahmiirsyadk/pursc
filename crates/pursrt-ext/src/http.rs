@@ -41,10 +41,10 @@ const MAX_WORKERS: usize = 64;
 static KIDS: [AtomicI32; MAX_WORKERS] = [const { AtomicI32::new(0) }; MAX_WORKERS];
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
-type Headers = Vec<(Vec<u8>, Vec<u8>)>;
+pub(crate) type Headers = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// Status, headers and body of a response.
-type Out = (u16, Headers, Vec<u8>);
+pub(crate) type Out = (u16, Headers, Vec<u8>);
 
 enum Reply {
     Whole(Out),
@@ -545,7 +545,7 @@ pub unsafe extern "C-unwind" fn rt_percent_encode(s: u64) -> u64 {
     new_str(&[&out])
 }
 
-fn percent_decode(s: &[u8]) -> Option<String> {
+pub(crate) fn percent_decode(s: &[u8]) -> Option<String> {
     let nib = |b: u8| (b as char).to_digit(16);
     let (mut out, mut i) = (Vec::with_capacity(s.len()), 0);
     while i < s.len() {
@@ -649,11 +649,14 @@ unsafe fn close_unsent(reply: Reply) {
 
 fn id_of(v: u64) -> i64 { v as i64 >> 1 }
 
+/// Answers the borrowed `Reply` value `r` with a whole response.
+pub(crate) unsafe fn reply_whole(r: u64, out: Out) { settle(id_of(r), Reply::Whole(out)) }
+
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_reply(r: u64, res: u64) -> u64 { effect(reply_code, &[r, res]) }
 
 extern "C-unwind" fn reply_code(f: u64, _: u64) -> u64 {
-    unsafe { settle(id_of(cap(f, 0)), Reply::Whole(response(cap(f, 1)))) }
+    unsafe { reply_whole(cap(f, 0), response(cap(f, 1))) }
     UNIT
 }
 

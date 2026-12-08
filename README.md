@@ -168,6 +168,22 @@ package:
       - tailwindcss -i web/index.css -o dist/index.css --minify
 ```
 
+Serve the built app from the same binary as the API with `Pursc.HTTP.Static`, and ship it as one file with `pursc build --embed dist`:
+
+```purescript
+main = serveReply 8080 (spa "dist" (dispatch api notFound))
+```
+
+Define an endpoint once in `src/` and both sides are typed by it: the server serves it with `Pursc.HTTP.Routes.handle`, and the browser (or any client) calls it with `Pursc.HTTP.Api.call`:
+
+```purescript
+greet :: Endpoint (String -> Int -> Aff String) Int String
+greet = { method: "POST", path: lit "api" </> lit "greet" </> str "name", request: intJson, response: stringJson }
+
+api = [ handle greet \name times -> pure (power name times) ]  -- server
+hello = call "" greet "Ada" 2                                    -- browser: Aff String
+```
+
 For smaller bundles, swap the esbuild line for `purs-backend-es bundle-app --main Web.Main --minify --to dist/index.js`.
 
 ## Cross-Compiling

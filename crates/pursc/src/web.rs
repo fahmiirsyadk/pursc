@@ -111,30 +111,14 @@ fn respond(mut s: TcpStream, roots: &[PathBuf], output: &Path, clients: &Mutex<V
     let Some((p, mut body)) = found else {
         return s.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 9\r\nconnection: close\r\n\r\nNot Found");
     };
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if ext == "html" {
+    let ty = crate::mime::content_type(&p.to_string_lossy());
+    if ty.starts_with("text/html") {
         let html = String::from_utf8_lossy(&body);
         body = match html.rfind("</body>") {
             Some(i) => format!("{}{RELOAD}{}", &html[..i], &html[i..]),
             None => format!("{html}{RELOAD}"),
         }.into_bytes();
     }
-    let ty = match ext {
-        "html" => "text/html; charset=utf-8",
-        "js" | "mjs" => "text/javascript",
-        "css" => "text/css",
-        "json" | "map" => "application/json",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "ico" => "image/x-icon",
-        "wasm" => "application/wasm",
-        "woff2" => "font/woff2",
-        "txt" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
-    };
     write!(s, "HTTP/1.1 200 OK\r\ncontent-type: {ty}\r\ncontent-length: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n", body.len())?;
     s.write_all(&body)
 }
