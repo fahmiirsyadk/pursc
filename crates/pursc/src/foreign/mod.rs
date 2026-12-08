@@ -5,6 +5,7 @@ pub mod aff;
 pub mod array;
 pub mod buffer;
 pub mod core;
+pub mod crypto;
 pub mod date;
 pub mod effect;
 pub mod fs;
@@ -52,7 +53,7 @@ impl Foreign {
     pub fn runtime_arity(&self) -> usize { self.arity + usize::from(self.table) }
 }
 
-const AREAS: &[&[Foreign]] = &[aff::EXT, array::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, json::EXT, lazy::EXT, number::EXT, object::EXT, record::EXT, regex::EXT, sqlite::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
+const AREAS: &[&[Foreign]] = &[aff::EXT, array::EXT, crypto::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, json::EXT, lazy::EXT, number::EXT, object::EXT, record::EXT, regex::EXT, sqlite::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT];
 
 /// Every runtime import, in the order of the runtime's declarations. `Op::Ext` indexes this list.
 pub fn exts() -> impl Iterator<Item = &'static Foreign> { AREAS.iter().flat_map(|a| a.iter()) }
@@ -66,7 +67,7 @@ pub enum Fx { Imm(i64), Op(Op) }
 /// The foreign imports pursc implements. Any other foreign is a compile error when reachable.
 pub fn lookup(k: &str) -> Option<Fx> {
     if let Some(i) = exts().position(|e| e.name == k) { return Some(Fx::Op(Op::Ext(i))) }
-    core::foreign(k).or_else(|| number::foreign(k)).or_else(|| string::foreign(k)).or_else(|| array::foreign(k)).or_else(|| effect::foreign(k)).or_else(|| http::foreign(k)).or_else(|| json::foreign(k)).or_else(|| sqlite::foreign(k))
+    core::foreign(k).or_else(|| number::foreign(k)).or_else(|| string::foreign(k)).or_else(|| array::foreign(k)).or_else(|| effect::foreign(k)).or_else(|| http::foreign(k)).or_else(|| json::foreign(k)).or_else(|| sqlite::foreign(k)).or_else(|| node::foreign(k))
 }
 
 pub fn shim(k: &str) -> Option<Ex> { core::shim(k).or_else(|| number::shim(k)).or_else(|| array::shim(k)).or_else(|| string::shim(k)).or_else(|| effect::shim(k)).or_else(|| json::shim(k)) }

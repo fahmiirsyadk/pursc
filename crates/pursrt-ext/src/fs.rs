@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-unsafe fn field(r: u64, label: u64) -> Option<u64> {
+pub(crate) unsafe fn field(r: u64, label: u64) -> Option<u64> {
     let p = r as *mut u64;
     (0..fields(p) / 2).map(|i| 1 + 2 * i).find(|&k| *p.add(k) == label).map(|k| *p.add(k + 1))
 }

@@ -5,6 +5,7 @@
     "arrays",
     "console",
     "effect",
+    "foldable-traversable",
     "maybe",
     "node-buffer",
     "node-fs",

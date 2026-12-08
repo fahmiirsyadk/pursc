@@ -7,6 +7,19 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.55: multi-part string append fusion, inline empty check, and `SplitMask`
+
+- **Multi-part string append fusion (`crates/pursc/src/{ir.rs,opt.rs,rc.rs,codegen.rs,llvm.rs}`, `crates/pursrt/src/string.rs`):** Added `Op::SAppend3` / `rt_str_append3` backed by shared `append_slices`, and `fuse_sappend3` in `opt.rs` to fuse both left- and right-associative (`infixr 5 <>`) chains `a <> b <> c` into one allocation/extension.
+- **Inline empty-string equality (`crates/pursc/src/{ir.rs,opt.rs,codegen.rs,llvm.rs}`):** Added `SimpInfo` empty-string tracking so `SEq` against `""` lowers to inline length check `Op::SEmpty`.
+- **Single-pass narrow split & `Op::SplitMask` (`crates/pursrt/src/string.rs`, `crates/pursc/src/{ir.rs,opt.rs,codegen.rs,llvm.rs}`):** Added a stack-buffered single-pass narrow `split_slice` fast path (`sp.len() == 1 && hay.len() <= 256`) and `specialize_split_mask` (`Op::SplitMask` / `rt_str_split_mask`) so non-escaping `split` results only allocate `STR` cells for indexed elements.
+- **Verification (`scripts/compare-bench.sh`, `docs/BENCHMARKS.md`):** `LogStats` checked heap allocations dropped from `1,801,063` to `1,200,991` cells (`live at exit=0`); `compare-bench.sh` measured `LogStats` at `0.16 s (35 MB)` (`5.1×` faster than Node.js `0.82 s`, Rust `0.11 s`, Go `0.12 s`, GHC `0.25 s`), `RBTree` `0.62 s`, `RBTreeCk` `0.28 s` (`10.1×` vs Node), `Deriv` `0.25 s`, `CFold` `0.21 s`, all `ok` with `none` leaks.
+
+## 4.54: `pursc-crypto`, `uuid`, `node-child-process`, and functional examples refactor
+
+- **Built-in `pursc-crypto` & `uuid` (`lib/pursc-crypto/`, `crates/pursrt-ext/src/crypto.rs`, `crates/pursc/src/{foreign/crypto.rs,pkg/builtin.rs}`):** Added `pursc-crypto` (`sha256`, `sha512`, `hmacSha256`, `timingSafeEqual`, `randomBytesHex`, `randomUUID`) backed by `ring` + `subtle::ConstantTimeEq` (and `node:crypto` on JS) plus native `Data.UUID` (`getUUIDImpl`, `validateV4UUID`, `getUUID3Impl`, `getUUID5Impl`) backed by the `uuid` crate (zero custom crypto/hash code) and verified against RFC 4122 v3/v4/v5 vectors (`live at exit=0`).
+- **`node-child-process` sync subprocess overlays (`crates/registry.rs`, `crates/pursrt-ext/src/child_process.rs`, `crates/pursc/src/foreign/node.rs`):** Added labels `30..=39` and native `Node.UnsafeChildProcess.Unsafe.{execSync,execFileSync,spawnSync}{,Opts}Impl` (`crate::effect_fn!`), `Node.ChildProcess.Types.*`, and `Node.ChildProcess.undefined`; verified end-to-end in [StdlibTests.purs](examples/src/StdlibTests.purs) alongside `Pursc.Crypto` across all 4 compiler modes (`live at exit=0`).
+- **Functional examples refactor (`lib/pursc-sqlite/`, `examples/src/SqliteTests.purs`, `examples/server/src/{NotesApi,AsyncServer}.purs`, `examples/cli/src/Main.purs`):** Added composable `Pursc.SQLite.withDB` resource bracketing, removed imperative scaffolding in favor of point-free handlers, combinators, and shared test assertions.
+
 ## 4.53: inline `Op::AIdx`, unboxed `LogStats` fold accumulator, and tighter `$cold` outlining
 
 - **Inline array indexing (`crates/pursc/src/{ir.rs,foreign/array.rs,lower/specialize.rs,codegen.rs,llvm.rs,opt.rs}`):** Added `Op::AIdx` for `Data.Array.unsafeIndexImpl` and specialized `Data.Array.indexImpl` via `index_array_body` so `Just` cells deforest cleanly with `case`. `LogStats` checked heap allocations dropped from `2,201,062` to `1,801,063` cells.

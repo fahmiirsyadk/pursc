@@ -37,8 +37,10 @@ runtime! {
     COPY = "rt_copy", 1;
     IMMORTAL = "rt_immortal", 1;
     STR_APPEND = "rt_str_append", 2;
+    STR_APPEND3 = "rt_str_append3", 3;
     STR_EQ = "rt_str_eq", 2;
     STR_CMP = "rt_str_cmp", 2;
+    STR_SPLIT_MASK = "rt_str_split_mask", 4;
     SHOW_INT = "rt_show_int", 1;
     SHOW_STR = "rt_show_str", 1;
     PURE_E = "rt_pure_e", 1;
@@ -531,11 +533,17 @@ impl Cg<'_, '_> {
             T::Let(v, r, body) => {
                 let num = self.rc.num_raw.contains(v);
                 let (x, raw) = match r {
-                    Rhs::Prim(op @ (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe), a) => {
-                        if let Some((vx, norm_op, c)) = self.as_int_const_cmp(*op, a) {
-                            self.int_cmps.insert(*v, (vx, norm_op, c));
-                        }
-                        let cond = if op.num_cmp() { self.num_cmp(*op, a) } else { self.icmp(*op, a) };
+                    Rhs::Prim(op @ (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe | Op::SEmpty), a) => {
+                        let cond = if matches!(op, Op::SEmpty) {
+                            self.s_empty_cond(a[0])
+                        } else if op.num_cmp() {
+                            self.num_cmp(*op, a)
+                        } else {
+                            if let Some((vx, norm_op, c)) = self.as_int_const_cmp(*op, a) {
+                                self.int_cmps.insert(*v, (vx, norm_op, c));
+                            }
+                            self.icmp(*op, a)
+                        };
                         self.cond = Some((*v, cond));
                         self.conds.insert(*v, cond);
                         (self.to_bool(cond), false)
@@ -1198,6 +1206,27 @@ impl Cg<'_, '_> {
         self.b.ins().icmp(cc, x, y)
     }
 
+    fn s_empty_cond(&mut self, v: V) -> Value {
+        let s = self.get(v);
+        let ptr = self.b.ins().band_imm_s(s, 1);
+        let is_ptr = self.b.ins().icmp_imm_s(IntCC::Equal, ptr, 0);
+        let b_ptr = self.b.create_block();
+        let b_imm = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.set_cold_block(b_imm);
+        let out = self.b.append_block_param(done, cranelift_codegen::ir::types::I8);
+        self.b.ins().brif(is_ptr, b_ptr, &[], b_imm, &[]);
+        self.b.switch_to_block(b_ptr);
+        let len = self.b.ins().load(I64, F, s, 8);
+        let c = self.b.ins().icmp_imm_s(IntCC::Equal, len, 0);
+        self.b.ins().jump(done, &[BlockArg::Value(c)]);
+        self.b.switch_to_block(b_imm);
+        let z = self.b.ins().iconst(cranelift_codegen::ir::types::I8, 0);
+        self.b.ins().jump(done, &[BlockArg::Value(z)]);
+        self.b.switch_to_block(done);
+        out
+    }
+
     fn cmp_operands(&mut self, u: V, v: V) -> (Value, Value) {
         if self.rc.raw.contains(&u) && self.rc.raw.contains(&v) { (self.nat(u), self.nat(v)) } else { (self.get(u), self.get(v)) }
     }
@@ -1326,6 +1355,10 @@ impl Cg<'_, '_> {
                 self.inc(v);
                 (v, false)
             }
+            Op::SEmpty => {
+                let c = self.s_empty_cond(a[0]);
+                (self.to_bool(c), false)
+            }
             _ => {
                 let x: Vec<Value> = a.iter().map(|v| self.get(*v)).collect();
                 (self.prim_tagged(op, &x, cl), false)
@@ -1335,7 +1368,7 @@ impl Cg<'_, '_> {
 
     fn prim_tagged(&mut self, op: Op, x: &[Value], cl: &[Owned]) -> Value {
         match op {
-            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt | Op::AIdx => unreachable!("prim handles {op:?}"),
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt | Op::SEmpty | Op::AIdx => unreachable!("prim handles {op:?}"),
             Op::NumAdd | Op::NumSub | Op::NumMul | Op::NumDiv | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe | Op::IntToNum => unreachable!("rhs handles {op:?}"),
             Op::And => self.b.ins().band(x[0], x[1]),
             Op::Or => self.b.ins().bor(x[0], x[1]),
@@ -1347,6 +1380,7 @@ impl Cg<'_, '_> {
                 self.ordering(lt, eq, [x[0], x[1], x[2]])
             }
             Op::SAppend => self.rt(STR_APPEND, x),
+            Op::SAppend3 => self.rt(STR_APPEND3, x),
             Op::SEq => self.rt(STR_EQ, x),
             Op::ShowInt => self.rt(SHOW_INT, x),
             Op::ShowStr => self.rt(SHOW_STR, x),
@@ -1362,6 +1396,7 @@ impl Cg<'_, '_> {
             Op::ShowArr => self.rt_pad(SHOW_ARR, x, cl),
             Op::ArrEq => self.rt_pad(ARR_EQ, x, cl),
             Op::ArrOrd => self.rt_pad(ARR_ORD, x, cl),
+            Op::SplitMask => self.rt_pad(STR_SPLIT_MASK, x, cl),
             Op::Serve => self.rt_pad(SERVE, x, cl),
             Op::Ext(i) => self.rt_pad(RUNTIME.len() + i, x, cl),
             Op::UserExt(i, _) => self.rt_pad(self.user_base + i, x, cl),

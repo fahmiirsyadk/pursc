@@ -14,12 +14,16 @@
     "foreign-object",
     "lists",
     "maybe",
+    "node-buffer",
+    "node-child-process",
     "node-os",
+    "node-process",
     "now",
     "ordered-collections",
     "parallel",
     "partial",
     "prelude",
+    "pursc-crypto",
     "pursc-http",
     "pursc-io",
     "pursc-sqlite",
@@ -128,6 +132,10 @@
       "version": "6.0.0",
       "sha256": "1f2a13d48e6a20746af114998e2eb3643bea9e95632f0ef8f2eb6b2b066daacc"
     },
+    "js-date": {
+      "version": "8.0.0",
+      "sha256": "0cd42ba78c5873ca3cd23b71a3468e9147971a2ea1d1789d924d9943c6389796"
+    },
     "lazy": {
       "version": "6.0.0",
       "sha256": "307442fb53dcf808e8aed069e1bfded5ee8aa44a6c0f068904d041ed338bfb52"
@@ -148,9 +156,33 @@
       "version": "9.0.0",
       "sha256": "45d4238a59841eab13e1fc290abf0c6afc3c29369f62b4b764ceb3780015025f"
     },
+    "node-child-process": {
+      "version": "11.1.0",
+      "sha256": "526ee0ef98172845f9d5996f8895a87138d410d516d6a1e0a86aa160a9246bbe"
+    },
+    "node-event-emitter": {
+      "version": "3.0.0",
+      "sha256": "c28771ef53712413d739a6b0167d35575072601daf4fe23746e57682239528c8"
+    },
+    "node-fs": {
+      "version": "9.2.0",
+      "sha256": "7f18a84d29bdcb8ed6b98b3d17fee7c4287f4550c29772abdc783befd2784890"
+    },
     "node-os": {
       "version": "5.1.0",
       "sha256": "52d4223e2672e68b95f37dae6f0c3f53c2a5a55627cbdc6c5bc5967d838482d0"
+    },
+    "node-path": {
+      "version": "5.0.1",
+      "sha256": "8fb9ff4a6a55cf414e3099785d9a29de87c9f8c7883e430da9411428710be94b"
+    },
+    "node-process": {
+      "version": "11.2.0",
+      "sha256": "a27cca78d99a7987cddc74833ea4854ebacfd9897db6756c7ca2a19dfda99713"
+    },
+    "node-streams": {
+      "version": "9.0.1",
+      "sha256": "cae5469bf47fb41af8369862f9ad5af7ce19d1f92637d439c16b5299b9894e90"
     },
     "nonempty": {
       "version": "7.0.0",
@@ -196,17 +228,21 @@
       "version": "6.0.1",
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
     },
+    "pursc-crypto": {
+      "version": "0.1.2+8f484289c16f",
+      "sha256": "8f484289c16f69a66a1e707a27b21e341e86a648aa922ad303e6c858136f6ee0"
+    },
     "pursc-http": {
-      "version": "0.1.1+331aaa97603c",
+      "version": "0.1.2+331aaa97603c",
       "sha256": "331aaa97603c2e8a1e7facf4ba7268d773b0d5260e0adbb607c6bcb710dd52f9"
     },
     "pursc-io": {
-      "version": "0.1.1+26b62a07acb5",
+      "version": "0.1.2+26b62a07acb5",
       "sha256": "26b62a07acb5a256102cf59329a1eca545848ce7e603fda4fa86437743b199d8"
     },
     "pursc-sqlite": {
-      "version": "0.1.1+9c42aeb136c7",
-      "sha256": "9c42aeb136c7530a1d563b0bf328e04dcc558ca40c81a42acdf553bcd932ef3a"
+      "version": "0.1.2+2528a16a2930",
+      "sha256": "2528a16a2930278a98ec7ac8f5118698060dad5c5a6096d494fecccb36036a2b"
     },
     "random": {
       "version": "6.0.0",

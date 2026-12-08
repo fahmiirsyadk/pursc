@@ -4,7 +4,7 @@ Compile PureScript straight to fast, tiny native binaries — no Node.js, no `sp
 
 - **Fast & lightweight:** `--release` (LLVM `-O3`) builds small executables (~1.4 MB HTTP server) with predictable p99 latency and low memory.
 - **Standalone CLI:** Manages `purs`, resolves registry package sets (`pursc.lock`), and builds projects with one binary.
-- **Batteries included:** Typed HTTP routing, SSE & WebSockets (`pursc-http`), async file & TCP I/O (`pursc-io`), bundled SQLite (`pursc-sqlite`), `Aff`/`ParAff`, JSON, regex, and `Node.*` stdlib.
+- **Batteries included:** Typed HTTP routing, SSE & WebSockets (`pursc-http`), async file & TCP I/O (`pursc-io`), bundled SQLite (`pursc-sqlite`), SHA-256/HMAC/CSPRNG (`pursc-crypto`), `Aff`/`ParAff`, JSON, regex, and `Node.*` stdlib.
 - **Cross-platform:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`), `--target` cross-compilation, PureScript error stack traces, and C FFI.
 
 ## Quick Start
@@ -35,6 +35,8 @@ Commands: `init [dir]`, `add [--test] <pkg>...`, `install`, `check`, `build [--r
 module Main where
 
 import Prelude
+
+import Data.Foldable (for_)
 import Effect (Effect)
 import Pursc.HTTP (acceptWebSocket, end, eventStream, noHandlers, sendEvent, sendText, serveReply, text)
 import Pursc.HTTP.Routes (Handler, Path, Route, dispatch, get, int, lit, notFound, (</>))
@@ -42,18 +44,24 @@ import Pursc.HTTP.Routes (Handler, Path, Route, dispatch, get, int, lit, notFoun
 userRoute :: forall r. Path (Int -> r) r
 userRoute = lit "users" </> int "id"
 
+events :: Handler
+events _ r = do
+  w <- eventStream r
+  for_ [ "tick-1", "tick-2" ] \d -> sendEvent w { event: "tick", data: d }
+  end w
+
+echo :: Handler
+echo _ r = acceptWebSocket r $ noHandlers
+  { open = \ws -> void (sendText ws "connected")
+  , message = \ws msg -> void (sendText ws msg)
+  }
+
 app :: Array (Route Handler)
 app =
   [ get (lit "health") \_ r -> text r "ok"
   , get userRoute \id _ r -> text r ("user " <> show id)
-  , get (lit "events") \_ r -> do
-      w <- eventStream r
-      _ <- sendEvent w { event: "tick", data: "hello" }
-      end w
-  , get (lit "ws") \_ r -> acceptWebSocket r noHandlers
-      { open = \ws -> void (sendText ws "connected")
-      , message = \ws msg -> void (sendText ws msg)
-      }
+  , get (lit "events") events
+  , get (lit "ws") echo
   ]
 
 main :: Effect Unit
@@ -66,29 +74,61 @@ main = serveReply 8080 (dispatch app notFound)
 module Main where
 
 import Prelude
+
 import Effect (Effect)
-import Effect.Aff (launchAff_)
+import Effect.Aff (Aff, bracket, launchAff_)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Pursc.IO as IO
+
+withListener :: forall a. Int -> (IO.Listener -> Aff a) -> Aff a
+withListener port = bracket (IO.listen port) IO.closeListener
+
+withSocket :: forall a. Aff IO.Socket -> (IO.Socket -> Aff a) -> Aff a
+withSocket acquire = bracket acquire IO.closeSocket
 
 main :: Effect Unit
 main = launchAff_ do
   IO.createDirectoryRecursive "tmp"
   IO.writeFile "tmp/hello.txt" "hello native PureScript\n"
-  contents <- IO.readFile "tmp/hello.txt"
-  IO.writeStdout contents
+  IO.readFile "tmp/hello.txt" >>= IO.writeStdout
 
-  listener <- IO.listen 0
-  port <- IO.listenerPort listener
-  client <- IO.connect "127.0.0.1" port
-  IO.send client "ping"
-  peer <- IO.accept listener
-  msg <- IO.receive peer 4
-  liftEffect (log ("received: " <> msg))
-  IO.closeSocket peer
-  IO.closeSocket client
-  IO.closeListener listener
+  withListener 0 \listener -> do
+    port <- IO.listenerPort listener
+    withSocket (IO.connect "127.0.0.1" port) \client ->
+      withSocket (IO.accept listener) \peer -> do
+        IO.send client "ping"
+        msg <- IO.receive peer 4
+        liftEffect (log ("received: " <> msg))
+```
+
+### Bundled SQLite (`pursc-sqlite`)
+
+```purescript
+module Main where
+
+import Prelude
+
+import Data.Array (mapMaybe)
+import Data.Foldable (traverse_)
+import Data.Maybe (Maybe(..))
+import Effect (Effect)
+import Effect.Console (log)
+import Pursc.SQLite (Value, asInt, asText, exec, execBatch, query, toParam, withDB, withTransaction)
+
+type Item = { id :: Int, name :: String }
+
+decodeItem :: Array Value -> Maybe Item
+decodeItem [ idV, nameV ] = { id: _, name: _ } <$> asInt idV <*> asText nameV
+decodeItem _ = Nothing
+
+main :: Effect Unit
+main = withDB ":memory:" \db -> do
+  execBatch db "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);"
+  withTransaction db $ traverse_ (\name -> exec db "INSERT INTO items (name) VALUES (?)" [ toParam name ])
+    [ "alpha", "beta" ]
+  items <- mapMaybe decodeItem <$> query db "SELECT id, name FROM items ORDER BY id" []
+  traverse_ (log <<< show) items
 ```
 
 ## Benchmarks

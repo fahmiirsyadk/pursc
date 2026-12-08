@@ -146,27 +146,46 @@ fn find(h: &Units, n: &Units, from: usize) -> Option<usize> { (from..=h.len()).f
 
 fn rfind(h: &Units, n: &Units, from: usize) -> Option<usize> { (0..=from.min(h.len())).rev().find(|&i| unsafe { same(h, i, n) }) }
 
-/// `a <> b`. A unique left string with room is extended in place (widened when `b` is two-byte and `a` is not,
-/// which needs a new cell); otherwise the result gets double the room when `a` is unique, so repeated appends to
-/// one string are amortized linear.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn rt_str_append(a: u64, b: u64) -> u64 {
-    let (ua, ub) = (units(a), units(b));
-    let n = ua.len() + ub.len();
-    let wide = ua.is_wide() || ub.is_wide();
+unsafe fn append_slices(a: u64, rest_vals: &[u64], rest: &[Units]) -> u64 {
+    let ua = units(a);
+    let n = ua.len() + rest.iter().map(Units::len).sum::<usize>();
+    let wide = ua.is_wide() || rest.iter().any(Units::is_wide);
     let p = a as *mut u64;
     let unique = a & 1 == 0 && *(p as *mut u32) == 1;
-    if unique && a != b && *p.add(2) as usize >= n && (tag(p) == WSTR || !wide) {
-        put(p, tag(p) == WSTR, ua.len(), &ub);
+    let aliases = rest_vals.contains(&a);
+    if unique && !aliases && *p.add(2) as usize >= n && (tag(p) == WSTR || !wide) {
+        let mut at = ua.len();
+        for u in rest {
+            put(p, tag(p) == WSTR, at, u);
+            at += u.len();
+        }
         *p.add(1) = n as u64;
         return a;
     }
     let q = cell(wide, if unique { 2 * n } else { n });
     *q.add(1) = n as u64;
     put(q, wide, 0, &ua);
-    put(q, wide, ua.len(), &ub);
+    let mut at = ua.len();
+    for u in rest {
+        put(q, wide, at, u);
+        at += u.len();
+    }
     dec(a);
     q as u64
+}
+
+/// `a <> b`. A unique left string with room is extended in place (widened when `b` is two-byte and `a` is not,
+/// which needs a new cell); otherwise the result gets double the room when `a` is unique, so repeated appends to
+/// one string are amortized linear.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_str_append(a: u64, b: u64) -> u64 {
+    append_slices(a, &[b], &[units(b)])
+}
+
+/// `a <> b <> c`: appends two strings onto `a` in a single allocation or in-place extension.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_str_append3(a: u64, b: u64, c: u64) -> u64 {
+    append_slices(a, &[b, c], &[units(b), units(c)])
 }
 
 /// Boolean immediate.
@@ -533,40 +552,111 @@ unsafe fn array_from_iter(n: usize, it: impl Iterator<Item = u64>) -> u64 {
     arr as u64
 }
 
-unsafe fn split_slice<T: Copy + PartialEq>(hay: &[T], sp: &[T], mut mk: impl FnMut(&[T]) -> u64) -> u64 {
+fn for_each_part<T: Copy + PartialEq>(hay: &[T], sp: &[T], mut emit: impl FnMut(&[T]) -> bool) {
     if sp.is_empty() {
-        return array_from_iter(hay.len(), hay.iter().map(|c| mk(std::slice::from_ref(c))));
+        for c in hay {
+            if !emit(std::slice::from_ref(c)) { return; }
+        }
+        return;
     }
     if sp.len() == 1 {
-        let sep = sp[0];
-        let count = hay.iter().filter(|&&c| c == sep).count() + 1;
-        return array_from_iter(count, hay.split(|&c| c == sep).map(mk));
+        for part in hay.split(|&c| c == sp[0]) {
+            if !emit(part) { return; }
+        }
+        return;
     }
     let first = sp[0];
-    let mut strs = Vec::new();
     let (mut start, mut i) = (0, 0);
     while i + sp.len() <= hay.len() {
         if hay[i] == first && hay[i..i + sp.len()] == *sp {
-            strs.push(mk(&hay[start..i]));
+            if !emit(&hay[start..i]) { return; }
             i += sp.len();
             start = i;
         } else {
             i += 1;
         }
     }
-    strs.push(mk(&hay[start..]));
+    emit(&hay[start..]);
+}
+
+unsafe fn split_slice<T: Copy + PartialEq>(hay: &[T], sp: &[T], mut mk: impl FnMut(&[T]) -> u64) -> u64 {
+    if sp.is_empty() {
+        return array_from_iter(hay.len(), hay.iter().map(|c| mk(std::slice::from_ref(c))));
+    }
+    if sp.len() == 1 {
+        let sep = sp[0];
+        if hay.len() <= 256 {
+            let mut parts = [&hay[..0]; 16];
+            let mut n = 0usize;
+            for part in hay.split(|&c| c == sep) {
+                if n == parts.len() { break; }
+                parts[n] = part;
+                n += 1;
+            }
+            if n < parts.len() {
+                return array_from_iter(n, parts[..n].iter().map(|&p| mk(p)));
+            }
+        }
+        let count = hay.iter().filter(|&&c| c == sep).count() + 1;
+        return array_from_iter(count, hay.split(|&c| c == sep).map(mk));
+    }
+    let mut strs = Vec::new();
+    for_each_part(hay, sp, |part| {
+        strs.push(mk(part));
+        true
+    });
     array(&strs)
+}
+
+unsafe fn split_masked<T: Copy + PartialEq>(hay: &[T], sp: &[T], limit: usize, mask: u64, mut mk: impl FnMut(&[T]) -> u64) -> u64 {
+    if limit == 0 { return array(&[]); }
+    let elem = |idx: usize, s: &[T], mk: &mut dyn FnMut(&[T]) -> u64| {
+        if idx < 64 && ((mask >> idx) & 1) != 0 { mk(s) } else { imm(0) }
+    };
+    if limit <= 16 {
+        let mut buf = [0u64; 16];
+        let mut n = 0usize;
+        for_each_part(hay, sp, |part| {
+            buf[n] = elem(n, part, &mut mk);
+            n += 1;
+            n < limit
+        });
+        return array(&buf[..n]);
+    }
+    let mut out = Vec::with_capacity(limit.min(64));
+    for_each_part(hay, sp, |part| {
+        let v = elem(out.len(), part, &mut mk);
+        out.push(v);
+        out.len() < limit
+    });
+    array(&out)
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_str_split(sep: u64, s: u64) -> u64 {
+    dispatch_split(sep, s, |hay, sp| split_slice(hay, sp, |b| from_bytes(b)), |hay, sp| split_slice(hay, sp, |u| from_units(u)))
+}
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_str_split_mask(sep: u64, s: u64, limit: u64, mask: u64) -> u64 {
+    let lim = (limit as i64 >> 1).max(0) as usize;
+    let m = (mask as i64 >> 1) as u64;
+    dispatch_split(sep, s, |hay, sp| split_masked(hay, sp, lim, m, |b| from_bytes(b)), |hay, sp| split_masked(hay, sp, lim, m, |u| from_units(u)))
+}
+
+unsafe fn dispatch_split(
+    sep: u64,
+    s: u64,
+    narrow: impl FnOnce(&[u8], &[u8]) -> u64,
+    wide: impl FnOnce(&[u16], &[u16]) -> u64,
+) -> u64 {
     fn to_u16<'a>(u: Units<'a>) -> Cow<'a, [u16]> {
         match u { Units::Wide(w) => Cow::Borrowed(w), other => Cow::Owned(other.to_vec()) }
     }
     match (units(s), units(sep)) {
-        (Units::Narrow(hay), Units::Narrow(sp)) => split_slice(hay, sp, |b| from_bytes(b)),
-        (Units::Wide(hay), Units::Wide(sp)) => split_slice(hay, sp, |u| from_units(u)),
-        (us, usep) => split_slice(&to_u16(us), &to_u16(usep), |u| from_units(u)),
+        (Units::Narrow(hay), Units::Narrow(sp)) => narrow(hay, sp),
+        (Units::Wide(hay), Units::Wide(sp)) => wide(hay, sp),
+        (us, usep) => wide(&to_u16(us), &to_u16(usep)),
     }
 }
 
@@ -660,6 +750,27 @@ mod tests {
             assert_eq!(split_vec(colons, s2), vec!["a", "b", ""]);
             assert_eq!(split_vec(comma, wide_s), vec!["α", "β"]);
             assert_eq!(split_vec(emoji_sep, emoji_s), vec!["a", "b"]);
+
+            let a = new_str(&[b"foo"]);
+            let sp = new_str(&[b" "]);
+            let c = new_str(&[b"bar"]);
+            let joined = rt_str_append3(a, sp, c);
+            assert_eq!(text(joined), "foo bar");
+            dec(joined);
+            dec(sp);
+            dec(c);
+
+            let line = new_str(&[b"2026 /api/users 200 1"]);
+            let sp2 = new_str(&[b" "]);
+            let masked = rt_str_split_mask(sp2, line, imm(3), imm(0b110));
+            let elems = crate::array::elems(masked);
+            assert_eq!(elems.len(), 3);
+            assert_eq!(elems[0], imm(0));
+            assert_eq!(text(elems[1]), "/api/users");
+            assert_eq!(text(elems[2]), "200");
+            dec(masked);
+            dec(line);
+            dec(sp2);
 
             for s in [empty, space, colons, s1, s2, wide_s, comma, emoji_s, emoji_sep, multi] {
                 dec(s);

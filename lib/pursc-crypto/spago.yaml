@@ -1,0 +1,8 @@
+package:
+  name: pursc-crypto
+  dependencies:
+    - effect
+    - prelude
+workspace:
+  packageSet:
+    registry: 77.10.1

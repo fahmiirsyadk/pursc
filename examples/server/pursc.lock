@@ -187,12 +187,12 @@
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
     },
     "pursc-http": {
-      "version": "0.1.1+331aaa97603c",
+      "version": "0.1.2+331aaa97603c",
       "sha256": "331aaa97603c2e8a1e7facf4ba7268d773b0d5260e0adbb607c6bcb710dd52f9"
     },
     "pursc-sqlite": {
-      "version": "0.1.1+9c42aeb136c7",
-      "sha256": "9c42aeb136c7530a1d563b0bf328e04dcc558ca40c81a42acdf553bcd932ef3a"
+      "version": "0.1.2+2528a16a2930",
+      "sha256": "2528a16a2930278a98ec7ac8f5118698060dad5c5a6096d494fecccb36036a2b"
     },
     "refs": {
       "version": "6.0.0",

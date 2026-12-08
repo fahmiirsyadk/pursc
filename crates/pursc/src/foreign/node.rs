@@ -1,5 +1,6 @@
-//! Node's `path` and `process` modules, and the `EventEmitter` that `Node.Stream` builds on.
-use super::{rt, Foreign};
+//! Node's `path`, `process`, `os`, `child_process`, and `EventEmitter` that `Node.Stream` builds on.
+use super::{rt, Foreign, Fx};
+use crate::ir::NULLISH;
 
 pub const EXT: &[Foreign] = &[
     rt("Node.Path.normalize", "rt_path_normalize", 1),
@@ -44,4 +45,17 @@ pub const EXT: &[Foreign] = &[
     rt("Node.OS.type_", "rt_os_type", 0),
     rt("Node.OS.uptime", "rt_os_uptime", 0),
     rt("Node.OS.version", "rt_os_version", 0),
+    rt("Node.UnsafeChildProcess.Unsafe.execSyncImpl", "rt_cp_exec_sync", 1),
+    rt("Node.UnsafeChildProcess.Unsafe.execSyncOptsImpl", "rt_cp_exec_sync_opts", 2).opaque_record(),
+    rt("Node.UnsafeChildProcess.Unsafe.execFileSyncImpl", "rt_cp_exec_file_sync", 2),
+    rt("Node.UnsafeChildProcess.Unsafe.execFileSyncOptsImpl", "rt_cp_exec_file_sync_opts", 3).opaque_record(),
+    rt("Node.UnsafeChildProcess.Unsafe.spawnSyncImpl", "rt_cp_spawn_sync", 2),
+    rt("Node.UnsafeChildProcess.Unsafe.spawnSyncOptsImpl", "rt_cp_spawn_sync_opts", 3).opaque_record(),
+    rt("Node.ChildProcess.Types.showKillSignal", "rt_cp_show_kill_signal", 1),
+    rt("Node.ChildProcess.Types.showShell", "rt_cp_show_shell", 1),
+    rt("Node.ChildProcess.Types.fromKillSignalImpl", "rt_cp_from_kill_signal", 3),
 ];
+
+pub fn foreign(k: &str) -> Option<Fx> {
+    (k == "Node.ChildProcess.undefined").then_some(Fx::Imm(NULLISH))
+}

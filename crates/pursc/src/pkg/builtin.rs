@@ -17,6 +17,7 @@ macro_rules! package {
 }
 
 const PACKAGES: &[Builtin] = &[
+    package!("pursc-crypto", "spago.yaml", "src/Pursc/Crypto.purs", "src/Pursc/Crypto.js"),
     package!("pursc-http", "spago.yaml", "src/Pursc/HTTP.purs", "src/Pursc/HTTP.js", "src/Pursc/HTTP/Routes.purs"),
     package!("pursc-io", "spago.yaml", "src/Pursc/IO.purs", "src/Pursc/IO.js"),
     package!("pursc-sqlite", "spago.yaml", "src/Pursc/SQLite.purs", "src/Pursc/SQLite.js"),
@@ -75,6 +76,8 @@ mod tests {
         let sqlite = get("pursc-sqlite").unwrap();
         assert!(sqlite.dependencies().contains(&"effect".to_string()));
         assert!(sqlite.dependencies().contains(&"arrays".to_string()));
+        let crypto = get("pursc-crypto").unwrap();
+        assert!(crypto.dependencies().contains(&"effect".to_string()));
         let dir = std::env::temp_dir().join(format!("pursc-builtin-{}", std::process::id())).join("pursc-http");
         let _ = fs::remove_dir_all(dir.parent().unwrap());
         http.unpack(&dir).unwrap();

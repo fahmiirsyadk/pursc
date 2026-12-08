@@ -4,7 +4,7 @@ use crate::codegen::{
     header, is_cold_tail, known_rec_offset, static_str_bytes, APPLY, ARR_BIND, ARR_CONCAT,
     ARR_EQ, ARR_MAP, ARR_ORD, ALLOC, BIND_E, CANDIDATE, COPY, FOR_E, FREE, FREE_RAW, HINTS,
     IMMORTAL, IMMORTAL_RC, LOG_E, PATTERN_FAIL, PRINT, PURE_E, RUNTIME, SERVE, SHOW_ARR,
-    SHOW_INT, SHOW_STR, STR_APPEND, STR_CMP, STR_EQ, UNTIL_E, WHILE_E,
+    SHOW_INT, SHOW_STR, STR_APPEND, STR_APPEND3, STR_CMP, STR_EQ, STR_SPLIT_MASK, UNTIL_E, WHILE_E,
 };
 use crate::foreign;
 use crate::ir::*;
@@ -847,13 +847,20 @@ impl LlvmCg<'_> {
                         | Op::NumLt
                         | Op::NumLe
                         | Op::NumGt
-                        | Op::NumGe),
+                        | Op::NumGe
+                        | Op::SEmpty),
                         a,
                     ) => {
-                        if let Some((vx, norm_op, c)) = find_int_const_cmp(self.rc, &self.const_ints, *op, a) {
-                            self.int_cmps.insert(*v, (vx, norm_op, c));
-                        }
-                        let cond = if op.num_cmp() { self.num_cmp(*op, a) } else { self.icmp(*op, a) };
+                        let cond = if matches!(op, Op::SEmpty) {
+                            self.s_empty_cond(a[0])
+                        } else if op.num_cmp() {
+                            self.num_cmp(*op, a)
+                        } else {
+                            if let Some((vx, norm_op, c)) = find_int_const_cmp(self.rc, &self.const_ints, *op, a) {
+                                self.int_cmps.insert(*v, (vx, norm_op, c));
+                            }
+                            self.icmp(*op, a)
+                        };
                         let cs = self.cond_slot(*v);
                         let _ = writeln!(self.body, "  store i1 {cond}, ptr {cs}");
                         self.cond = Some((*v, cond.clone()));
@@ -1320,6 +1327,27 @@ impl LlvmCg<'_> {
         let c = self.tmp();
         let _ = writeln!(self.body, "  {c} = fcmp {cc} double {x}, {y}");
         c
+    }
+
+    fn s_empty_cond(&mut self, v: V) -> String {
+        let s = self.get(v);
+        let (bp, bi, done) = (self.blk("sep"), self.blk("sei"), self.blk("sed"));
+        let ptr = self.tmp();
+        let is_ptr = self.tmp();
+        let _ = writeln!(self.body, "  {ptr} = and i64 {s}, 1");
+        let _ = writeln!(self.body, "  {is_ptr} = icmp eq i64 {ptr}, 0");
+        self.brif(&is_ptr, &bp, &bi, Prof::Likely);
+        self.label(&bp);
+        let len = self.load_at(&s, 8, "i64");
+        let is_z = self.tmp();
+        let _ = writeln!(self.body, "  {is_z} = icmp eq i64 {len}, 0");
+        self.br(&done);
+        self.label(&bi);
+        self.br(&done);
+        self.label(&done);
+        let res = self.tmp();
+        let _ = writeln!(self.body, "  {res} = phi i1 [ {is_z}, %{bp} ], [ false, %{bi} ]");
+        res
     }
 
     fn emit_int_const_cmp(&mut self, x: V, op: Op, k: i32) -> String {
@@ -1892,6 +1920,10 @@ impl LlvmCg<'_> {
                 self.inc(&v);
                 (v, false)
             }
+            Op::SEmpty => {
+                let c = self.s_empty_cond(a[0]);
+                (self.to_bool(&c), false)
+            }
             _ => {
                 let x: Vec<String> = a.iter().map(|v| self.get(*v)).collect();
                 (self.prim_tagged(op, &x, cl), false)
@@ -1901,7 +1933,7 @@ impl LlvmCg<'_> {
 
     fn prim_tagged(&mut self, op: Op, x: &[String], cl: &[Owned]) -> String {
         match op {
-            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt | Op::AIdx => unreachable!("prim handles {op:?}"),
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Max | Op::Min | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::OrdInt | Op::SEmpty | Op::AIdx => unreachable!("prim handles {op:?}"),
             Op::NumAdd | Op::NumSub | Op::NumMul | Op::NumDiv | Op::NumEq | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe | Op::IntToNum => unreachable!("rhs handles {op:?}"),
             Op::And => {
                 let r = self.tmp();
@@ -1927,6 +1959,7 @@ impl LlvmCg<'_> {
                 self.ordering(&lt, &eq, [x[0].clone(), x[1].clone(), x[2].clone()])
             }
             Op::SAppend => self.rt(STR_APPEND, x),
+            Op::SAppend3 => self.rt(STR_APPEND3, x),
             Op::SEq => self.rt(STR_EQ, x),
             Op::ShowInt => self.rt(SHOW_INT, x),
             Op::ShowStr => self.rt(SHOW_STR, x),
@@ -1942,6 +1975,7 @@ impl LlvmCg<'_> {
             Op::ShowArr => self.rt_pad(SHOW_ARR, x, cl),
             Op::ArrEq => self.rt_pad(ARR_EQ, x, cl),
             Op::ArrOrd => self.rt_pad(ARR_ORD, x, cl),
+            Op::SplitMask => self.rt_pad(STR_SPLIT_MASK, x, cl),
             Op::Serve => self.rt_pad(SERVE, x, cl),
             Op::Ext(i) => self.rt_pad(RUNTIME.len() + i, x, cl),
             Op::UserExt(i, _) => self.rt_pad(self.user_base + i, x, cl),

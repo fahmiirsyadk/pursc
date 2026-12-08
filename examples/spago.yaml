@@ -12,10 +12,14 @@ package:
     - exceptions
     - lists
     - maybe
+    - node-buffer
+    - node-child-process
     - node-os
+    - node-process
     - now
     - ordered-collections
     - prelude
+    - pursc-crypto
     - pursc-http
     - pursc-io
     - pursc-sqlite
@@ -29,6 +33,8 @@ workspace:
   packageSet:
     registry: 77.10.1
   extraPackages:
+    pursc-crypto:
+      path: ../lib/pursc-crypto
     pursc-http:
       path: ../lib/pursc-http
     pursc-io:

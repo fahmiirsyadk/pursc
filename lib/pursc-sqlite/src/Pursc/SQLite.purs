@@ -19,6 +19,7 @@ module Pursc.SQLite
   , asInt
   , asNum
   , asText
+  , withDB
   , withTransaction
   ) where
 
@@ -122,6 +123,13 @@ asNum _ = Nothing
 asText :: Value -> Maybe String
 asText (TextVal s) = Just s
 asText _ = Nothing
+
+withDB :: forall a. String -> (DB -> Effect a) -> Effect a
+withDB path action = do
+  db <- open path
+  res <- catchException (\err -> close db *> throwException err) (action db)
+  close db
+  pure res
 
 withTransaction :: forall a. DB -> Effect a -> Effect a
 withTransaction db action = do

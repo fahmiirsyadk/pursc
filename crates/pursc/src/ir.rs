@@ -9,10 +9,10 @@ pub type Jn = u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
-    Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge, Max, Min, And, Or, Not, OrdInt, SAppend, SEq, OrdStr, ShowInt, ShowStr,
+    Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge, Max, Min, And, Or, Not, OrdInt, SAppend, SAppend3, SEq, SEmpty, OrdStr, ShowInt, ShowStr,
     NumAdd, NumSub, NumMul, NumDiv, NumEq, NumLt, NumLe, NumGt, NumGe, IntToNum,
     PureE, BindE, UntilE, WhileE, ForE, Log,
-    ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen, AIdx, Serve,
+    ArrMap, ArrBind, ArrConcat, ShowArr, ArrEq, ArrOrd, ALen, AIdx, SplitMask, Serve,
     /// An entry of `foreign::exts()`.
     Ext(usize),
     /// A user/project FFI import `(index in Program.user_exts, arity)`.
@@ -24,7 +24,7 @@ pub enum Op {
 impl Op {
     /// The result is a new heap value; every other op yields an immediate.
     pub fn allocates(self) -> bool {
-        matches!(self, Op::SAppend | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::AIdx | Op::Serve | Op::Ext(_) | Op::UserExt(..))
+        matches!(self, Op::SAppend | Op::SAppend3 | Op::ShowInt | Op::ShowStr | Op::PureE | Op::BindE | Op::UntilE | Op::WhileE | Op::ForE | Op::Log | Op::ArrMap | Op::ArrBind | Op::ArrConcat | Op::ShowArr | Op::AIdx | Op::SplitMask | Op::Serve | Op::Ext(_) | Op::UserExt(..))
     }
     /// A Number op, its operands are Numbers (boxed, or raw f64 bits when num-raw).
     pub fn num_op(self) -> bool {
@@ -44,8 +44,9 @@ impl Op {
     }
     pub fn arity(self) -> usize {
         match self {
-            Op::Not | Op::IntToNum | Op::ShowInt | Op::ShowStr | Op::PureE | Op::UntilE | Op::Log | Op::ALen => 1,
-            Op::ForE | Op::ArrEq | Op::ArrOrd => 3,
+            Op::Not | Op::SEmpty | Op::IntToNum | Op::ShowInt | Op::ShowStr | Op::PureE | Op::UntilE | Op::Log | Op::ALen => 1,
+            Op::SAppend3 | Op::ForE | Op::ArrEq | Op::ArrOrd => 3,
+            Op::SplitMask => 4,
             Op::OrdInt | Op::OrdStr => 5,
             Op::Ext(i) => foreign::ext(i).arity,
             Op::UserExt(_, ar) => ar,

@@ -462,7 +462,7 @@ impl Rc {
         match r {
             Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Global(_) => (vec![], vec![]),
             Rhs::SetGlobal(_, v) => (vec![*v], vec![]),
-            Rhs::Prim(Op::SAppend, a) => (vec![a[0]], vec![a[1]]),
+            Rhs::Prim(Op::SAppend | Op::SAppend3, a) => (vec![a[0]], a[1..].to_vec()),
             Rhs::Prim(Op::Ext(i), a) => match foreign::ext(*i).consumes {
                 Some(k) => (vec![a[k]], a.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, x)| *x).collect()),
                 None => (vec![], a.clone()),
