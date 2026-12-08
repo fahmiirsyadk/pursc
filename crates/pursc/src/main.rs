@@ -44,6 +44,19 @@ fn include_dirs() -> Result<Vec<PathBuf>> {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first().filter(|c| cli::COMMANDS.contains(&c.as_str())) { return cli::run(cmd, &args[1..]) }
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+        println!("{}\n\n{USAGE}", cli::HELP);
+        return Ok(());
+    }
+    if matches!(args[0].as_str(), "-V" | "--version") {
+        let embedded = runtime::embedded_targets();
+        if embedded.is_empty() {
+            println!("pursc {} ({})", env!("CARGO_PKG_VERSION"), runtime::HOST);
+        } else {
+            println!("pursc {} ({}; embedded: {})", env!("CARGO_PKG_VERSION"), runtime::HOST, embedded.join(", "));
+        }
+        return Ok(());
+    }
     let (mut out, mut input, mut ffi_paths, mut checked, mut dump_ir, mut time, mut list, mut debug, mut use_llvm) = (None, None, vec![], false, false, false, false, false, false);
     let mut target = None;
     let mut it = args.iter();
@@ -110,7 +123,7 @@ fn main() -> Result<()> {
             Err(e) => return Err(e).context("running clang for --llvm"),
         };
         if !st.success() {
-            bail!("clang failed compiling {} (kept for inspection)", ll_path.display());
+            bail!("clang failed compiling {} (kept for inspection; --release requires Clang 15+, set PURSC_CLANG to choose another binary)", ll_path.display());
         }
         let _ = std::fs::remove_file(&ll_path);
     } else {
@@ -128,7 +141,12 @@ fn main() -> Result<()> {
         if ul.path.extension().and_then(|e| e.to_str()) == Some("c") {
             let uo = PathBuf::from(format!("{out}.ffi{i}.o"));
             let mut cmd = Command::new(&cc);
-            cmd.args(["-O2", "-c"]).arg(&ul.path).arg("-o").arg(&uo);
+            cmd.args(["-O2", "-c"]);
+            if let Some(t) = &target {
+                let is_clang = Path::new(&cc).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().contains("clang"));
+                if is_clang { cmd.arg(format!("--target={t}")); }
+            }
+            cmd.arg(&ul.path).arg("-o").arg(&uo);
             for d in &inc_dirs { cmd.arg("-I").arg(d); }
             let st = cmd.status().with_context(|| format!("compiling FFI source {}", ul.path.display()))?;
             if !st.success() { bail!("compiling FFI source {} failed", ul.path.display()) }
@@ -146,17 +164,22 @@ fn main() -> Result<()> {
         None => cfg!(target_os = "macos"),
     };
     let mut link_flags: Vec<&str> = if macos {
-        vec!["-o", &out, "-Wl,-dead_strip", "-liconv"]
+        vec!["-o", &out, "-Wl,-dead_strip", "-Wl,-S", "-liconv"]
     } else {
         vec!["-o", &out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
     };
-    if debug { link_flags.retain(|f| *f != "-s"); }
+    if debug { link_flags.retain(|f| *f != "-s" && *f != "-Wl,-S"); }
     let status = Command::new(&cc)
         .arg(&obj_path).args(&user_inputs).arg(&runtime).args(&link_flags).args(&extra_flags)
         .status().context("running the system linker (cc)")?;
     std::fs::remove_file(&obj_path)?;
     for uo in temp_objs { let _ = std::fs::remove_file(uo); }
-    if !status.success() { bail!("linking failed") }
+    if !status.success() {
+        if let Some(t) = target.as_deref().filter(|t| *t != runtime::HOST) && std::env::var_os("CC").is_none() {
+            bail!("linking for {t} failed (hint: set CC to a cross-compiler for {t}, e.g. CC=aarch64-linux-gnu-gcc)");
+        }
+        bail!("linking failed");
+    }
     if time {
         let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1e3;
         eprintln!("pursc: load {:.1} ms, ir {:.1} ms, codegen {:.1} ms, link {:.1} ms", ms(t0, tl), ms(tl, t1), ms(t1, t2), ms(t2, Instant::now()));

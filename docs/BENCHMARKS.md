@@ -2,7 +2,45 @@
 
 Every number here was measured on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM; Node.js v24.22.0, Clang 22.1.8). Because the machine is shared and load varies, wall times are approximate. Performance work is judged by callgrind instruction counts, which are recorded per milestone in [CHANGELOG.md](../CHANGELOG.md). Node runs the `purs` JavaScript output of the same program.
 
-## Compute
+## Cross-Language Comparison
+
+Measured against **Rust 1.97.1** (`-C opt-level=3` / `hyper` + `tokio`), **Go 1.27.3**, **Haskell GHC 9.10.3** (`-O2`), and **Node.js v24.22.0**.
+
+### Compute & CLI (`scripts/compare-bench.sh`)
+
+Five workloads covering persistent functional data structures (`RBTree`, `RBTreeCk` with shared snapshots), symbolic AST rewriting (`Deriv`, `CFold`), and a real file-reading CLI (`LogStats` parsing 200,000 log lines via `Pursc.IO` + `Data.Map`). Each entry is the median wall time and peak RSS of 3 runs; all outputs match byte-for-byte (`ok`) and exit with `0` leaked cells under `--checked`.
+
+| Program | pursc `--release` s (MB) | Rust s (MB) | Go s (MB) | Haskell s (MB) | Node.js s (MB) | vs Node | Output | Leaks |
+|---|---:|---:|---:|---:|---:|---:|:---:|:---:|
+| `RBTree` | **0.61** (44) | 2.01 (47) | 2.84 (68) | 0.79 (56) | 4.90 (238) | 8.0x | ok | none |
+| `RBTreeCk` | **0.31** (26) | 1.06 (26) | 1.43 (36) | 3.22 (705) | 2.71 (150) | 8.7x | ok | none |
+| `Deriv` | **0.24** (47) | 0.42 (87) | 0.57 (111) | 0.38 (62) | 0.94 (240) | 3.9x | ok | none |
+| `CFold` | 0.21 (46) | 0.32 (66) | 0.31 (93) | **0.16** (11) | 0.89 (267) | 4.2x | ok | none |
+| `LogStats` | 0.59 (73) | 0.12 (9) | **0.11** (24) | 0.26 (35) | 0.91 (120) | 1.5x | ok | none |
+
+### HTTP Server (`scripts/compare-http.sh`)
+
+4 workers/threads pinned to cores `0–3`; `wrk -t2 -c50 -d10s --latency` on cores `6–7`. All four servers implement the exact same `/` (`Hello, World!`) and `/work` (persistent 2,000-node BST per request) routes. Binary sizes: `pursc` **1.4 MB**, Rust (`hyper`/`tokio`) **0.9 MB**, Go (`net/http`) **5.7 MB**.
+
+| Variant | Route | Req/s | p50 | p99 | Peak PSS | Peak RSS | Errors |
+|---|---|---:|---:|---:|---:|---:|---|
+| `pursc` (4 workers) | `/` | **69,938.79** | 349.00us | **1.78ms** | 10 MB | 30 MB | none |
+| Rust (`hyper`/`tokio`) | `/` | 61,426.27 | 437.00us | 4.47ms | 2 MB | 4 MB | none |
+| Go (`net/http`) | `/` | 61,178.21 | 390.00us | 4.16ms | 13 MB | 14 MB | none |
+| Node.js (4 workers) | `/` | 39,414.42 | 724.00us | 12.41ms | 219 MB | 422 MB | none |
+| `pursc` (4 workers) | `/work` | **8,550.07** | 5.57ms | **11.77ms** | 10 MB | 30 MB | none |
+| Rust (`hyper`/`tokio`) | `/work` | 1,964.22 | 25.24ms | 50.28ms | 2 MB | 5 MB | none |
+| Node.js (4 workers) | `/work` | 1,276.88 | 34.91ms | 221.66ms | 448 MB | 650 MB | none |
+| Go (`net/http`) | `/work` | 623.19 | 76.42ms | 347.72ms | 14 MB | 17 MB | none |
+
+Reproduce both tables from the repo root:
+
+```bash
+bash scripts/compare-bench.sh
+bash scripts/compare-http.sh
+```
+
+## Compute (Dev vs LLVM vs Node)
 
 `scripts/bench-suite.sh` (pass `--llvm` for the LLVM backend) builds the eight programs in `examples/bench`, runs each 3 times on `pursc` and on Node, reports the median wall time and peak RSS, diffs the outputs and checks that a `--checked` build leaks no cells.
 

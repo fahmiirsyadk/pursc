@@ -1,0 +1,21 @@
+package:
+  name: pursc-compare-bench
+  dependencies:
+    - aff
+    - arrays
+    - console
+    - effect
+    - foldable-traversable
+    - integers
+    - lists
+    - maybe
+    - ordered-collections
+    - prelude
+    - pursc-io
+    - strings
+workspace:
+  packageSet:
+    registry: 77.10.1
+  extraPackages:
+    pursc-io:
+      path: ../../lib/pursc-io

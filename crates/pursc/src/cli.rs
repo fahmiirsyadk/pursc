@@ -9,9 +9,33 @@ pub const COMMANDS: [&str; 7] = ["init", "add", "install", "build", "run", "test
 
 const USAGE: &str = "usage: pursc <init [dir]|add [--test] <pkg>...|install|build|check|run|test> [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
+pub const HELP: &str = "\
+usage: pursc <command> [options] [-- args]
+
+commands:
+  init [dir]             create a new PureScript project
+  add [--test] <pkg>...  add dependencies from the package set or pursc builtins
+  install                resolve dependencies and update pursc.lock
+  check                  type-check the project into output/
+  build                  compile every module with main into bin/
+  run                    build and run Main
+  test                   build and run Test.Main
+
+options:
+  --release, --llvm      optimize via LLVM IR (clang -O3; requires Clang 15+)
+  --debug                keep debug symbols in output binaries
+  --target <triple>      cross-compile target (pursc build only)
+  -o <dir>               output directory for binaries
+  -h, --help             show help
+  -V, --version          show version and embedded runtime targets";
+
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let dir = std::env::current_dir()?;
     if cmd == "init" {
+        if matches!(args, [a] if a == "-h" || a == "--help") {
+            println!("usage: pursc init [dir]");
+            return Ok(());
+        }
         let target = match args {
             [] => dir,
             [d] if !d.starts_with('-') => {
@@ -24,7 +48,15 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         return init(&target);
     }
     if cmd == "add" {
+        if args.iter().any(|a| a == "-h" || a == "--help") {
+            println!("usage: pursc add [--test] <pkg>...");
+            return Ok(());
+        }
         return add(&dir, args);
+    }
+    if args.iter().take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help") {
+        println!("{HELP}");
+        return Ok(());
     }
     let opts = parse(args)?;
     ensure!(opts.target.is_none() || cmd == "build", "--target only applies to build: a cross binary can't run here");
@@ -132,6 +164,7 @@ impl Project {
 /// One binary per module, each built by this same executable from the module's CoreFn.
 fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>, opts: &Opts) -> Result<()> {
     ensure!(!modules.is_empty(), "no module with a main in src/");
+    crate::runtime::archive(opts.target.as_deref())?;
     fs::create_dir_all(bin)?;
     let exe = std::env::current_exe()?;
     pkg::par_map(modules.to_vec(), |m| {

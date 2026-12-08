@@ -12,3 +12,8 @@ examples/server/bin/
 corpus/src/
 corpus/bin/
 corpus/results.md
+benchmarks/compute/output/
+benchmarks/compute/bin/
+benchmarks/compute/tmp/
+benchmarks/http/bin/
+benchmarks/http/rust/target/

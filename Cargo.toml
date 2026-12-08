@@ -1,3 +1,9 @@
 [workspace]
 members = ["crates/pursc", "crates/pursrt", "crates/pursrt-ext"]
 resolver = "2"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

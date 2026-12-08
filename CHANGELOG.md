@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.46: release binary polish and portability
+
+- **CLI & diagnostics (`crates/pursc/src/{main.rs,cli.rs}`):** Added `--version` / `-V` (printing version, host triple, and embedded targets), `--help` / `-h`, and bare `pursc` help output, while preserving `pursc run -- --help` forwarding. Added a Clang 15+ hint on `--release` failures, a `$CC` hint when cross-linking fails without `CC` set, `--target=` forwarding when compiling C FFI with clang, and `-Wl,-S` stripping on non-`--debug` macOS builds.
+- **Runtime packaging & safety (`Cargo.toml`, `crates/pursc/{Cargo.toml,build.rs,src/runtime.rs}`):** Added `[profile.dist]` (`lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`), switched embedded runtime cache keys from `DefaultHasher` to deterministic SHA-256 prefixes with `Compression::best()`, pre-warmed `runtime::archive` once before parallel `link()`, and made `include_dir()` / `unpack()` writes atomic with temp-file cleanup on failure. A `--profile dist` `pursc` with the x86_64 runtime embedded is 25.3 MB (down from 28.9 MB).
+- **Release workflow (`.github/workflows/release.yml`):** Lowered Linux release baselines to `ubuntu-22.04` / `ubuntu-22.04-arm` (glibc 2.35) and macOS to `MACOSX_DEPLOYMENT_TARGET=11.0`, packaged `target/dist/pursc`, and expanded smoke tests to check `--version`, `--help`, `pursc-http` linking, and `--release` cross-builds.
+
 ## 4.45: standalone pursc and `pursc build --target`
 
 - **Embedded runtime (`crates/pursc/build.rs`, `crates/pursc/src/runtime.rs`):** With `PURSC_EMBED_RUNTIMES=<dir>` holding `<triple>/libpursrt.a`, `build.rs` gzips each archive into the binary, keyed by triple and a hash of its bytes. pursc unpacks the one it needs into `<cache>/runtime/<version>-<hash>/<triple>/` on first use. `pursc.h` is embedded too and written to the cache when a C FFI source needs it. `PURSC_RUNTIME` still overrides everything, and a build without embedded runtimes falls back to the archive beside the executable (or cargo's `target/<triple>/release/`). A missing target names the ones this pursc has.

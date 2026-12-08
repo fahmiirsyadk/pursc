@@ -1,4 +1,5 @@
-use std::hash::{DefaultHasher, Hasher};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::io::Write;
 use std::{env, fs, path::PathBuf};
 
@@ -16,13 +17,14 @@ fn main() {
             println!("cargo:rerun-if-changed={}", lib.display());
             let triple = d.file_name().unwrap().to_str().unwrap().to_owned();
             let bytes = fs::read(&lib).unwrap();
-            let mut h = DefaultHasher::new();
-            h.write(&bytes);
+            let digest = Sha256::digest(&bytes);
+            let mut hash = String::with_capacity(16);
+            for b in &digest[..8] { let _ = write!(hash, "{b:02x}"); }
             let gz = out.join(format!("{triple}.a.gz"));
-            let mut enc = flate2::write::GzEncoder::new(fs::File::create(&gz).unwrap(), flate2::Compression::new(6));
+            let mut enc = flate2::write::GzEncoder::new(fs::File::create(&gz).unwrap(), flate2::Compression::best());
             enc.write_all(&bytes).unwrap();
             enc.finish().unwrap();
-            src += &format!("    ({triple:?}, \"{:016x}\", include_bytes!({:?})),\n", h.finish(), gz.display().to_string());
+            src += &format!("    ({triple:?}, {hash:?}, include_bytes!({:?})),\n", gz.display().to_string());
         }
     }
     src += "];\n";
