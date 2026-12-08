@@ -1,7 +1,7 @@
 //! CoreFn JSON (purs 0.15) -> a small owned AST. Loads a module and everything it imports.
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value as J;
-use std::{collections::HashSet, path::Path};
+use std::{collections::{HashMap, HashSet}, path::Path};
 
 #[derive(Clone, Debug)]
 pub enum Lit { Int(i64), Num(f64), Bool(bool), Str(Vec<u16>), Other(String) }
@@ -36,31 +36,45 @@ pub enum Binder { Null, Var(String), Lit(Lit), Named(String, Box<Binder>), Ctor(
 
 pub struct Module { pub name: String, pub decls: Vec<(String, Ex)>, pub foreign: Vec<String> }
 
-/// The module at `main` and every module it imports, dependencies first. Imports are read from
-/// sibling directories of the output folder (`output/<Module>/corefn.json`).
+/// The module at `main` and every module it imports, dependencies first in import order. Imports are read
+/// from sibling directories of the output folder (`output/<Module>/corefn.json`), each level of the import
+/// graph parsed in parallel.
 pub fn load(main: &Path) -> Result<Vec<Module>> {
     let out = main.parent().and_then(Path::parent).ok_or_else(|| anyhow!("{} is not in an output folder", main.display()))?;
-    let (mut mods, mut seen) = (vec![], HashSet::new());
-    visit(out, main, &mut seen, &mut mods)?;
+    let (mut parsed, mut queued, mut root) = (HashMap::new(), HashSet::new(), None);
+    let mut level = vec![main.to_path_buf()];
+    while !level.is_empty() {
+        for (imports, m) in crate::pkg::par_map(std::mem::take(&mut level), |f| parse(&f))? {
+            level.extend(imports.iter().filter(|i| queued.insert((*i).clone())).map(|i| out.join(i).join("corefn.json")));
+            let name = root.get_or_insert_with(|| m.name.clone());
+            queued.insert(name.clone());
+            parsed.insert(m.name.clone(), (imports, m));
+        }
+    }
+    let root = root.ok_or_else(|| anyhow!("empty CoreFn file"))?;
+    let mut mods = vec![];
+    order(&root, &mut parsed, &mut HashSet::from([root.clone()]), &mut mods);
     Ok(mods)
 }
 
-fn visit(out: &Path, file: &Path, seen: &mut HashSet<String>, mods: &mut Vec<Module>) -> Result<()> {
+fn order(name: &str, parsed: &mut HashMap<String, (Vec<String>, Module)>, seen: &mut HashSet<String>, mods: &mut Vec<Module>) {
+    let Some((imports, m)) = parsed.remove(name) else { return };
+    for i in imports {
+        if seen.insert(i.clone()) { order(&i, parsed, seen, mods) }
+    }
+    mods.push(m);
+}
+
+/// A CoreFn file's imports (without `Prim`) and module.
+fn parse(file: &Path) -> Result<(Vec<String>, Module)> {
     let src = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let mut de = serde_json::Deserializer::from_str(&src);
     de.disable_recursion_limit();
     let j: J = de.into_iter().next().ok_or_else(|| anyhow!("empty CoreFn file"))??;
-    let name = qual(&j["moduleName"]);
-    seen.insert(name.clone());
-    for i in arr(&j["imports"])? {
-        let m = qual(&i["moduleName"]);
-        if m == "Prim" || m.starts_with("Prim.") || !seen.insert(m.clone()) { continue }
-        visit(out, &out.join(&m).join("corefn.json"), seen, mods)?;
-    }
+    let imports = arr(&j["imports"])?.iter().map(|i| qual(&i["moduleName"])).filter(|m| m != "Prim" && !m.starts_with("Prim.")).collect();
     let decls = binds(&j["decls"])?.into_iter().map(|(n, e, _)| (n, e)).collect();
     let foreign = arr(&j["foreign"])?.iter().map(s).collect::<Result<_>>()?;
-    mods.push(Module { name, decls, foreign });
-    Ok(())
+    Ok((imports, Module { name: qual(&j["moduleName"]), decls, foreign }))
 }
 
 fn qual(j: &J) -> String {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# StreamServer's Reply API and backpressure, with a 256 KiB send buffer and a 1 MiB message cap. The server must
+# StreamServer's Reply API and backpressure, with a 256 KiB send buffer and a 1 MiB body and message cap. The server must
 # exit once its 10 requests are done, with 0 live cells. Needs: cargo, cc and curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -35,6 +35,8 @@ events=$(curl -s http://127.0.0.1:8080/events)
 [ "$(curl -s http://127.0.0.1:8080/chunks)" = abc ] || fail "/chunks differs"
 [ "$(curl -s http://127.0.0.1:8080/users/7)" = "user 7" ] || fail "/users/7 differs"
 [ "$(curl -s http://127.0.0.1:8080/users/x)" = "Hello, World!" ] || fail "/users/x did not fall back"
+big=$(head -c 2097152 /dev/zero | curl -s -o /dev/null -w '%{http_code}' --data-binary @- http://127.0.0.1:8080/users/7)
+[ "$big" = 413 ] || fail "a body over PURSC_MAX_BODY got $big, not 413"
 
 upgrade /ws
 printf '\x81\x82\0\0\0\0hi\x81\x83\0\0\0\0bye' >&3

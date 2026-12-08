@@ -17,7 +17,7 @@ macro_rules! package {
 }
 
 const PACKAGES: &[Builtin] = &[
-    package!("pursc-crypto", "spago.yaml", "src/Pursc/Crypto.purs", "src/Pursc/Crypto.js"),
+    package!("pursc-crypto", "spago.yaml", "src/Pursc/Crypto.purs", "src/Pursc/Crypto.js", "src/Pursc/Crypto/JWT.purs"),
     package!("pursc-http", "spago.yaml", "src/Pursc/HTTP.purs", "src/Pursc/HTTP.js", "src/Pursc/HTTP/Routes.purs", "src/Pursc/HTTP/Middleware.purs"),
     package!("pursc-io", "spago.yaml", "src/Pursc/IO.purs", "src/Pursc/IO.js"),
     package!("pursc-pg", "spago.yaml", "src/Pursc/PG.purs", "src/Pursc/PG.js"),

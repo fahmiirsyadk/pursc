@@ -2,6 +2,7 @@ package:
   name: pursc-examples
   dependencies:
     - aff
+    - argonaut-core
     - arrays
     - foreign-object
     - tuples

@@ -10,7 +10,7 @@ import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Pursc.HTTP (Request, Response)
 import Pursc.HTTP.Middleware (bearerToken, defaultCors, findHeader, withAuth, withCors, withLogging, withResponseHeaders)
-import Pursc.HTTP.Routes (Path, Route, get, int, lit, link, match, mount, post, root, segment, str, describe, (</>))
+import Pursc.HTTP.Routes (Path, Route, get, int, lit, link, match, mount, post, queryParam, queryParams, root, segment, str, describe, (</>))
 
 data Color = Red | Green
 
@@ -54,6 +54,11 @@ main = do
   log (link paint Green 2)
   log (link (lit "api" </> lit "v1" </> lit "items" </> int "n") 3)
   for_ (describe app) log
+  log (link userPost 7 "a b/ü?")
+  log $ show (match app "GET" "/users/7/posts/a%20b%2F%C3%BC%3F")
+  log $ show (match app "GET" "/users/7/posts/%E0%A4%A")
+  log $ show (queryParams "a=1&b=x+y%26z&flag&=e&bad=%ZZ&&c=k=v&a=2")
+  log $ show (queryParam "a" "a=1&a=2") <> " " <> show (queryParam "missing" "a=1")
   for_
     [ [ "GET", "/" ]
     , [ "GET", "/users/7/posts/abc" ]

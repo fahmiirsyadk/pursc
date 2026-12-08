@@ -2,10 +2,16 @@ package:
   name: pursc-crypto
   dependencies:
     - aff
+    - argonaut-core
+    - arrays
     - effect
     - either
+    - foldable-traversable
+    - foreign-object
+    - integers
     - maybe
     - prelude
+    - strings
 workspace:
   packageSet:
     registry: 77.10.1

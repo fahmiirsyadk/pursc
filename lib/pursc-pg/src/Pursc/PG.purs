@@ -1,4 +1,8 @@
 -- | Async PostgreSQL client and connection pool for native binaries (`tokio-postgres` on pursc, `pg` on Node.js).
+-- |
+-- | Connection strings take libpq's TLS options, so managed databases connect as given:
+-- | `sslmode=require` encrypts, `verify-full` also authenticates the server against `sslrootcert` (a PEM file,
+-- | or the bundled web roots by default), and `channel_binding=require` binds SCRAM to the TLS session.
 module Pursc.PG
   ( Pool
   , Conn

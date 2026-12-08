@@ -193,14 +193,15 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Runs `f` over `items` on up to `JOBS` threads and returns the results in input order.
+/// Runs `f` over `items` on up to `JOBS` threads and returns the results in input order. The threads get the
+/// main thread's 8 MiB of stack, since CoreFn parsing and codegen recurse as deep as the program's expressions.
 pub fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> Result<R> + Sync) -> Result<Vec<R>> {
     let n = items.len();
     let queue = Mutex::new(items.into_iter().enumerate().collect::<Vec<_>>());
     let results = Mutex::new((0..n).map(|_| None).collect::<Vec<Option<Result<R>>>>());
     thread::scope(|s| {
         for _ in 0..JOBS.min(n) {
-            s.spawn(|| loop {
+            let _ = thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, || loop {
                 let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop();
                 let Some((i, item)) = next else { break };
                 let r = f(item);

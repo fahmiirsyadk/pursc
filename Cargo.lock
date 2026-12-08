@@ -1536,6 +1536,7 @@ dependencies = [
  "tokio-tungstenite",
  "ureq",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]

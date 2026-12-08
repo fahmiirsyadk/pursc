@@ -37,11 +37,11 @@ jobs:
           strip -S -o rt/${{ matrix.target }}/libpursrt.a target/${{ matrix.target }}/release/libpursrt.a
           gzip -9 -c rt/${{ matrix.target }}/libpursrt.a > rt-dist/pursrt-${{ matrix.target }}.a.gz
           (cd rt-dist && shasum -a 256 pursrt-${{ matrix.target }}.a.gz > pursrt-${{ matrix.target }}.a.gz.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: runtime-${{ matrix.target }}
           path: rt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: runtime-dist-${{ matrix.target }}
           path: rt-dist
@@ -61,11 +61,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: runtime-${{ matrix.target }}
           path: rt-host
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: runtime-dist-*
           merge-multiple: true
@@ -132,7 +132,7 @@ jobs:
           mkdir -p dist
           tar -czf dist/pursc-${{ matrix.target }}.tar.gz -C target/dist pursc
           cd dist && shasum -a 256 pursc-${{ matrix.target }}.tar.gz > pursc-${{ matrix.target }}.tar.gz.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pursc-${{ matrix.target }}
           path: dist
@@ -143,17 +143,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
         with:
           pattern: pursc-*
           merge-multiple: true
           path: dist
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: runtime-dist-*
           merge-multiple: true
           path: dist
       - run: cp scripts/install.sh dist/install.sh
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Release notes (the CHANGELOG.md lines added since the previous tag)
+        run: |
+          prev=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2> /dev/null || git rev-list --max-parents=0 HEAD)
+          git diff --unified=0 "$prev" "$GITHUB_REF_NAME" -- CHANGELOG.md | sed -n '/^+++ /d; s/^+//p' > notes.md
+          [ -s notes.md ] || echo "No CHANGELOG.md entries since $prev." > notes.md
+          printf '\n**Full diff:** https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$prev" "$GITHUB_REF_NAME" >> notes.md
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}

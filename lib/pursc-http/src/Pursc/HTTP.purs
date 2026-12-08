@@ -33,12 +33,15 @@ module Pursc.HTTP
   , fetchText
   , fetch
   , runAffFx
+  , percentDecode
+  , percentEncode
   ) where
 
 import Prelude
 
 import Data.Array (intercalate)
 import Data.Either (Either(..), either)
+import Data.Maybe (Maybe(..))
 import Data.String (Pattern(..), split)
 import Effect (Effect)
 import Effect.Aff (Aff, effectCanceler, makeAff, nonCanceler)
@@ -77,6 +80,15 @@ serveAsync :: Int -> (Request -> (Response -> Effect Unit) -> Effect Unit) -> Ef
 serveAsync port handler = serveReply port \req r -> handler req (reply r)
 
 foreign import runAffFx :: forall a. (Either Error a -> Effect Unit) -> Aff a -> Effect Unit
+
+foreign import percentDecodeImpl :: (String -> Maybe String) -> Maybe String -> String -> Maybe String
+
+-- | `decodeURIComponent`: `Nothing` for a bad `%` escape or escaped bytes that are not UTF-8.
+percentDecode :: String -> Maybe String
+percentDecode = percentDecodeImpl Just Nothing
+
+-- | `encodeURIComponent`.
+foreign import percentEncode :: String -> String
 
 -- | Serves `port` with an `Aff` handler. A handler that fails gets a 500.
 serveAff :: Int -> (Request -> Aff Response) -> Effect Unit

@@ -6,10 +6,12 @@ package:
     - effect
     - either
     - exceptions
+    - foldable-traversable
     - integers
     - maybe
     - prelude
     - strings
+    - tuples
 workspace:
   packageSet:
     registry: 77.10.1

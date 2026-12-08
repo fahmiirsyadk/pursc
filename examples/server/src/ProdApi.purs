@@ -5,11 +5,12 @@ import Prelude
 
 import Data.Argonaut.Core (Json, fromArray, fromBoolean, fromNumber, fromObject, fromString, stringify)
 import Data.Array (mapMaybe)
+import Data.Foldable (traverse_)
 import Data.Int as Int
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Effect.Aff (Aff, Fiber, forkAff, joinFiber, launchAff_)
+import Effect.Aff (Aff, Fiber, attempt, forkAff, joinFiber, launchAff_)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Effect.Ref (Ref)
@@ -136,5 +137,5 @@ main = do
   mFiber <- Ref.read poolRef
   Ref.write Nothing poolRef
   case mFiber of
-    Just f -> launchAff_ (joinFiber f >>= PG.close)
+    Just f -> launchAff_ (attempt (joinFiber f) >>= traverse_ PG.close)
     Nothing -> pure unit

@@ -98,16 +98,22 @@ fn env_timeout_ms(name: &str, default_ms: u64) -> Option<Duration> {
     (ms > 0).then(|| Duration::from_millis(ms))
 }
 
+/// The certificates of a PEM file, at least one.
+pub(crate) fn read_certs(path: &str) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("cannot read '{path}': {e}"))?;
+    let certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(file))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("invalid TLS certificate '{path}': {e}"))?;
+    if certs.is_empty() {
+        return Err(format!("no certificates found in '{path}'"));
+    }
+    Ok(certs)
+}
+
 fn build_tls(cert_path: &str, key_path: &str) -> Result<TlsAcceptor, String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let cert_file = std::fs::File::open(cert_path).map_err(|e| format!("serve: cannot read PURSC_TLS_CERT '{cert_path}': {e}"))?;
+    let certs = read_certs(cert_path).map_err(|e| format!("serve: PURSC_TLS_CERT: {e}"))?;
     let key_file = std::fs::File::open(key_path).map_err(|e| format!("serve: cannot read PURSC_TLS_KEY '{key_path}': {e}"))?;
-    let certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(cert_file))
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("serve: invalid TLS certificate '{cert_path}': {e}"))?;
-    if certs.is_empty() {
-        return Err(format!("serve: no certificates found in '{cert_path}'"));
-    }
     let key = rustls_pemfile::private_key(&mut BufReader::new(key_file))
         .map_err(|e| format!("serve: invalid TLS private key '{key_path}': {e}"))?
         .ok_or_else(|| format!("serve: no private key found in '{key_path}'"))?;
@@ -518,6 +524,41 @@ async fn request(server: Rc<Server>, abort: Rc<Notify>, mut req: Request<Incomin
         unsafe { rt_trace_http_end(served, res.status().as_u16() as u64, start.elapsed().as_nanos() as u64) };
     }
     Ok(res)
+}
+
+/// JavaScript's `decodeURIComponent`: `Nothing` for a bad `%` escape or escaped bytes that are not UTF-8.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_percent_decode(just: u64, nothing: u64, s: u64) -> u64 {
+    maybe_str(just, nothing, percent_decode(&utf8(s)))
+}
+
+/// JavaScript's `encodeURIComponent`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_percent_encode(s: u64) -> u64 {
+    let mut out = Vec::new();
+    for &b in &*utf8(s) {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => out.push(b),
+            _ => out.extend_from_slice(format!("%{b:02X}").as_bytes()),
+        }
+    }
+    new_str(&[&out])
+}
+
+fn percent_decode(s: &[u8]) -> Option<String> {
+    let nib = |b: u8| (b as char).to_digit(16);
+    let (mut out, mut i) = (Vec::with_capacity(s.len()), 0);
+    while i < s.len() {
+        if s[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push((nib(hex[0])? * 16 + nib(hex[1])?) as u8);
+            i += 3;
+        } else {
+            out.push(s[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn internal_error() -> Reply { Reply::Whole((500, vec![], b"Internal Server Error".to_vec())) }
@@ -1038,7 +1079,17 @@ async fn body(addr: &str, sender: Sender, res: Response<Incoming>) -> Result<Vec
 
 #[cfg(test)]
 mod tests {
-    use super::{build_tls, env_u64, parse_http_url};
+    use super::{build_tls, env_u64, parse_http_url, percent_decode};
+
+    #[test]
+    fn percent_decodes_like_decode_uri_component() {
+        assert_eq!(percent_decode(b"a%20b%2Fc+d").as_deref(), Some("a b/c+d"));
+        assert_eq!(percent_decode("%C3%A9t%C3%A9 ✓".as_bytes()).as_deref(), Some("été ✓"));
+        assert_eq!(percent_decode(b"%"), None);
+        assert_eq!(percent_decode(b"%2"), None);
+        assert_eq!(percent_decode(b"%+1"), None);
+        assert_eq!(percent_decode(b"%C3"), None);
+    }
 
     #[test]
     fn parse_http_urls() {

@@ -32,6 +32,21 @@ pub(crate) const NULLISH: u64 = imm(i32::MIN as i64 - 1);
 
 pub(crate) const fn imm(n: i64) -> u64 { ((n << 1) | 1) as u64 }
 
+/// `Just val` or `Nothing`, from the constructors a `...Impl` foreign is passed.
+pub(crate) unsafe fn maybe_val(just: u64, nothing: u64, val: Option<Own>) -> u64 {
+    match val {
+        Some(cell) => {
+            inc(just);
+            rt_apply(just, cell.into_raw())
+        }
+        None => nothing,
+    }
+}
+
+pub(crate) unsafe fn maybe_str(just: u64, nothing: u64, v: Option<String>) -> u64 {
+    maybe_val(just, nothing, v.map(|s| Own(new_str(&[s.as_bytes()]))))
+}
+
 /// The elements of a borrowed array.
 pub(crate) unsafe fn elems<'a>(a: u64) -> &'a [u64] { std::slice::from_raw_parts(rt_elems(a), rt_arr_len(a) as usize) }
 

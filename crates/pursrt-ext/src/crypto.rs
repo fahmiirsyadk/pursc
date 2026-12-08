@@ -44,20 +44,6 @@ fn zeroize_bytes(buf: &mut [u8]) {
 
 unsafe fn str_out(s: &str) -> u64 { new_str(&[s.as_bytes()]) }
 
-unsafe fn maybe_val(just: u64, nothing: u64, val: Option<Own>) -> u64 {
-    match val {
-        Some(cell) => {
-            inc(just);
-            rt_apply(just, cell.into_raw())
-        }
-        None => nothing,
-    }
-}
-
-unsafe fn maybe_str(just: u64, nothing: u64, v: Option<String>) -> u64 {
-    maybe_val(just, nothing, v.map(|s| Own(str_out(&s))))
-}
-
 fn hex_bytes(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {

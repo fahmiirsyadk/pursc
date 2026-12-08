@@ -12,7 +12,7 @@ use cranelift_codegen::MachExceptionHandler;
 use cranelift_codegen::ir::{Endianness, condcodes::{FloatCC, IntCC}, types::{F64, I32, I64}, AbiParam, Block, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, TrapCode, Value};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
+use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module, ModuleReloc};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::{HashMap, HashSet};
 
@@ -201,6 +201,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool, target: Option<&str>) -> R
     let resume = m.declare_function("_Unwind_Resume", Linkage::Import, &resume_sig)?;
     let mut unwind = vec![];
     let mut pads: Vec<Vec<(u32, u32)>> = vec![];
+    let mut ctxs = Vec::with_capacity(p.funcs.len());
     for (i, f) in p.funcs.iter().enumerate() {
         let mut ctx = m.make_context();
         ctx.func.signature = sig(&m, f.params.len(), if f.ret2 { 2 } else { 1 });
@@ -233,8 +234,17 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool, target: Option<&str>) -> R
         cg.flush_pads();
         cg.b.seal_all_blocks();
         cg.b.finalize(cg.m.isa().frontend_config());
-        m.define_function(fns[i], &mut ctx).map_err(|e| anyhow!("{}: {e:?}", f.name))?;
+        ctxs.push((i, ctx));
+    }
+    let isa = m.isa();
+    let ctxs = crate::pkg::par_map(ctxs, |(i, mut ctx)| {
+        ctx.compile(isa, &mut Default::default()).map_err(|e| anyhow!("{}: {:?}", p.funcs[i].name, e.inner))?;
+        Ok(ctx)
+    })?;
+    for (ctx, &id) in ctxs.iter().zip(&fns) {
         let code = ctx.compiled_code().unwrap();
+        let relocs = code.buffer.relocs().iter().map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, id)).collect::<Vec<_>>();
+        m.define_function_bytes(id, code.buffer.min_alignment as u64, code.buffer.data(), &relocs)?;
         pads.push(code.buffer.call_sites().flat_map(|c| { let ret = c.ret_addr; c.exception_handlers.iter().map(move |h| (ret, handler_offset(h))) }).collect());
         unwind.push(code.create_unwind_info(m.isa())?);
     }

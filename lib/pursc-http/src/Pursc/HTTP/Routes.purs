@@ -11,6 +11,9 @@
 -- | main = serveReply 8080 (dispatch app notFound)
 -- | link userPost 1 "hi" -- "/users/1/posts/hi"
 -- | ```
+-- |
+-- | Segments are matched percent-decoded and `link` percent-encodes them. `queryParam` and `queryParams` read
+-- | a request's `query`.
 module Pursc.HTTP.Routes
   ( Path
   , Route
@@ -34,16 +37,22 @@ module Pursc.HTTP.Routes
   , link
   , describePath
   , describe
+  , queryParams
+  , queryParam
   ) where
 
 import Prelude hiding (compose)
 
 import Data.Array as Array
+import Data.Foldable (lookup)
 import Data.Int as Int
 import Data.Maybe (Maybe(..))
-import Data.String (Pattern(..), joinWith, split)
+import Data.String (Pattern(..), Replacement(..), joinWith, replaceAll, split)
+import Data.String.CodeUnits as CU
+import Data.Traversable (traverse)
+import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Pursc.HTTP (Reply, Request, reply)
+import Pursc.HTTP (Reply, Request, percentDecode, percentEncode, reply)
 
 newtype Path f r = Path
   { parse :: Array String -> f -> Maybe { rest :: Array String, value :: r }
@@ -127,9 +136,8 @@ mount prefix = map \(Route r) -> Route r { doc = p.doc <> r.doc, run = \segs -> 
 
 -- | The first route that matches a method and path.
 match :: forall a. Array (Route a) -> String -> String -> Maybe a
-match routes method path = Array.findMap (\(Route r) -> if r.method == method then r.run segs else Nothing) routes
-  where
-  segs = Array.filter (_ /= "") (split (Pattern "/") path)
+match routes method path = traverse percentDecode (Array.filter (_ /= "") (split (Pattern "/") path)) >>= \segs ->
+  Array.findMap (\(Route r) -> if r.method == method then r.run segs else Nothing) routes
 
 -- | A handler that answers with the first matching route, else with `fallback`.
 dispatch :: Array (Route Handler) -> Handler -> Handler
@@ -141,10 +149,24 @@ notFound :: Handler
 notFound _ r = reply r { status: 404, headers: [ { name: "Content-Type", value: "text/plain" } ], body: "Not Found" }
 
 link :: forall f. Path f String -> f
-link (Path p) = p.print \segs -> "/" <> joinWith "/" segs
+link (Path p) = p.print \segs -> "/" <> joinWith "/" (map percentEncode segs)
 
 describePath :: forall f r. Path f r -> String
 describePath (Path p) = "/" <> joinWith "/" p.doc
 
 describe :: forall a. Array (Route a) -> Array String
 describe = map \(Route r) -> r.method <> " /" <> joinWith "/" r.doc
+
+-- | The `name=value` pairs of a query string, in order, with `+` read as a space and percent-decoded. A name
+-- | without `=` has the value `""`, and a pair that does not decode is left out.
+queryParams :: String -> Array (Tuple String String)
+queryParams = Array.mapMaybe pair <<< Array.filter (_ /= "") <<< split (Pattern "&")
+  where
+  pair kv = case CU.indexOf (Pattern "=") kv of
+    Just i -> let { before, after } = CU.splitAt i kv in Tuple <$> decode before <*> decode (CU.drop 1 after)
+    Nothing -> Tuple <$> decode kv <*> Just ""
+  decode = percentDecode <<< replaceAll (Pattern "+") (Replacement " ")
+
+-- | The first value of `name` in a query string: `queryParam "page" req.query`.
+queryParam :: String -> String -> Maybe String
+queryParam name = lookup name <<< queryParams

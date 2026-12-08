@@ -2,12 +2,15 @@ module StdlibTests where
 
 import Prelude
 
+import Data.Argonaut.Core (fromNumber, fromObject, fromString, stringify)
 import Data.Array as Array
 import Data.DateTime.Instant (unInstant)
 import Data.Either (Either(..))
+import Data.Foldable (for_)
 import Data.Maybe (Maybe(..))
 import Data.Newtype (unwrap)
 import Data.String as String
+import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (launchAff_, makeAff, nonCanceler)
 import Effect.Class (liftEffect)
@@ -22,7 +25,9 @@ import Node.Encoding (Encoding(..))
 import Node.EventEmitter as EE
 import Node.OS as OS
 import Node.Stream as Stream
+import Foreign.Object as Object
 import Pursc.Crypto as Crypto
+import Pursc.Crypto.JWT as JWT
 
 main :: Effect Unit
 main = do
@@ -93,6 +98,17 @@ main = do
       pure (Crypto.decryptAesGcm key tok == Just "secret payload" && Crypto.decryptAesGcm key (tok <> "x") == Nothing)
     _, _ -> pure false
   log $ "aesGcm: " <> show aesOk
+  let
+    known = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    tok = JWT.sign "k" (fromObject (Object.fromFoldable [ Tuple "sub" (fromString "42"), Tuple "nbf" (fromNumber 1000.0), Tuple "exp" (fromNumber 2000.0) ]))
+    jwt secret at t = log $ "jwt: " <> show (stringify <<< fromObject <$> JWT.verify secret at t)
+  log $ "jwt: " <> tok
+  jwt "your-256-bit-secret" 1600000000.0 known
+  jwt "wrong-secret" 1600000000.0 known
+  jwt "your-256-bit-secret" 1500000000.0 known
+  for_ [ 999.0, 1000.0, 1999.0, 2000.0 ] \t -> jwt "k" t tok
+  jwt "k" 1500.0 (tok <> "x")
+  jwt "k" 1500.0 "a.b"
 
   launchAff_ do
     phc <- Crypto.hashPassword "correct horse battery staple"
