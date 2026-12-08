@@ -7,6 +7,22 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.50: bundled `pursc-sqlite` package
+
+- **Built-in `pursc-sqlite` (`lib/pursc-sqlite/`, `crates/pursc/src/pkg/builtin.rs`):** Added a built-in SQLite library exposing `open`, `close`, `exec`, `query`, `withTransaction`, `Param` (`ToParam` instances including `Maybe`, `Value`, `nullParam`, `intParam`, `numParam`, `textParam`), and `Value` (`Null`, `IntVal`, `NumVal`, `TextVal`). Implemented on native targets in `crates/pursrt-ext/src/sqlite.rs` using bundled `rusqlite` `0.38` (`rt_sqlite_open`, `rt_sqlite_close`, `rt_sqlite_exec`, `rt_sqlite_query`, foreign specs in `crates/pursc/src/foreign/sqlite.rs`), and on Node.js via `node:sqlite` (`DatabaseSync`).
+- **Tests & CI (`examples/src/SqliteTests.purs`, `.github/workflows/ci.yml`):** Added end-to-end tests covering `:memory:` databases, parameter binding, `query` decoding, updates, `withTransaction` commit/rollback, SQL error handling, and `close`; verified matching Node output across Cranelift, LLVM, and `--checked` (`live at exit=0`), plus `pursc add pursc-sqlite` + `pursc run`.
+
+## 4.49: host-only runtime embedding, on-demand cross-target fetch, and static Linux `musl`
+
+- **Host-only embedding & on-demand downloads (`crates/pursc/src/runtime.rs`):** Release builds embed only the host runtime (`PURSC_EMBED_RUNTIMES`), while cross-target archives in `RELEASE_TARGETS` are fetched on demand from `PURSC_RELEASE_URL` (defaulting to the GitHub release), SHA-256 verified (`sha256_hex`), decompressed, and cached under `<cache>/runtime/<version>/<target>/libpursrt.a`. Added `runtime::tests::fetch_runtime_downloads_verifies_sha256_and_caches`.
+- **Static Linux `musl` & release pipeline (`crates/pursc/src/main.rs`, `.github/workflows/release.yml`, `docs/TOOLCHAIN.md`):** Pass `-static` when targeting `-musl` (with a `CC=musl-gcc` cross-link hint on error) and build/publish `pursrt-<target>.a.gz{,.sha256}` artifacts for all five targets including `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`.
+
+## 4.48: native `foldlArray`/`foldrArray`, fast array release, and single-part string alloc
+
+- **Specialized array folds (`crates/pursc/src/foreign/array.rs`, `crates/pursc/src/lower/specialize.rs`):** Added `fold_array_body` and specialized `Data.Foldable.foldlArray` and `Data.Foldable.foldrArray` calls into direct indexed loops during lowering.
+- **Runtime RC & string fast paths (`crates/pursrt/src/lib.rs`, `crates/pursrt-ext/src/lib.rs`):** Extracted `release_word` and fast-pathed `ARR` child decrements in `release_children`, and added a single-slice `parts.len() == 1` fast path to `new_str`.
+- **Verification (`docs/BENCHMARKS.md`):** `LogStats` Callgrind count dropped from `943,921,511 Ir` to `653,528,641 Ir` and `compare-bench.sh` wall time improved to `0.18 s (35 MB)` peak RSS, with all example suites matching Node and leaking `0` cells under `--checked`.
+
 ## 4.47: fast narrow string split, inline leaf free, and unique fold accumulators
 
 - **Narrow strings & split (`crates/pursrt/src/string.rs`):** `rt_str_split` now splits narrow (`STR`) strings directly on `&[u8]` slices into a pre-sized `ARR` cell without UTF-16 `Vec<u16>` / `Vec<Vec<u16>>` round-trips, and the wide fallback slices `&[u16]` directly. Added direct narrow fast paths to `from_bytes`, `new_str`, `rt_str_append`, `rt_str_eq`, and `rt_str_cmp` (pointer equality shortcut), plus unit tests in `string::tests::str_split_edge_cases_and_no_leaks`.

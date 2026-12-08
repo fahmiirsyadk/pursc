@@ -1,4 +1,4 @@
-//! Packages that ship inside pursc (`pursc-http`, `pursc-io`). Their cached version carries a hash of their files,
+//! Packages that ship inside pursc (`pursc-http`, `pursc-io`, `pursc-sqlite`). Their cached version carries a hash of their files,
 //! so one pursc build never reuses another's copy.
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -19,6 +19,7 @@ macro_rules! package {
 const PACKAGES: &[Builtin] = &[
     package!("pursc-http", "spago.yaml", "src/Pursc/HTTP.purs", "src/Pursc/HTTP.js", "src/Pursc/HTTP/Routes.purs"),
     package!("pursc-io", "spago.yaml", "src/Pursc/IO.purs", "src/Pursc/IO.js"),
+    package!("pursc-sqlite", "spago.yaml", "src/Pursc/SQLite.purs", "src/Pursc/SQLite.js"),
 ];
 
 pub fn get(name: &str) -> Option<&'static Builtin> { PACKAGES.iter().find(|b| b.name == name) }
@@ -71,10 +72,15 @@ mod tests {
         let http = get("pursc-http").unwrap();
         assert!(http.dependencies().contains(&"aff".to_string()));
         assert!(http.version().starts_with(env!("CARGO_PKG_VERSION")));
+        let sqlite = get("pursc-sqlite").unwrap();
+        assert!(sqlite.dependencies().contains(&"effect".to_string()));
         let dir = std::env::temp_dir().join(format!("pursc-builtin-{}", std::process::id())).join("pursc-http");
         let _ = fs::remove_dir_all(dir.parent().unwrap());
         http.unpack(&dir).unwrap();
         assert!(fs::read_to_string(dir.join("src/Pursc/HTTP.purs")).unwrap().contains("module Pursc.HTTP"));
+        let sdir = dir.parent().unwrap().join("pursc-sqlite");
+        sqlite.unpack(&sdir).unwrap();
+        assert!(fs::read_to_string(sdir.join("src/Pursc/SQLite.purs")).unwrap().contains("module Pursc.SQLite"));
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }

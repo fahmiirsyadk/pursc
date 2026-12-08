@@ -1,0 +1,11 @@
+package:
+  name: pursc-sqlite
+  dependencies:
+    - effect
+    - exceptions
+    - maybe
+    - prelude
+    - unsafe-coerce
+workspace:
+  packageSet:
+    registry: 77.10.1

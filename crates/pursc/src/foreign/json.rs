@@ -2,7 +2,7 @@
 //! `NULLISH` for null, `Boolean`, boxed `Number`, `String`, `Array`, and `Foreign.Object` (`OBJ`).
 use super::{rt, Foreign, Fx};
 use crate::corefn::Ex;
-use crate::ir::imm;
+use crate::ir::NULLISH;
 
 pub const EXT: &[Foreign] = &[
     rt("Data.Argonaut.Core.stringify", "rt_json_stringify", 1),
@@ -14,7 +14,7 @@ pub const EXT: &[Foreign] = &[
 
 pub fn foreign(k: &str) -> Option<Fx> {
     match k {
-        "Data.Argonaut.Core.jsonNull" => Some(Fx::Imm(imm(i32::MIN as i64 - 1))),
+        "Data.Argonaut.Core.jsonNull" => Some(Fx::Imm(NULLISH)),
         _ => None,
     }
 }

@@ -263,20 +263,29 @@ unsafe fn put(p: *mut u64) {
 unsafe fn is_leaf(p: *mut u64) -> bool { matches!(tag(p), STR | WSTR | NUM | BUF) }
 
 #[inline(always)]
+unsafe fn release_word(f: u64) {
+    if f & 1 == 0 {
+        let rc = f as *mut u32;
+        if *rc == 1 {
+            let c = f as *mut u64;
+            if is_leaf(c) { put(c) } else { PENDING.push(c) }
+        } else {
+            *rc -= 1;
+        }
+    }
+}
+
+#[inline(always)]
 unsafe fn release_children(p: *mut u64) {
+    if tag(p) == ARR {
+        let n = *p.add(1) as usize;
+        for i in 2..2 + n { release_word(*p.add(i)); }
+        return;
+    }
     let mask = raw_mask(p);
     for i in children(p) {
         if skip_child(p, mask, i) { continue }
-        let f = *p.add(i);
-        if f & 1 == 0 {
-            let rc = f as *mut u32;
-            if *rc == 1 {
-                let c = f as *mut u64;
-                if is_leaf(c) { put(c) } else { PENDING.push(c) }
-            } else {
-                *rc -= 1;
-            }
-        }
+        release_word(*p.add(i));
     }
 }
 

@@ -242,6 +242,35 @@ impl Lw {
             }
             return self.resolve(&rebuild(body, rest));
         }
+        if matches!(k, "Data.Foldable.foldlArray" | "Data.Foldable.foldrArray") && args.len() >= 3 {
+            let left = k == "Data.Foldable.foldlArray";
+            let mut args = args;
+            let rest = args.split_off(3);
+            let xs_raw = args.pop().unwrap();
+            let init_raw = args.pop().unwrap();
+            let f_raw = args.pop().unwrap();
+            let f = self.resolve(&f_raw)?;
+            self.ninl += 1;
+            let n = self.ninl;
+            let mut outer = vec![];
+            let f_use = if matches!(f, Ex::Abs(..) | Ex::Var(_) | Ex::Global(_)) {
+                f
+            } else {
+                let fnm = format!("$fa_f{n}");
+                outer.push((fnm.clone(), f, false));
+                Ex::Var(fnm)
+            };
+            let xs_use = if matches!(xs_raw, Ex::Var(_) | Ex::Global(_)) {
+                xs_raw
+            } else {
+                let xnm = format!("$fa_xs{n}");
+                outer.push((xnm.clone(), xs_raw, false));
+                Ex::Var(xnm)
+            };
+            let mut body = foreign::array::fold_array_body(f_use, init_raw, xs_use, left, n);
+            if !outer.is_empty() { body = Ex::Let(outer, Box::new(body)); }
+            return self.resolve(&rebuild(body, rest));
+        }
         match self.kind(k) {
             Kind::Val if !self.busy(k) => {
                 if let G::Alias(a) = self.global(k)? { return self.resolve(&rebuild(a, args)) }

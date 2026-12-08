@@ -159,12 +159,13 @@ fn main() -> Result<()> {
     }
 
     let runtime = runtime::archive(target.as_deref())?;
-    let macos = match &target {
-        Some(t) => t.contains("-apple-"),
-        None => cfg!(target_os = "macos"),
-    };
+    let effective = target.as_deref().unwrap_or(runtime::HOST);
+    let macos = effective.contains("-apple-");
+    let musl = effective.contains("-musl");
     let mut link_flags: Vec<&str> = if macos {
         vec!["-o", &out, "-Wl,-dead_strip", "-Wl,-S", "-liconv"]
+    } else if musl {
+        vec!["-o", &out, "-static", "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
     } else {
         vec!["-o", &out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
     };
@@ -176,7 +177,8 @@ fn main() -> Result<()> {
     for uo in temp_objs { let _ = std::fs::remove_file(uo); }
     if !status.success() {
         if let Some(t) = target.as_deref().filter(|t| *t != runtime::HOST) && std::env::var_os("CC").is_none() {
-            bail!("linking for {t} failed (hint: set CC to a cross-compiler for {t}, e.g. CC=aarch64-linux-gnu-gcc)");
+            let hint = if t.contains("-musl") { "musl-gcc" } else { "aarch64-linux-gnu-gcc" };
+            bail!("linking for {t} failed (hint: set CC to a cross-compiler for {t}, e.g. CC={hint})");
         }
         bail!("linking failed");
     }

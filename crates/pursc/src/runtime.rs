@@ -1,8 +1,10 @@
-//! Where the runtime archive and C header come from. A release build embeds `libpursrt.a` for each target it was
-//! built with (`PURSC_EMBED_RUNTIMES`), unpacked into the cache on first use. A build from the repo finds them
-//! beside the executable or in cargo's target directory instead.
-use anyhow::{bail, Context, Result};
+//! Where the runtime archive and C header come from. A release build embeds `libpursrt.a` for the host
+//! (`PURSC_EMBED_RUNTIMES`), unpacked into the cache on first use, and downloads cross-target runtimes on demand
+//! (SHA-256 verified). A build from the repo finds them beside the executable or in cargo's target directory.
+use anyhow::{bail, ensure, Context, Result};
+use sha2::{Digest, Sha256};
 use std::{
+    fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -12,6 +14,13 @@ include!(concat!(env!("OUT_DIR"), "/runtimes.rs"));
 
 pub const HOST: &str = env!("PURSC_HOST_TRIPLE");
 const HEADER: &str = include_str!("../../../include/pursc.h");
+const RELEASE_TARGETS: &[&str] = &[
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+];
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn embedded_targets() -> Vec<&'static str> {
@@ -33,11 +42,47 @@ pub fn archive(target: Option<&str>) -> Result<PathBuf> {
         exe.parent().and_then(Path::parent).map(|t| t.join(triple).join("release/libpursrt.a")).unwrap_or_default()
     };
     if dev.is_file() { return Ok(dev) }
+    if RELEASE_TARGETS.contains(&triple) && (!RUNTIMES.is_empty() || std::env::var_os("PURSC_RELEASE_URL").is_some()) {
+        return fetch_runtime(&crate::pkg::home()?, triple, &release_url());
+    }
     let built = embedded_targets();
     if built.is_empty() {
         bail!("no runtime for {triple}: run `cargo build --release -p pursrt{}` or set PURSC_RUNTIME", if triple == HOST { String::new() } else { format!(" --target {triple}") })
     }
-    bail!("this pursc has no runtime for {triple}; it has {}. Set PURSC_RUNTIME to a libpursrt.a for {triple}", built.join(", "))
+    bail!("this pursc has no runtime for {triple}; it has {} (supported release targets: {}). Set PURSC_RUNTIME to a libpursrt.a for {triple}", built.join(", "), RELEASE_TARGETS.join(", "))
+}
+
+fn release_url() -> String {
+    std::env::var("PURSC_RELEASE_URL")
+        .unwrap_or_else(|_| format!("https://github.com/fahmiirsyadk/pursc/releases/download/v{}", env!("CARGO_PKG_VERSION")))
+}
+
+fn fetch_bytes(url: &str) -> Result<Vec<u8>> {
+    if let Some(p) = url.strip_prefix("file://") {
+        return fs::read(p).with_context(|| format!("reading {p}"));
+    }
+    crate::pkg::http::get(url)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in Sha256::digest(bytes) { let _ = write!(out, "{b:02x}"); }
+    out
+}
+
+fn fetch_runtime(home: &Path, triple: &str, base_url: &str) -> Result<PathBuf> {
+    let lib = home.join("runtime").join(env!("CARGO_PKG_VERSION")).join(triple).join("libpursrt.a");
+    if lib.is_file() { return Ok(lib); }
+    let base = base_url.trim_end_matches('/');
+    let gz_url = format!("{base}/pursrt-{triple}.a.gz");
+    let sha_url = format!("{gz_url}.sha256");
+    let gz = fetch_bytes(&gz_url).with_context(|| format!("downloading runtime for {triple}"))?;
+    let sha_bytes = fetch_bytes(&sha_url).with_context(|| format!("downloading checksum for {triple} runtime"))?;
+    let expected = std::str::from_utf8(&sha_bytes).context("invalid utf-8 in runtime checksum")?.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let actual = sha256_hex(&gz);
+    ensure!(!expected.is_empty() && expected == actual, "runtime checksum mismatch for {triple}: expected {expected}, got {actual}");
+    unpack(&gz, &lib).with_context(|| format!("unpacking downloaded runtime for {triple}"))?;
+    Ok(lib)
 }
 
 /// A directory holding `pursc.h`, for C FFI sources.
@@ -124,5 +169,42 @@ mod tests {
         assert!(bad_entries.is_empty());
 
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn fetch_runtime_downloads_verifies_sha256_and_caches() {
+        let home = temp_dir("fetch-home");
+        let dist = temp_dir("fetch-dist");
+        fs::create_dir_all(&dist).unwrap();
+        let payload = b"!<arch>\nfetched archive bytes";
+        let mut gz = Vec::new();
+        {
+            let mut enc = flate2::write::GzEncoder::new(&mut gz, flate2::Compression::fast());
+            enc.write_all(payload).unwrap();
+            enc.finish().unwrap();
+        }
+        let triple = "x86_64-unknown-linux-musl";
+        let gz_name = format!("pursrt-{triple}.a.gz");
+        fs::write(dist.join(&gz_name), &gz).unwrap();
+        fs::write(dist.join(format!("{gz_name}.sha256")), format!("{}  {gz_name}\n", sha256_hex(&gz))).unwrap();
+
+        let url = format!("file://{}", dist.display());
+        let lib = fetch_runtime(&home, triple, &url).unwrap();
+        assert_eq!(fs::read(&lib).unwrap(), payload);
+
+        // Repeat call hits cache without re-downloading.
+        fs::remove_file(dist.join(&gz_name)).unwrap();
+        assert_eq!(fetch_runtime(&home, triple, &url).unwrap(), lib);
+
+        // Tampered checksum fails cleanly.
+        let home2 = temp_dir("fetch-home-bad");
+        fs::write(dist.join(&gz_name), &gz).unwrap();
+        fs::write(dist.join(format!("{gz_name}.sha256")), format!("{}  {gz_name}\n", "0".repeat(64))).unwrap();
+        assert!(fetch_runtime(&home2, triple, &url).is_err());
+        assert!(!home2.exists());
+
+        fs::remove_dir_all(&home).unwrap();
+        let _ = fs::remove_dir_all(&home2);
+        fs::remove_dir_all(&dist).unwrap();
     }
 }

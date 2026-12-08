@@ -16,6 +16,7 @@ package:
     - prelude
     - pursc-http
     - pursc-io
+    - pursc-sqlite
     - strings
     - enums
     - foldable-traversable
@@ -29,3 +30,5 @@ workspace:
       path: ../lib/pursc-http
     pursc-io:
       path: ../lib/pursc-io
+    pursc-sqlite:
+      path: ../lib/pursc-sqlite

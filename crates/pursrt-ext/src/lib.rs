@@ -8,6 +8,7 @@ mod http;
 mod io;
 mod node;
 mod path;
+mod sqlite;
 mod stream;
 mod sys;
 
@@ -43,6 +44,7 @@ pub(crate) unsafe fn dec(v: u64) { rt_dec(v) }
 
 /// A string from UTF-8 bytes; invalid sequences become U+FFFD.
 pub(crate) unsafe fn new_str(parts: &[&[u8]]) -> u64 {
+    if parts.len() == 1 { return rt_new_str(parts[0].as_ptr(), parts[0].len() as u64) }
     let b = parts.concat();
     rt_new_str(b.as_ptr(), b.len() as u64)
 }

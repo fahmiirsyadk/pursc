@@ -155,6 +155,7 @@ pub const fn imm(n: i64) -> i64 { (n << 1) | 1 }
 pub const TRUE: i64 = imm(1);
 pub const FALSE: i64 = imm(0);
 pub const UNIT: i64 = imm(0);
+pub const NULLISH: i64 = imm(i32::MIN as i64 - 1);
 pub const CLO: u16 = crate::registry::CLO as u16;
 pub const REC: u16 = crate::registry::REC as u16;
 pub const STR: u16 = crate::registry::STR as u16;

@@ -1,7 +1,7 @@
 //! Arrays: Data.Array and Data.Array.ST on the runtime's array cells (array.rs), the array instances of Foldable,
 //! Traversable, Unfoldable, FunctorWithIndex and Apply, and the ST runners that the mutable array foreigns need.
 use super::{rt, Foreign, Fx};
-use crate::corefn::Ex;
+use crate::corefn::{Alt, Binder, Body, Ex, Lit};
 use crate::ir::Op;
 
 pub const EXT: &[Foreign] = &[
@@ -81,4 +81,52 @@ pub fn shim(k: &str) -> Option<Ex> {
     let names: Vec<String> = std::iter::once("f".to_string()).chain((0..n).map(|i| format!("x{i}"))).chain(std::iter::once("u".to_string())).collect();
     let body = (0..n).fold(Ex::Var("f".into()), |g, i| Ex::App(Box::new(g), Box::new(Ex::Var(format!("x{i}")))));
     Some(names.into_iter().rev().fold(body, |b, x| Ex::Abs(x, Box::new(b))))
+}
+
+/// Replaces `Data.Foldable.foldlArray` / `foldrArray` with a tail-recursive index loop over `xs`,
+/// allowing `f` to inline and specialize at the call site without going through `rt_apply`.
+pub fn fold_array_body(f: Ex, init: Ex, xs: Ex, left: bool, n: usize) -> Ex {
+    let app = |h: Ex, x: Ex| Ex::App(Box::new(h), Box::new(x));
+    let var = |s: &str| Ex::Var(s.to_string());
+    let gbl = |s: &str| Ex::Global(s.to_string());
+    let lam = |x: &str, b: Ex| Ex::Abs(x.to_string(), Box::new(b));
+    let int = |k: i64| Ex::Lit(Lit::Int(k));
+    let go = format!("$fa_go{n}");
+    let i = format!("$fa_i{n}");
+    let acc = format!("$fa_acc{n}");
+    let len = format!("$fa_len{n}");
+    let xs_len = app(gbl("Data.Array.length"), xs.clone());
+    let elem = app(app(gbl("Data.Array.unsafeIndexImpl"), xs), var(&i));
+    let (cond, next_i, step_acc, init_i) = if left {
+        (
+            app(app(gbl("Data.Ord.lessThan<Data.Ord.ordInt>"), var(&i)), var(&len)),
+            app(app(gbl("Data.Semiring.intAdd"), var(&i)), int(1)),
+            app(app(f, var(&acc)), elem),
+            int(0),
+        )
+    } else {
+        (
+            app(app(gbl("Data.Ord.greaterThanOrEq<Data.Ord.ordInt>"), var(&i)), int(0)),
+            app(app(gbl("Data.Ring.intSub"), var(&i)), int(1)),
+            app(app(f, elem), var(&acc)),
+            app(gbl("Data.Ring.intSub"), xs_len.clone()),
+        )
+    };
+    let loop_body = Ex::Case(
+        vec![cond],
+        vec![
+            Alt { binders: vec![Binder::Lit(Lit::Bool(true))], body: Body::Plain(app(app(var(&go), next_i), step_acc)) },
+            Alt { binders: vec![Binder::Lit(Lit::Bool(false))], body: Body::Plain(var(&acc)) },
+        ],
+    );
+    let go_fn = lam(&i, lam(&acc, loop_body));
+    if left {
+        Ex::Let(
+            vec![(len, xs_len, false), (go.clone(), go_fn, true)],
+            Box::new(app(app(var(&go), init_i), init)),
+        )
+    } else {
+        let start = app(init_i, int(1));
+        Ex::Let(vec![(go.clone(), go_fn, true)], Box::new(app(app(var(&go), start), init)))
+    }
 }

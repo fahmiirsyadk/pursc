@@ -13,22 +13,38 @@ jobs:
     name: runtime (${{ matrix.target }})
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
     strategy:
       matrix:
         include:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-musl, musl: true }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, musl: true }
           - { os: macos-latest, target: aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release -p pursrt
-      - run: mkdir -p rt/${{ matrix.target }} && strip -S -o rt/${{ matrix.target }}/libpursrt.a target/release/libpursrt.a
+        with:
+          targets: ${{ matrix.target }}
+      - if: matrix.musl
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools > /dev/null
+      - run: cargo build --release -p pursrt --target ${{ matrix.target }}
+      - run: |
+          mkdir -p rt/${{ matrix.target }} rt-dist
+          strip -S -o rt/${{ matrix.target }}/libpursrt.a target/${{ matrix.target }}/release/libpursrt.a
+          gzip -9 -c rt/${{ matrix.target }}/libpursrt.a > rt-dist/pursrt-${{ matrix.target }}.a.gz
+          (cd rt-dist && shasum -a 256 pursrt-${{ matrix.target }}.a.gz > pursrt-${{ matrix.target }}.a.gz.sha256)
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-${{ matrix.target }}
           path: rt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-dist-${{ matrix.target }}
+          path: rt-dist
 
   pursc:
     name: pursc (${{ matrix.target }})
@@ -38,8 +54,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, cross: aarch64-unknown-linux-gnu }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, cross: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, cross: aarch64-unknown-linux-gnu, musl_target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, cross: x86_64-unknown-linux-gnu, musl_target: aarch64-unknown-linux-musl }
           - { os: macos-latest, target: aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
@@ -47,10 +63,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/download-artifact@v5
         with:
-          pattern: runtime-*
+          name: runtime-${{ matrix.target }}
+          path: rt-host
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: runtime-dist-*
           merge-multiple: true
-          path: rt
-      - run: PURSC_EMBED_RUNTIMES="$PWD/rt" cargo build --profile dist -p pursc
+          path: rt-dist
+      - run: PURSC_EMBED_RUNTIMES="$PWD/rt-host" cargo build --profile dist -p pursc
 
       - name: Standalone smoke test (the binary alone, outside the repo)
         run: |
@@ -69,7 +89,7 @@ jobs:
             [ -n "${PURSC_CLANG:-}" ] && echo "PURSC_CLANG=$PURSC_CLANG" >> "$GITHUB_ENV"
           fi
           cd "$dir"
-          pursc --version | tee /dev/stderr | grep -q "x86_64-unknown-linux-gnu"
+          pursc --version | tee /dev/stderr | grep -q "${{ matrix.target }}"
           pursc --help > /dev/null
           pursc init proj
           cd proj
@@ -88,7 +108,7 @@ jobs:
           pursc build
           test -x bin/HttpCheck
 
-      - name: Cross build with --target
+      - name: Cross build with --target (on-demand download + musl static)
         if: matrix.cross
         run: |
           case ${{ matrix.cross }} in
@@ -96,13 +116,16 @@ jobs:
             x86_64-*) pkg=gcc-x86-64-linux-gnu cc=x86_64-linux-gnu-gcc arch=x86-64 ;;
           esac
           sudo apt-get update -q
-          sudo apt-get install -y -q $pkg > /dev/null
+          sudo apt-get install -y -q $pkg musl-tools > /dev/null
           export PATH="$RUNNER_TEMP/standalone/bin:$PATH" PURSC_HOME="$RUNNER_TEMP/standalone/home"
+          export PURSC_RELEASE_URL="file://$GITHUB_WORKSPACE/rt-dist"
           cd "$RUNNER_TEMP/standalone/proj"
           CC=$cc pursc build --target ${{ matrix.cross }}
           file bin/${{ matrix.cross }}/Main | tee /dev/stderr | grep -q "$arch"
           CC=$cc pursc build --release --target ${{ matrix.cross }}
           file bin/${{ matrix.cross }}/Main | tee /dev/stderr | grep -q "$arch"
+          CC=musl-gcc pursc build --target ${{ matrix.musl_target }}
+          file bin/${{ matrix.musl_target }}/Main | tee /dev/stderr | grep -q "statically linked"
 
       - name: Package
         run: |
@@ -123,6 +146,11 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           pattern: pursc-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: runtime-dist-*
           merge-multiple: true
           path: dist
       - run: cp scripts/install.sh dist/install.sh

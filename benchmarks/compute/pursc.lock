@@ -149,7 +149,7 @@
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
     },
     "pursc-io": {
-      "version": "0.1.0+26b62a07acb5",
+      "version": "0.1.1+26b62a07acb5",
       "sha256": "26b62a07acb5a256102cf59329a1eca545848ce7e603fda4fa86437743b199d8"
     },
     "refs": {
