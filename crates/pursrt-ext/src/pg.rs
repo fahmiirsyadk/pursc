@@ -2,7 +2,7 @@
 use super::*;
 use crate::buffer::int_of;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::error::Error;
 use std::future::Future;
 use std::io;
@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms};
@@ -20,7 +21,7 @@ use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::task::spawn_local;
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
 use tokio_postgres::types::{private::BytesMut, FromSql, IsNull, ToSql, Type};
-use tokio_postgres::{Client, Config, Row};
+use tokio_postgres::{Client, Config, Row, Statement};
 use tokio_rustls::TlsConnector;
 use uuid::Uuid;
 
@@ -269,28 +270,85 @@ fn decode_col(row: &Row, idx: usize) -> Result<PgVal, String> {
     }
 }
 
+/// When idle connections leave the pool, and how many prepared statements each keeps. A zero duration never expires.
+struct Limits {
+    idle_timeout: Duration,
+    max_lifetime: Duration,
+    statements: usize,
+}
+
+/// A connection idle for this long is pinged before reuse, so one a server or proxy dropped is replaced.
+const PING_AFTER: Duration = Duration::from_secs(1);
+
+struct PgConn {
+    client: Client,
+    born: Instant,
+    used: Cell<Instant>,
+    statements: RefCell<HashMap<String, Statement>>,
+}
+
+impl PgConn {
+    fn expired(&self, l: &Limits) -> bool {
+        let over = |since: Instant, d: Duration| !d.is_zero() && since.elapsed() >= d;
+        self.client.is_closed() || over(self.born, l.max_lifetime) || over(self.used.get(), l.idle_timeout)
+    }
+}
+
 struct PgPool {
     cfg: Config,
     tls: PgTls,
+    limits: Limits,
     sem: Arc<Semaphore>,
-    idle: RefCell<VecDeque<Client>>,
+    idle: RefCell<VecDeque<PgConn>>,
     closed: Cell<bool>,
 }
 
 struct CheckedOut {
     pool: Rc<PgPool>,
-    client: Option<Client>,
+    conn: Option<PgConn>,
     _permit: OwnedSemaphorePermit,
 }
 
 impl CheckedOut {
-    fn client(&self) -> &Client { self.client.as_ref().expect("checked out pg client") }
+    fn conn(&self) -> &PgConn { self.conn.as_ref().expect("checked out pg connection") }
+
+    fn client(&self) -> &Client { &self.conn().client }
+
+    /// The prepared statement for `sql`, from this connection's cache when it was prepared before.
+    async fn statement(&self, sql: &str) -> Result<Statement, String> {
+        let cache = &self.conn().statements;
+        if let Some(st) = cache.borrow().get(sql) {
+            return Ok(st.clone());
+        }
+        let st = self.client().prepare(sql).await.map_err(pg_err)?;
+        let max = self.pool.limits.statements;
+        if max > 0 {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= max {
+                cache.clear();
+            }
+            cache.insert(sql.to_string(), st.clone());
+        }
+        Ok(st)
+    }
+
+    /// Runs `sql` as a cached prepared statement; a failure evicts it, so a plan a schema change invalidated is
+    /// prepared again on the next call.
+    async fn run<T>(&self, sql: &str, params: &[PgVal], f: impl AsyncFnOnce(&Client, &Statement, &[&(dyn ToSql + Sync)]) -> Result<T, tokio_postgres::Error>) -> Result<T, String> {
+        let st = self.statement(sql).await?;
+        let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
+        f(self.client(), &st, &refs).await.map_err(|e| {
+            self.conn().statements.borrow_mut().remove(sql);
+            pg_err(e)
+        })
+    }
 }
 
 impl Drop for CheckedOut {
     fn drop(&mut self) {
-        if let Some(c) = self.client.take() {
-            if !self.pool.closed.get() && !c.is_closed() {
+        if let Some(c) = self.conn.take() {
+            c.used.set(Instant::now());
+            if !self.pool.closed.get() && !c.expired(&self.pool.limits) {
                 self.pool.idle.borrow_mut().push_back(c);
             }
         }
@@ -298,48 +356,74 @@ impl Drop for CheckedOut {
 }
 
 impl PgPool {
-    fn new(connstr: &str, max_size: usize) -> Result<Rc<Self>, String> {
+    fn new(connstr: &str, max_size: usize, limits: Limits) -> Result<Rc<Self>, String> {
         let (cfg, tls) = pg_config(connstr)?;
-        Ok(Rc::new(PgPool {
+        let pool = Rc::new(PgPool {
             cfg,
             tls,
+            limits,
             sem: Arc::new(Semaphore::new(max_size.max(1))),
             idle: RefCell::new(VecDeque::new()),
             closed: Cell::new(false),
-        }))
+        });
+        let every = [pool.limits.idle_timeout, pool.limits.max_lifetime].into_iter().filter(|d| !d.is_zero()).min();
+        if let Some(every) = every {
+            let weak = Rc::downgrade(&pool);
+            spawn_local(async move {
+                loop {
+                    tokio::time::sleep(every / 2).await;
+                    match weak.upgrade() {
+                        Some(p) if !p.closed.get() => p.idle.borrow_mut().retain(|c| !c.expired(&p.limits)),
+                        _ => break,
+                    }
+                }
+            });
+        }
+        Ok(pool)
     }
 
-    async fn open_client(&self) -> Result<Client, String> {
+    async fn open(&self) -> Result<PgConn, String> {
         let (client, conn) = self.cfg.connect(self.tls.clone()).await.map_err(pg_err)?;
         spawn_local(async move { let _ = conn.await; });
-        Ok(client)
+        let now = Instant::now();
+        Ok(PgConn { client, born: now, used: Cell::new(now), statements: RefCell::new(HashMap::new()) })
     }
 
+    /// An idle connection that is still alive, else a new one.
     async fn checkout(pool: &Rc<Self>) -> Result<CheckedOut, String> {
-        if pool.closed.get() {
-            return Err("PG: pool is closed".to_string());
-        }
+        let closed = || if pool.closed.get() { Err("PG: pool is closed".to_string()) } else { Ok(()) };
+        closed()?;
         let permit = pool.sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
-        if pool.closed.get() {
-            return Err("PG: pool is closed".to_string());
-        }
-        let cached = {
-            let mut idle = pool.idle.borrow_mut();
-            let mut found = None;
-            while let Some(c) = idle.pop_back() {
-                if !c.is_closed() {
-                    found = Some(c);
-                    break;
-                }
+        closed()?;
+        let conn = loop {
+            let Some(c) = pool.idle.borrow_mut().pop_back() else { break pool.open().await? };
+            if c.expired(&pool.limits) || c.used.get().elapsed() >= PING_AFTER && c.client.simple_query("").await.is_err() {
+                continue;
             }
-            found
+            break c;
         };
-        let client = match cached {
-            Some(c) => c,
-            None => pool.open_client().await?,
-        };
-        Ok(CheckedOut { pool: pool.clone(), client: Some(client), _permit: permit })
+        Ok(CheckedOut { pool: pool.clone(), conn: Some(conn), _permit: permit })
     }
+}
+
+/// A connection for one call: a `Conn` handle's own, or one checked out of a pool until the call ends.
+enum Lease {
+    Held(&'static CheckedOut),
+    Taken(CheckedOut),
+}
+
+impl std::ops::Deref for Lease {
+    type Target = CheckedOut;
+    fn deref(&self) -> &CheckedOut {
+        match self {
+            Lease::Held(c) => c,
+            Lease::Taken(c) => c,
+        }
+    }
+}
+
+async unsafe fn lease(id: i64, is_conn: bool) -> Result<Lease, String> {
+    Ok(if is_conn { Lease::Held(get_conn(id)?) } else { Lease::Taken(PgPool::checkout(&get_pool(id)?).await?) })
 }
 
 static mut POOLS: BTreeMap<i64, Rc<PgPool>> = BTreeMap::new();
@@ -455,24 +539,13 @@ unsafe fn encode_rows(ctors: &[Own; 5], rows: Vec<Vec<PgVal>>) -> u64 {
     own_arr(out).into_raw()
 }
 
-async fn run_exec(client: &Client, sql: &str, params: &[PgVal]) -> Result<i64, String> {
-    let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-    let n = client.execute(sql, &refs).await.map_err(pg_err)?;
-    Ok(n as i64)
+async fn run_exec(c: &CheckedOut, sql: &str, params: &[PgVal]) -> Result<i64, String> {
+    c.run(sql, params, async |client, st, ps| client.execute(st, ps).await).await.map(|n| n as i64)
 }
 
-async fn run_query(client: &Client, sql: &str, params: &[PgVal]) -> Result<Vec<Vec<PgVal>>, String> {
-    let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-    let rows = client.query(sql, &refs).await.map_err(pg_err)?;
-    let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
-        let mut cols = Vec::with_capacity(r.len());
-        for i in 0..r.len() {
-            cols.push(decode_col(&r, i)?);
-        }
-        out.push(cols);
-    }
-    Ok(out)
+async fn run_query(c: &CheckedOut, sql: &str, params: &[PgVal]) -> Result<Vec<Vec<PgVal>>, String> {
+    let rows = c.run(sql, params, async |client, st, ps| client.query(st, ps).await).await?;
+    rows.iter().map(|r| (0..r.len()).map(|i| decode_col(r, i)).collect()).collect()
 }
 
 #[no_mangle]
@@ -486,22 +559,24 @@ pub unsafe extern "C-unwind" fn rt_pg_param(kind: u64, val: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_pg_connect(max_size: u64, connstr: u64, ok: u64, err: u64) -> u64 {
-    effect(pg_connect_code, &[max_size, connstr, ok, err])
+pub unsafe extern "C-unwind" fn rt_pg_connect(max_size: u64, idle_timeout: u64, max_lifetime: u64, statements: u64, connstr: u64, ok: u64, err: u64) -> u64 {
+    effect(pg_connect_code, &[max_size, idle_timeout, max_lifetime, statements, connstr, ok, err])
 }
 
 extern "C-unwind" fn pg_connect_code(f: u64, _: u64) -> u64 {
     unsafe {
-        let max_size = int_of(cap(f, 0)).max(1) as usize;
-        let connstr = text(cap(f, 1));
-        let (ok, err) = (Own::share(cap(f, 2)), Own::share(cap(f, 3)));
+        let n = |i| int_of(cap(f, i)).max(0) as u64;
+        let limits = Limits { idle_timeout: Duration::from_secs(n(1)), max_lifetime: Duration::from_secs(n(2)), statements: n(3) as usize };
+        let max_size = n(0) as usize;
+        let connstr = text(cap(f, 4));
+        let (ok, err) = (Own::share(cap(f, 5)), Own::share(cap(f, 6)));
         spawn_pg(
             ok,
             err,
             async move {
-                let pool = PgPool::new(&connstr, max_size)?;
-                let client = pool.open_client().await?;
-                pool.idle.borrow_mut().push_back(client);
+                let pool = PgPool::new(&connstr, max_size, limits)?;
+                let conn = pool.open().await?;
+                pool.idle.borrow_mut().push_back(conn);
                 Ok(pool)
             },
             |pool| {
@@ -548,13 +623,7 @@ unsafe fn spawn_exec(f: u64, is_conn: bool) -> u64 {
         ok,
         err,
         async move {
-            if is_conn {
-                run_exec(get_conn(id)?.client(), &sql, &params).await
-            } else {
-                let pool = get_pool(id)?;
-                let conn = PgPool::checkout(&pool).await?;
-                run_exec(conn.client(), &sql, &params).await
-            }
+            run_exec(&*lease(id, is_conn).await?, &sql, &params).await
         },
         |n| imm(n as i32 as i64),
     )
@@ -570,13 +639,7 @@ unsafe fn spawn_query(f: u64, is_conn: bool) -> u64 {
         ok,
         err,
         async move {
-            if is_conn {
-                run_query(get_conn(id)?.client(), &sql, &params).await
-            } else {
-                let pool = get_pool(id)?;
-                let conn = PgPool::checkout(&pool).await?;
-                run_query(conn.client(), &sql, &params).await
-            }
+            run_query(&*lease(id, is_conn).await?, &sql, &params).await
         },
         move |rows| encode_rows(&ctors, rows),
     )

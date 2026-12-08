@@ -203,8 +203,8 @@
       "sha256": "07809c196fd52aad878ac211a88780b628a426c392476b288ed650d1038c340f"
     },
     "pursc-pg": {
-      "version": "0.1.3+37c9cf042115",
-      "sha256": "37c9cf042115450bb622623175d8da46acc99d5297f74b0df699dd4d4f6edb66"
+      "version": "0.1.3+7d2c7e2833b2",
+      "sha256": "7d2c7e2833b2f3feed3780a29c476f2e715662318a61bcf4791038b4cb107f1a"
     },
     "pursc-sqlite": {
       "version": "0.1.3+2528a16a2930",

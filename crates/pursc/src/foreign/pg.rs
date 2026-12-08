@@ -3,7 +3,7 @@ use super::{rt, Foreign};
 
 pub const EXT: &[Foreign] = &[
     rt("Pursc.PG.mkParamImpl", "rt_pg_param", 2),
-    rt("Pursc.PG.connectFx", "rt_pg_connect", 4),
+    rt("Pursc.PG.connectFx", "rt_pg_connect", 7),
     rt("Pursc.PG.closeFx", "rt_pg_close", 3),
     rt("Pursc.PG.execFx", "rt_pg_exec", 5),
     rt("Pursc.PG.execBatchFx", "rt_pg_exec_batch", 4),

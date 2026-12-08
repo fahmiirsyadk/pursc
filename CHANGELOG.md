@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.63: production Postgres pool
+
+- **Pool limits (`Pursc.PG.connectWith`, `crates/pursrt-ext/src/pg.rs`):** `PoolOptions { max, idleTimeout, maxLifetime, statementCache }` (`poolDefaults`: 10, 30 s, 30 min, 256; `connect` and `connectPool` use them). Idle connections close after `idleTimeout` and every connection after `maxLifetime`, retired by a timer that does not keep the program alive; one idle for over a second is pinged before reuse and replaced if a server or proxy dropped it.
+- **Prepared-statement cache:** each connection keeps its prepared statements by SQL text, so a repeated query skips the prepare round trip; a statement whose run fails is evicted and prepared again (a schema change invalidates it). `statementCache: 0` turns it off for proxies that cannot keep prepared statements. Pool and `Conn` calls share one path (`Lease`). On Node.js the options map to `pg`'s `idleTimeoutMillis` and `maxLifetimeSeconds`.
+- **`scripts/pg-test.sh`:** terminates the pool's backends mid-run and the next request must still succeed.
+
 ## 4.62: static files, single-binary deploys and typed endpoints (`Pursc.HTTP.Static`, `pursc build --embed`, `Pursc.HTTP.Api`)
 
 - **`Pursc.HTTP.Static` (`lib/pursc-http`, `crates/pursrt-ext/src/assets.rs`):** `static dir` and `spa dir` are `Middleware`s: GET/HEAD requests naming a file under `dir` get it (binary-safe, content type from the extension table now shared with `pursc serve` in `crates/mime.rs`, a directory's `index.html`), with an ETag that revalidates to 304 (`Cache-Control: no-cache`, or `public, max-age=31536000, immutable` for content-hashed names such as `app-3f9a1c2b.js`); percent-decoded paths that would leave `dir` and every other request go to the next handler. `spa` also answers page requests (`Accept: text/html`) for extensionless paths with `index.html`, so client routes load the app while API calls still reach the routes. Node fallback in `Static.js`.

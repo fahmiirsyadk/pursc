@@ -2,7 +2,7 @@
 # pursc-pg through ProdApi (--checked) against PostgreSQL 16 that only accepts TLS with scram-sha-256. CRUD runs over
 # sslmode=verify-full with a private CA and channel_binding=require; sslmode=require must connect without a CA;
 # a host-name mismatch under verify-full, an unknown CA under verify-ca and sslmode=disable must fail. Every run
-# must exit by itself with 0 live cells. Needs: cargo, cc, curl, docker and openssl.
+# must exit by itself with 0 live cells, and the pool must replace connections the server drops. Needs: cargo, cc, curl, docker and openssl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release -q
@@ -45,7 +45,7 @@ done_ok() { # label
 }
 db=postgres://postgres:postgres@
 
-serve 5 "${db}localhost:55432/postgres?sslmode=verify-full&sslrootcert=$certs/ca.crt&channel_binding=require"
+serve 6 "${db}localhost:55432/postgres?sslmode=verify-full&sslrootcert=$certs/ca.crt&channel_binding=require"
 created=$(api POST /items -d hello)
 [[ $created =~ ^\{\"id\":([0-9]+),.*\"body\":\"hello\"\}\ 201$ ]] || fail "POST /items: $created"
 id=${BASH_REMATCH[1]}
@@ -55,6 +55,8 @@ id=${BASH_REMATCH[1]}
 ssl=$(docker exec pursc-pg-test psql -U postgres -tAc "SELECT bool_and(ssl) FROM pg_stat_ssl JOIN pg_stat_activity USING (pid) WHERE backend_type = 'client backend' AND client_addr IS NOT NULL")
 [ "$ssl" = t ] || fail "pool connections are not encrypted: $ssl"
 [ "$(api GET /items)" = '[] 200' ] || fail "GET /items after DELETE"
+docker exec pursc-pg-test psql -U postgres -tAc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()" > /dev/null
+[ "$(api GET /items)" = '[] 200' ] || fail "GET /items after the server dropped the pool's connections"
 done_ok "verify-full with channel binding: CRUD"
 
 for c in "127.0.0.1:55432/postgres?sslmode=require 200" \

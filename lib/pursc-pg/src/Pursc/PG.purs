@@ -19,8 +19,11 @@ module Pursc.PG
   , asInt
   , asNum
   , asText
+  , PoolOptions
+  , poolDefaults
   , connect
   , connectPool
+  , connectWith
   , close
   , withPool
   , exec
@@ -128,7 +131,7 @@ type AsyncCb a = (a -> Effect Unit) -> (String -> Effect Unit) -> Effect (Effect
 affCall :: forall a. AsyncCb a -> Aff a
 affCall fx = makeAff \k -> effectCanceler <$> fx (k <<< Right) (k <<< Left <<< error)
 
-foreign import connectFx :: Int -> String -> AsyncCb Pool
+foreign import connectFx :: Int -> Int -> Int -> Int -> String -> AsyncCb Pool
 foreign import closeFx :: Pool -> AsyncCb Unit
 foreign import execFx :: Pool -> String -> Array Param -> AsyncCb Int
 foreign import execBatchFx :: Pool -> String -> AsyncCb Unit
@@ -138,12 +141,25 @@ foreign import releaseFx :: Conn -> AsyncCb Unit
 foreign import connExecFx :: Conn -> String -> Array Param -> AsyncCb Int
 foreign import connQueryFx :: Value -> (Boolean -> Value) -> (Int -> Value) -> (Number -> Value) -> (String -> Value) -> Conn -> String -> Array Param -> AsyncCb (Array (Array Value))
 
--- | Connects a pool with the default maximum of 10 concurrent connections.
+-- | How a pool manages its connections. `max` bounds concurrent connections. An idle connection closes after
+-- | `idleTimeout` seconds and any after `maxLifetime` seconds (0 for never), so connections a server or proxy
+-- | would drop are retired first; one idle for over a second is also pinged before reuse and replaced if dead.
+-- | Each connection keeps its last `statementCache` prepared statements, saving a round trip per repeated
+-- | query (0 prepares each call, for proxies that cannot keep prepared statements).
+type PoolOptions = { max :: Int, idleTimeout :: Int, maxLifetime :: Int, statementCache :: Int }
+
+poolDefaults :: PoolOptions
+poolDefaults = { max: 10, idleTimeout: 30, maxLifetime: 1800, statementCache: 256 }
+
+connectWith :: PoolOptions -> String -> Aff Pool
+connectWith o url = affCall (connectFx o.max o.idleTimeout o.maxLifetime o.statementCache url)
+
+-- | Connects a pool with `poolDefaults`.
 connect :: String -> Aff Pool
-connect = connectPool 10
+connect = connectWith poolDefaults
 
 connectPool :: Int -> String -> Aff Pool
-connectPool maxSize url = affCall (connectFx maxSize url)
+connectPool max = connectWith poolDefaults { max = max }
 
 close :: Pool -> Aff Unit
 close pool = affCall (closeFx pool)
