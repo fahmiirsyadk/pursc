@@ -10,6 +10,7 @@ mod http;
 mod io;
 mod node;
 mod path;
+mod pg;
 mod sqlite;
 mod stream;
 mod sys;

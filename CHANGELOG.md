@@ -7,6 +7,17 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.57: bundled native PostgreSQL (`pursc-pg`)
+
+- **Built-in `pursc-pg` (`lib/pursc-pg/`, `crates/pursrt-ext/src/pg.rs`, `crates/pursc/src/{foreign/pg.rs,pkg/builtin.rs}`):** Added asynchronous PostgreSQL client & connection pooling over `tokio-postgres` (`pg` ESM fallback on Node.js) with `connect`, `connectPool`, `close`, `withPool`, `exec`, `execBatch`, `query`, `queryOne`, `withTransaction`, `connExec`, `connQuery`, `connQueryOne`, `Param`/`ToParam`, and `Value` (`Null`, `BoolVal`, `IntVal`, `NumVal`, `TextVal`, including binary `UUID`/`JSONB` support).
+- **Verification (`pursc-pg` + PostgreSQL 16 under `--checked`):** Verified `withPool`, `execBatch`, `exec`, `queryOne`, committed & rolled-back `withTransaction`, concurrent `parSequence` queries, and SQL error handling (`live at exit=0`).
+
+## 4.56: production `pursc-http` hardening and `Pursc.HTTP.Middleware`
+
+- **Graceful shutdown, native TLS, and timeouts (`crates/pursrt-ext/src/http.rs`):** Added async `SIGINT`/`SIGTERM` draining (forwarding to worker PIDs and calling `graceful_shutdown` until in-flight requests finish or `PURSC_SHUTDOWN_TIMEOUT_MS` elapses), native HTTPS/TLS via `rustls` + `tokio-rustls` + `rustls-pemfile` (`PURSC_TLS_CERT` / `PURSC_TLS_KEY`), and configurable `PURSC_HEADER_TIMEOUT_MS`, `PURSC_REQUEST_TIMEOUT_MS` (`408`/`504` responses), and `PURSC_SHUTDOWN_TIMEOUT_MS`.
+- **Composable middleware (`lib/pursc-http/src/Pursc/HTTP/Middleware.purs`, `crates/pursc/src/pkg/builtin.rs`, `examples/src/RouteTests.purs`):** Added `Middleware`, `ResponseMiddleware`, `CorsConfig`, `defaultCors`, `findHeader`, `bearerToken`, `withAff`, `requireBearer`, `corsPreflight`, `logRequests`, `withResponseHeaders`, `withCors`, `withAuth`, and `withLogging`.
+- **Verification:** `RouteTests` passed 4/4 modes matching Node.js (`live at exit=0`); live `--checked` server tests verified in-flight `SIGTERM` draining (`200`), HTTPS (`curl -sk`, `"Hello, TLS!"`), and `504` request timeout (`live at exit=0`).
+
 ## 4.55: multi-part string append fusion, inline empty check, and `SplitMask`
 
 - **Multi-part string append fusion (`crates/pursc/src/{ir.rs,opt.rs,rc.rs,codegen.rs,llvm.rs}`, `crates/pursrt/src/string.rs`):** Added `Op::SAppend3` / `rt_str_append3` backed by shared `append_slices`, and `fuse_sappend3` in `opt.rs` to fuse both left- and right-associative (`infixr 5 <>`) chains `a <> b <> c` into one allocation/extension.

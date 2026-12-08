@@ -15,9 +15,13 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 ring = "0.17"
 rusqlite = { version = "0.38", default-features = false, features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
 socket2 = "0.6"
 subtle = "2.6"
-tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time", "io-util"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time", "io-util", "signal"] }
+tokio-postgres = "0.7"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 uuid = { version = "1", features = ["v3", "v4", "v5"] }

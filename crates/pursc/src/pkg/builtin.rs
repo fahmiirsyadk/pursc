@@ -18,8 +18,9 @@ macro_rules! package {
 
 const PACKAGES: &[Builtin] = &[
     package!("pursc-crypto", "spago.yaml", "src/Pursc/Crypto.purs", "src/Pursc/Crypto.js"),
-    package!("pursc-http", "spago.yaml", "src/Pursc/HTTP.purs", "src/Pursc/HTTP.js", "src/Pursc/HTTP/Routes.purs"),
+    package!("pursc-http", "spago.yaml", "src/Pursc/HTTP.purs", "src/Pursc/HTTP.js", "src/Pursc/HTTP/Routes.purs", "src/Pursc/HTTP/Middleware.purs"),
     package!("pursc-io", "spago.yaml", "src/Pursc/IO.purs", "src/Pursc/IO.js"),
+    package!("pursc-pg", "spago.yaml", "src/Pursc/PG.purs", "src/Pursc/PG.js"),
     package!("pursc-sqlite", "spago.yaml", "src/Pursc/SQLite.purs", "src/Pursc/SQLite.js"),
 ];
 
@@ -73,6 +74,9 @@ mod tests {
         let http = get("pursc-http").unwrap();
         assert!(http.dependencies().contains(&"aff".to_string()));
         assert!(http.version().starts_with(env!("CARGO_PKG_VERSION")));
+        let pg = get("pursc-pg").unwrap();
+        assert!(pg.dependencies().contains(&"aff".to_string()));
+        assert!(pg.dependencies().contains(&"arrays".to_string()));
         let sqlite = get("pursc-sqlite").unwrap();
         assert!(sqlite.dependencies().contains(&"effect".to_string()));
         assert!(sqlite.dependencies().contains(&"arrays".to_string()));

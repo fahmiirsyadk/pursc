@@ -4,7 +4,7 @@ Compile PureScript straight to fast, tiny native binaries — no Node.js, no `sp
 
 - **Fast & lightweight:** `--release` (LLVM `-O3`) builds small executables (~1.4 MB HTTP server) with predictable p99 latency and low memory.
 - **Standalone CLI:** Manages `purs`, resolves registry package sets (`pursc.lock`), and builds projects with one binary.
-- **Batteries included:** Typed HTTP routing, SSE & WebSockets (`pursc-http`), async file & TCP I/O (`pursc-io`), bundled SQLite (`pursc-sqlite`), SHA-256/HMAC/CSPRNG (`pursc-crypto`), `Aff`/`ParAff`, JSON, regex, and `Node.*` stdlib.
+- **Batteries included:** Typed HTTP routing, middleware, HTTPS/TLS & WebSockets (`pursc-http`), async file & TCP I/O (`pursc-io`), async PostgreSQL (`pursc-pg`), bundled SQLite (`pursc-sqlite`), SHA-256/HMAC/CSPRNG (`pursc-crypto`), `Aff`/`ParAff`, JSON, regex, and `Node.*` stdlib.
 - **Cross-platform:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`), `--target` cross-compilation, PureScript error stack traces, and C FFI.
 
 ## Quick Start

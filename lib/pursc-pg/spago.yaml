@@ -1,0 +1,13 @@
+package:
+  name: pursc-pg
+  dependencies:
+    - aff
+    - arrays
+    - effect
+    - either
+    - exceptions
+    - maybe
+    - prelude
+workspace:
+  packageSet:
+    registry: 77.10.1

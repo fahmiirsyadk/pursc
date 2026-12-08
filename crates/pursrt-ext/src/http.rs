@@ -14,21 +14,25 @@ use hyper::header::{CONNECTION, HOST};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use socket2::{Domain, Socket, Type};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
-use std::io;
+use std::io::{self, BufReader};
 use std::net::{SocketAddr, TcpListener as StdListener};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::thread;
-use tokio::net::{TcpListener, TcpStream};
-use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
+use std::thread;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{oneshot, Notify};
 use tokio::task::spawn_local;
+use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::{Role, WebSocketConfig}, Message};
 use tokio_tungstenite::WebSocketStream;
 
@@ -85,9 +89,49 @@ struct Outbox<T> {
 
 struct Overflow;
 
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(default)
+}
+
+fn env_timeout_ms(name: &str, default_ms: u64) -> Option<Duration> {
+    let ms = env_u64(name, default_ms);
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+fn build_tls(cert_path: &str, key_path: &str) -> Result<TlsAcceptor, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let cert_file = std::fs::File::open(cert_path).map_err(|e| format!("serve: cannot read PURSC_TLS_CERT '{cert_path}': {e}"))?;
+    let key_file = std::fs::File::open(key_path).map_err(|e| format!("serve: cannot read PURSC_TLS_KEY '{key_path}': {e}"))?;
+    let certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(cert_file))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("serve: invalid TLS certificate '{cert_path}': {e}"))?;
+    if certs.is_empty() {
+        return Err(format!("serve: no certificates found in '{cert_path}'"));
+    }
+    let key = rustls_pemfile::private_key(&mut BufReader::new(key_file))
+        .map_err(|e| format!("serve: invalid TLS private key '{key_path}': {e}"))?
+        .ok_or_else(|| format!("serve: no private key found in '{key_path}'"))?;
+    let cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| format!("serve: TLS config error: {e}"))?;
+    Ok(TlsAcceptor::from(Arc::new(cfg)))
+}
+
+fn load_tls() -> Option<TlsAcceptor> {
+    match (std::env::var("PURSC_TLS_CERT").ok(), std::env::var("PURSC_TLS_KEY").ok()) {
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => crate::throw("serve: set both PURSC_TLS_CERT and PURSC_TLS_KEY"),
+        (Some(c), Some(k)) => match build_tls(&c, &k) {
+            Ok(acc) => Some(acc),
+            Err(e) => crate::throw(&e),
+        },
+    }
+}
+
 fn send_buffer() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| std::env::var("PURSC_SEND_BUFFER").ok().and_then(|n| n.parse().ok()).unwrap_or(4 * 1024 * 1024))
+    *CAP.get_or_init(|| env_u64("PURSC_SEND_BUFFER", 4 * 1024 * 1024) as usize)
 }
 
 impl<T> Outbox<T> {
@@ -173,8 +217,14 @@ struct Server {
     open: Cell<usize>,
     max: u64,
     max_body: usize,
+    header_timeout: Option<Duration>,
+    request_timeout: Option<Duration>,
+    shutdown_timeout: Duration,
+    draining: Cell<bool>,
+    drain: Notify,
     stop: Notify,
     asynchronous: bool,
+    forward_kids: bool,
 }
 
 #[no_mangle]
@@ -209,9 +259,7 @@ extern "C-unwind" fn serve_reply_code(f: u64, _: u64) -> u64 {
 unsafe fn serve(f: u64, asynchronous: bool) {
     let port = (cap(f, 0) as i64 >> 1) as u16;
     let host: std::net::IpAddr = std::env::var("PURSC_HOST").ok().and_then(|s| s.parse().ok()).unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-    let max = std::env::var("PURSC_MAX_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(u64::MAX);
-    let max_body = std::env::var("PURSC_MAX_BODY").ok().and_then(|n| n.parse().ok()).unwrap_or(10 * 1024 * 1024);
-    let server = Rc::new(Server { handler: cap(f, 1), served: Cell::new(0), open: Cell::new(0), max, max_body, stop: Notify::new(), asynchronous });
+    let tls = load_tls();
     let n = workers();
     if n > 1 && started() {
         eprintln!("[pursc] start async work after serve, not before: workers fork from the program's thread");
@@ -235,8 +283,23 @@ unsafe fn serve(f: u64, asynchronous: bool) {
     listeners.clear();
     if me > 0 { become_worker(parent) }
     if n > 1 { rt_trace_after_fork(me as u64); }
-    let watcher = (me == 0 && n > 1).then(|| { stop_on_signal(); thread::spawn(move || watch(n - 1)) });
-    run(server, mine);
+    let watcher = (me == 0 && n > 1).then(|| thread::spawn(move || watch(n - 1)));
+    let server = Rc::new(Server {
+        handler: cap(f, 1),
+        served: Cell::new(0),
+        open: Cell::new(0),
+        max: env_u64("PURSC_MAX_REQUESTS", u64::MAX),
+        max_body: env_u64("PURSC_MAX_BODY", 10 * 1024 * 1024) as usize,
+        header_timeout: env_timeout_ms("PURSC_HEADER_TIMEOUT_MS", 10_000),
+        request_timeout: env_timeout_ms("PURSC_REQUEST_TIMEOUT_MS", 30_000),
+        shutdown_timeout: Duration::from_millis(env_u64("PURSC_SHUTDOWN_TIMEOUT_MS", 10_000)),
+        draining: Cell::new(false),
+        drain: Notify::new(),
+        stop: Notify::new(),
+        asynchronous,
+        forward_kids: me == 0 && n > 1,
+    });
+    run(server, mine, tls);
     if me > 0 { rt_report_stats(); std::process::exit(0) }
     if let Some(w) = watcher { let _ = w.join(); }
 }
@@ -270,18 +333,6 @@ unsafe fn become_worker(parent: i32) {
     rt_stats_from_here();
 }
 
-fn stop_on_signal() {
-    for sig in [libc::SIGINT, libc::SIGTERM] { unsafe { libc::signal(sig, on_signal as *const () as libc::sighandler_t) }; }
-}
-
-/// Forwards the signal to the workers, waits for them, and exits. Only async-signal-safe calls are made.
-extern "C-unwind" fn on_signal(sig: libc::c_int) {
-    STOPPING.store(true, Ordering::SeqCst);
-    for k in &KIDS { let p = k.load(Ordering::SeqCst); if p > 0 { unsafe { libc::kill(p, sig) }; } }
-    for k in &KIDS { let p = k.load(Ordering::SeqCst); if p > 0 { unsafe { libc::waitpid(p, std::ptr::null_mut(), 0) }; } }
-    unsafe { libc::_exit(128 + sig) }
-}
-
 /// Reaps the workers as they exit. A worker that exits with status 0 has answered its requests. Any other exit
 /// outside a shutdown is logged, and it stops the server with status 1, since the other workers die with it.
 fn watch(workers: usize) {
@@ -300,43 +351,109 @@ fn watch(workers: usize) {
 impl Server {
     fn close_one(&self) {
         self.open.set(self.open.get() - 1);
-        if self.served.get() >= self.max && self.open.get() == 0 { self.stop.notify_one() }
-    }
-}
-
-fn run(server: Rc<Server>, listener: StdListener) { block_on(accept(listener, server)) }
-
-async fn accept(listener: StdListener, server: Rc<Server>) {
-    let listener = TcpListener::from_std(listener).expect("listening");
-    loop {
-        tokio::select! {
-            conn = listener.accept() => {
-                let Ok((stream, _)) = conn else { continue };
-                let _ = stream.set_nodelay(true);
-                let server = server.clone();
-                server.open.set(server.open.get() + 1);
-                spawn_local(async move {
-                    let abort = Rc::new(Notify::new());
-                    let conn = http1::Builder::new().serve_connection(TokioIo::new(stream), service_fn(|req| request(server.clone(), abort.clone(), req))).with_upgrades();
-                    tokio::select! {
-                        _ = conn => {}
-                        _ = abort.notified() => {}
-                    }
-                    server.close_one();
-                });
-            }
-            _ = server.stop.notified() => return,
+        if self.open.get() == 0 && (self.served.get() >= self.max || self.draining.get()) {
+            self.stop.notify_one();
         }
     }
 }
 
-/// Reads the body (capped at `server.max_body`), then answers. The request that reaches `max` closes its connection.
+fn run(server: Rc<Server>, listener: StdListener, tls: Option<TlsAcceptor>) {
+    block_on(accept(listener, server, tls))
+}
+
+async fn serve_io<I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(io: I, server: Rc<Server>) {
+    let abort = Rc::new(Notify::new());
+    let mut builder = http1::Builder::new();
+    if let Some(d) = server.header_timeout {
+        builder.timer(TokioTimer::new()).header_read_timeout(d);
+    }
+    let conn = builder.serve_connection(TokioIo::new(io), service_fn(|req| request(server.clone(), abort.clone(), req))).with_upgrades();
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = &mut conn => {}
+        _ = abort.notified() => {}
+        _ = server.drain.notified() => {
+            conn.as_mut().graceful_shutdown();
+            tokio::select! {
+                _ = &mut conn => {}
+                _ = abort.notified() => {}
+            }
+        }
+    }
+    server.close_one();
+}
+
+async fn wait_sig(sig: &mut Option<tokio::signal::unix::Signal>) {
+    match sig {
+        Some(s) => { s.recv().await; }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+async fn accept(listener: StdListener, server: Rc<Server>, tls: Option<TlsAcceptor>) {
+    let listener = TcpListener::from_std(listener).expect("listening");
+    let mut sigint = signal(SignalKind::interrupt()).ok();
+    let mut sigterm = signal(SignalKind::terminate()).ok();
+    loop {
+        tokio::select! {
+            conn = listener.accept() => {
+                let Ok((stream, _)) = conn else { continue };
+                if server.draining.get() { continue }
+                let _ = stream.set_nodelay(true);
+                let server = server.clone();
+                let tls = tls.clone();
+                server.open.set(server.open.get() + 1);
+                spawn_local(async move {
+                    if let Some(acc) = tls {
+                        let hs = acc.accept(stream);
+                        let res = match server.header_timeout {
+                            Some(d) => match tokio::time::timeout(d, hs).await { Ok(r) => r, Err(_) => { server.close_one(); return } },
+                            None => hs.await,
+                        };
+                        match res {
+                            Ok(tls_stream) => serve_io(tls_stream, server).await,
+                            Err(_) => server.close_one(),
+                        }
+                    } else {
+                        serve_io(stream, server).await;
+                    }
+                });
+            }
+            _ = server.stop.notified() => return,
+            _ = wait_sig(&mut sigint) => break,
+            _ = wait_sig(&mut sigterm) => break,
+        }
+    }
+    if server.forward_kids {
+        STOPPING.store(true, Ordering::SeqCst);
+        for k in &KIDS {
+            let p = k.load(Ordering::SeqCst);
+            if p > 0 { unsafe { libc::kill(p, libc::SIGTERM) }; }
+        }
+    }
+    server.draining.set(true);
+    server.drain.notify_waiters();
+    drain_pool();
+    if server.open.get() > 0 {
+        let _ = tokio::time::timeout(server.shutdown_timeout, server.stop.notified()).await;
+    }
+}
+
+/// Reads the body (capped at `server.max_body`), then answers. The request that reaches `max` or runs during
+/// shutdown closes its connection.
 async fn request(server: Rc<Server>, abort: Rc<Notify>, mut req: Request<Incoming>) -> Result<Response<ResBody>, Infallible> {
     let trace_on = unsafe { rt_trace_enabled() != 0 };
     let t0 = trace_on.then(std::time::Instant::now);
     let upgrade = req.headers().get(hyper::header::UPGRADE).is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket")).then(|| hyper::upgrade::on(&mut req));
     let (parts, body) = req.into_parts();
-    let body = match http_body_util::Limited::new(body, server.max_body).collect().await {
+    let collect_body = http_body_util::Limited::new(body, server.max_body).collect();
+    let body = match match server.request_timeout {
+        Some(d) => match tokio::time::timeout(d, collect_body).await {
+            Ok(r) => r,
+            Err(_) => return Ok(respond(408, vec![], b"Request Timeout".to_vec(), true)),
+        },
+        None => collect_body.await,
+    } {
         Ok(c) => c.to_bytes(),
         Err(e) if e.downcast_ref::<http_body_util::LengthLimitError>().is_some() => {
             return Ok(respond(413, vec![], b"Payload Too Large".to_vec(), false))
@@ -358,22 +475,28 @@ async fn request(server: Rc<Server>, abort: Rc<Notify>, mut req: Request<Incomin
                     fn drop(&mut self) { unsafe { RESPONDERS.remove(&self.0); } }
                 }
                 let _guard = DropResponder(id);
-                rx.await.unwrap_or_else(|_| internal_error())
+                match server.request_timeout {
+                    Some(d) => match tokio::time::timeout(d, rx).await {
+                        Ok(r) => r.unwrap_or_else(|_| internal_error()),
+                        Err(_) => Reply::Whole((504, vec![], b"Gateway Timeout".to_vec())),
+                    },
+                    None => rx.await.unwrap_or_else(|_| internal_error()),
+                }
             }
         }
     } else {
         Reply::Whole(unsafe { call(&server, method, path, query, &parts.headers, &body) })
     };
     if served == server.max { drain_pool() }
-    let last = served == server.max;
+    let close = served == server.max || server.draining.get() || matches!(&reply, Reply::Whole((408 | 504, _, _)));
     let res = match reply {
-        Reply::Whole((status, headers, out)) => respond(status, headers, out, last),
+        Reply::Whole((status, headers, out)) => respond(status, headers, out, close),
         Reply::Stream(status, headers, id, outbox) => {
             {
                 let mut b = outbox.borrow_mut();
                 if b.overflow { abort.notify_one() } else { b.abort = Some(abort) }
             }
-            head(status, headers, last).body(http_body_util::Either::Right(Chunks(id, outbox))).unwrap_or_else(|_| server_error())
+            head(status, headers, close).body(http_body_util::Either::Right(Chunks(id, outbox))).unwrap_or_else(|_| server_error())
         }
         Reply::WebSocket(callbacks) => match (upgrade, parts.headers.get(hyper::header::SEC_WEBSOCKET_KEY)) {
             (Some(on), Some(key)) => {
@@ -388,7 +511,7 @@ async fn request(server: Rc<Server>, abort: Rc<Notify>, mut req: Request<Incomin
                     .body(http_body_util::Either::Left(Full::default()))
                     .unwrap_or_else(|_| server_error())
             }
-            _ => respond(400, vec![], b"Expected a WebSocket upgrade".to_vec(), last),
+            _ => respond(400, vec![], b"Expected a WebSocket upgrade".to_vec(), close),
         },
     };
     if let Some(start) = t0 {
@@ -674,7 +797,7 @@ extern "C-unwind" fn fetch_code(f: u64, _: u64) -> u64 {
     unsafe {
         let url = text(cap(f, 0));
         let (ok, err) = (Own::share(cap(f, 1)), Own::share(cap(f, 2)));
-        let timeout_ms = std::env::var("PURSC_FETCH_TIMEOUT_MS").ok().and_then(|n| n.parse().ok()).unwrap_or(30_000u64);
+        let timeout_ms = env_u64("PURSC_FETCH_TIMEOUT_MS", 30_000);
         spawn(async move {
             let res = match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), fetch_text(&url, timeout_ms)).await {
                 Ok(r) => r,
@@ -727,7 +850,7 @@ extern "C-unwind" fn fetch_req_code(f: u64, _: u64) -> u64 {
             .collect();
         let req_body = utf8(cap(f, 3)).to_vec();
         let (ok, err) = (Own::share(cap(f, 4)), Own::share(cap(f, 5)));
-        let timeout_ms = std::env::var("PURSC_FETCH_TIMEOUT_MS").ok().and_then(|n| n.parse().ok()).unwrap_or(30_000u64);
+        let timeout_ms = env_u64("PURSC_FETCH_TIMEOUT_MS", 30_000);
         FETCH_NEXT_ID += 1;
         let cid = FETCH_NEXT_ID;
         let (tx, rx) = oneshot::channel::<()>();
@@ -915,12 +1038,14 @@ async fn body(addr: &str, sender: Sender, res: Response<Incoming>) -> Result<Vec
 
 #[cfg(test)]
 mod tests {
-    use super::parse_http_url;
+    use super::{build_tls, env_u64, parse_http_url};
 
     #[test]
     fn parse_http_urls() {
         assert_eq!(parse_http_url("http://example.com").unwrap(), ("example.com".into(), "example.com:80".into(), "/".into()));
         assert_eq!(parse_http_url("http://host?q=1").unwrap(), ("host".into(), "host:80".into(), "/?q=1".into()));
         assert_eq!(parse_http_url("http://[::1]:8080/p").unwrap(), ("[::1]:8080".into(), "[::1]:8080".into(), "/p".into()));
+        assert_eq!(env_u64("PURSC_UNSET_TEST_VAR_XYZ", 42), 42);
+        assert!(build_tls("/nonexistent/cert.pem", "/nonexistent/key.pem").is_err());
     }
 }

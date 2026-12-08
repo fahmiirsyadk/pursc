@@ -5,7 +5,11 @@ import Prelude
 import Data.Foldable (for_)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Effect (Effect)
+import Effect.Aff (launchAff_)
+import Effect.Class (liftEffect)
 import Effect.Console (log)
+import Pursc.HTTP (Request, Response)
+import Pursc.HTTP.Middleware (bearerToken, defaultCors, findHeader, withAuth, withCors, withLogging, withResponseHeaders)
 import Pursc.HTTP.Routes (Path, Route, get, int, lit, link, match, mount, post, root, segment, str, describe, (</>))
 
 data Color = Red | Green
@@ -67,3 +71,32 @@ main = do
     case _ of
       [ method, path ] -> log (method <> " " <> path <> " -> " <> fromMaybe "no match" (match app method path))
       _ -> pure unit
+
+  let
+    mkReq :: String -> String -> Array { name :: String, value :: String } -> Request
+    mkReq method path headers = { method, path, query: "", headers, body: "" }
+
+    okHandler :: Request -> _
+    okHandler req = pure { status: 200, headers: [], body: "ok:" <> req.path }
+
+    stack :: Request -> _
+    stack =
+      ( withLogging (\line -> log ("mw-log: " <> line))
+          <<< withCors defaultCors
+          <<< withResponseHeaders [ { name: "X-App", value: "pursc" } ]
+          <<< withAuth (\tok -> pure (tok == "secret"))
+      ) okHandler
+
+    showRes :: Response -> String
+    showRes r = show r.status <> " " <> r.body <> " cors=" <> fromMaybe "-" (findHeader "Access-Control-Allow-Origin" r.headers) <> " app=" <> fromMaybe "-" (findHeader "x-app" r.headers)
+
+  launchAff_ do
+    r1 <- stack (mkReq "OPTIONS" "/notes" [])
+    liftEffect (log ("mw-opt: " <> showRes r1))
+    r2 <- stack (mkReq "GET" "/notes" [])
+    liftEffect (log ("mw-unauth: " <> showRes r2))
+    r3 <- stack (mkReq "GET" "/notes" [ { name: "Authorization", value: "Bearer wrong" } ])
+    liftEffect (log ("mw-bad: " <> showRes r3))
+    r4 <- stack (mkReq "GET" "/notes" [ { name: "authorization", value: "bearer secret" } ])
+    liftEffect (log ("mw-ok: " <> showRes r4))
+    liftEffect (log ("token: " <> fromMaybe "-" (bearerToken (mkReq "GET" "/" [ { name: "AUTHORIZATION", value: "Bearer tok-123" } ]))))
