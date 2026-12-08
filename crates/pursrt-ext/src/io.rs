@@ -125,7 +125,10 @@ macro_rules! file_op {
 }
 
 io_fn!(rt_io_read_file, read_file_code(p) file_op!(p, {
-    fs::read(path_of(&p)).map(|b| Out::Text(String::from_utf8_lossy(&b).into_owned().into_bytes())).map_err(|e| e.to_string())
+    fs::read(path_of(&p)).map(|b| match String::from_utf8(b) {
+        Ok(s) => Out::Text(s.into_bytes()),
+        Err(e) => Out::Text(String::from_utf8_lossy(e.as_bytes()).into_owned().into_bytes()),
+    }).map_err(|e| e.to_string())
 }));
 
 io_fn!(rt_io_write_file, write_file_code(p, text) {

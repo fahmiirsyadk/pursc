@@ -59,7 +59,10 @@ unsafe fn tag(p: *mut u64) -> u64 { (*p >> 32) & 0xFFFF }
 #[inline(always)]
 unsafe fn fields(p: *mut u64) -> usize {
     match tag(p) {
-        STR | WSTR | BUF | ARR | STA | OBJ => wide_fields(p),
+        STR => 2 + (*p.add(2) as usize).div_ceil(8),
+        WSTR => 2 + (2 * *p.add(2) as usize).div_ceil(8),
+        ARR => 1 + *p.add(1) as usize,
+        BUF | STA | OBJ => wide_fields(p),
         _ => (*p >> 48) as usize,
     }
 }
@@ -68,9 +71,7 @@ unsafe fn fields(p: *mut u64) -> usize {
 #[inline(never)]
 unsafe fn wide_fields(p: *mut u64) -> usize {
     match tag(p) {
-        STR | WSTR => 2 + ((1 + (tag(p) == WSTR) as usize) * *p.add(2) as usize).div_ceil(8),
         BUF => 1 + (*p.add(1) as usize).div_ceil(8),
-        ARR => 1 + *p.add(1) as usize,
         OBJ => crate::object::cell_words(p),
         _ => 2 + *p.add(2) as usize,
     }
@@ -81,7 +82,8 @@ unsafe fn wide_fields(p: *mut u64) -> usize {
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
     match tag(p) {
         CLO | ARR => 2..=fields(p),
-        STR | WSTR | NUM | BUF | BUFV | STA | OBJ => leaf_children(p),
+        STR | WSTR | NUM | BUF => 1..=0,
+        BUFV | STA | OBJ => leaf_children(p),
         _ => 1..=fields(p),
     }
 }
@@ -258,6 +260,9 @@ unsafe fn put(p: *mut u64) {
 }
 
 #[inline(always)]
+unsafe fn is_leaf(p: *mut u64) -> bool { matches!(tag(p), STR | WSTR | NUM | BUF) }
+
+#[inline(always)]
 unsafe fn release_children(p: *mut u64) {
     let mask = raw_mask(p);
     for i in children(p) {
@@ -265,7 +270,12 @@ unsafe fn release_children(p: *mut u64) {
         let f = *p.add(i);
         if f & 1 == 0 {
             let rc = f as *mut u32;
-            if *rc == 1 { PENDING.push(f as *mut u64) } else { *rc -= 1 }
+            if *rc == 1 {
+                let c = f as *mut u64;
+                if is_leaf(c) { put(c) } else { PENDING.push(c) }
+            } else {
+                *rc -= 1;
+            }
         }
     }
 }
@@ -285,7 +295,7 @@ pub unsafe extern "C-unwind" fn rt_alloc(tag: u64, n: u64) -> *mut u64 {
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_free(p: *mut u64) -> u64 {
-    release_children(p);
+    if !is_leaf(p) { release_children(p) }
     put(p);
     if !PENDING.is_empty() { drain(); }
     maybe_trim();

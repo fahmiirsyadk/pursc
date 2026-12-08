@@ -11,6 +11,7 @@ const DOLLAR: u16 = b'$' as u16;
 pub(crate) enum Units<'a> { Narrow(&'a [u8]), Wide(&'a [u16]), Char(u16) }
 
 impl Units<'_> {
+    #[inline(always)]
     pub(crate) fn len(&self) -> usize { match self { Units::Narrow(b) => b.len(), Units::Wide(w) => w.len(), Units::Char(_) => 1 } }
     pub(crate) fn at(&self, i: usize) -> u16 {
         match self {
@@ -21,9 +22,11 @@ impl Units<'_> {
     }
     pub(crate) fn iter(&self) -> impl Iterator<Item = u16> + '_ { (0..self.len()).map(move |i| self.at(i)) }
     pub(crate) fn to_vec(&self) -> Vec<u16> { self.iter().collect() }
+    #[inline(always)]
     fn is_wide(&self) -> bool { matches!(self, Units::Wide(_)) }
 }
 
+#[inline(always)]
 pub(crate) unsafe fn units<'a>(s: u64) -> Units<'a> {
     if s & 1 == 1 { return Units::Char((s >> 1) as u16) }
     let p = s as *mut u64;
@@ -48,41 +51,56 @@ pub(crate) unsafe fn utf8<'a>(s: u64) -> Cow<'a, [u8]> {
     }
 }
 
+#[inline(always)]
 unsafe fn cell(wide: bool, cap: usize) -> *mut u64 {
     let p = rt_alloc(if wide { WSTR } else { STR }, 2 + ((1 + wide as usize) * cap).div_ceil(8) as u64);
     *p.add(2) = cap as u64;
     p
 }
 
-/// Writes `src` at unit `at` of `p`, narrowing each unit when `p` is one-byte (the units are below 256 then).
-unsafe fn put(p: *mut u64, at: usize, src: &Units) {
+/// Writes `src` at unit `at` of `p`, narrowing each unit when `wide` is false.
+#[inline(always)]
+unsafe fn put(p: *mut u64, wide: bool, at: usize, src: &Units) {
     let d = p.add(3);
-    match (tag(p) == WSTR, src) {
+    match (wide, src) {
         (true, Units::Wide(w)) => std::ptr::copy_nonoverlapping(w.as_ptr(), (d as *mut u16).add(at), w.len()),
         (false, Units::Narrow(b)) => std::ptr::copy_nonoverlapping(b.as_ptr(), (d as *mut u8).add(at), b.len()),
-        _ if tag(p) == WSTR => for i in 0..src.len() { *(d as *mut u16).add(at + i) = src.at(i) },
-        _ => for i in 0..src.len() { *(d as *mut u8).add(at + i) = src.at(i) as u8 },
+        (true, _) => for i in 0..src.len() { *(d as *mut u16).add(at + i) = src.at(i) },
+        (false, _) => for i in 0..src.len() { *(d as *mut u8).add(at + i) = src.at(i) as u8 },
     }
 }
 
 pub(crate) unsafe fn from_units(u: &[u16]) -> u64 {
-    let p = cell(u.iter().any(|&c| c > 255), u.len());
+    let wide = u.iter().any(|&c| c > 255);
+    let p = cell(wide, u.len());
     *p.add(1) = u.len() as u64;
-    put(p, 0, &Units::Wide(u));
+    put(p, wide, 0, &Units::Wide(u));
     p as u64
 }
 
+#[inline(always)]
 unsafe fn from_bytes(b: &[u8]) -> u64 {
     let p = cell(false, b.len());
     *p.add(1) = b.len() as u64;
-    put(p, 0, &Units::Narrow(b));
+    put(p, false, 0, &Units::Narrow(b));
     p as u64
 }
 
 /// A string from UTF-8 bytes; invalid sequences become U+FFFD.
 pub(crate) unsafe fn new_str(parts: &[&[u8]]) -> u64 {
-    let b = parts.concat();
-    if b.is_ascii() { from_bytes(&b) } else { from_units(&String::from_utf8_lossy(&b).encode_utf16().collect::<Vec<_>>()) }
+    if parts.iter().all(|p| p.is_ascii()) {
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        let p = cell(false, total);
+        *p.add(1) = total as u64;
+        let mut dst = p.add(3) as *mut u8;
+        for &part in parts {
+            std::ptr::copy_nonoverlapping(part.as_ptr(), dst, part.len());
+            dst = dst.add(part.len());
+        }
+        return p as u64;
+    }
+    let b: Cow<[u8]> = if parts.len() == 1 { Cow::Borrowed(parts[0]) } else { Cow::Owned(parts.concat()) };
+    from_units(&String::from_utf8_lossy(&b).encode_utf16().collect::<Vec<_>>())
 }
 
 /// A substring; `to` is at least `from`, both within the string.
@@ -139,14 +157,14 @@ pub unsafe extern "C-unwind" fn rt_str_append(a: u64, b: u64) -> u64 {
     let p = a as *mut u64;
     let unique = a & 1 == 0 && *(p as *mut u32) == 1;
     if unique && a != b && *p.add(2) as usize >= n && (tag(p) == WSTR || !wide) {
-        put(p, ua.len(), &ub);
+        put(p, tag(p) == WSTR, ua.len(), &ub);
         *p.add(1) = n as u64;
         return a;
     }
     let q = cell(wide, if unique { 2 * n } else { n });
     *q.add(1) = n as u64;
-    put(q, 0, &ua);
-    put(q, ua.len(), &ub);
+    put(q, wide, 0, &ua);
+    put(q, wide, ua.len(), &ub);
     dec(a);
     q as u64
 }
@@ -154,6 +172,7 @@ pub unsafe extern "C-unwind" fn rt_str_append(a: u64, b: u64) -> u64 {
 /// Boolean immediate.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_str_eq(a: u64, b: u64) -> u64 {
+    if a == b { return 3 }
     let eq = match (units(a), units(b)) {
         (Units::Narrow(x), Units::Narrow(y)) => x == y,
         (Units::Wide(x), Units::Wide(y)) => x == y,
@@ -165,6 +184,7 @@ pub unsafe extern "C-unwind" fn rt_str_eq(a: u64, b: u64) -> u64 {
 /// -1, 0 or 1 by unit order, which is JavaScript's string order.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_str_cmp(a: u64, b: u64) -> i64 {
+    if a == b { return 0 }
     match (units(a), units(b)) {
         (Units::Narrow(x), Units::Narrow(y)) => x.cmp(y) as i64,
         (x, y) => x.iter().cmp(y.iter()) as i64,
@@ -505,27 +525,49 @@ pub unsafe extern "C-unwind" fn rt_str_replace(pat: u64, rep: u64, s: u64) -> u6
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_str_replace_all(pat: u64, rep: u64, s: u64) -> u64 { replace(pat, rep, s, true) }
 
+#[inline(always)]
+unsafe fn array_from_iter(n: usize, it: impl Iterator<Item = u64>) -> u64 {
+    let arr = rt_alloc(ARR, 1 + n as u64);
+    *arr.add(1) = n as u64;
+    for (i, item) in it.enumerate() { *arr.add(2 + i) = item }
+    arr as u64
+}
+
+unsafe fn split_slice<T: Copy + PartialEq>(hay: &[T], sp: &[T], mut mk: impl FnMut(&[T]) -> u64) -> u64 {
+    if sp.is_empty() {
+        return array_from_iter(hay.len(), hay.iter().map(|c| mk(std::slice::from_ref(c))));
+    }
+    if sp.len() == 1 {
+        let sep = sp[0];
+        let count = hay.iter().filter(|&&c| c == sep).count() + 1;
+        return array_from_iter(count, hay.split(|&c| c == sep).map(mk));
+    }
+    let first = sp[0];
+    let mut strs = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i + sp.len() <= hay.len() {
+        if hay[i] == first && hay[i..i + sp.len()] == *sp {
+            strs.push(mk(&hay[start..i]));
+            i += sp.len();
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    strs.push(mk(&hay[start..]));
+    array(&strs)
+}
+
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_str_split(sep: u64, s: u64) -> u64 {
-    let (sp, u) = (units(sep).to_vec(), units(s).to_vec());
-    let parts: Vec<Vec<u16>> = if sp.is_empty() {
-        u.iter().map(|&c| vec![c]).collect()
-    } else {
-        let (mut parts, mut start, mut i) = (vec![], 0, 0);
-        while i + sp.len() <= u.len() {
-            if u[i..i + sp.len()] == sp[..] {
-                parts.push(u[start..i].to_vec());
-                i += sp.len();
-                start = i;
-            } else {
-                i += 1;
-            }
-        }
-        parts.push(u[start..].to_vec());
-        parts
-    };
-    let strs: Vec<u64> = parts.iter().map(|p| from_units(p)).collect();
-    array(&strs)
+    fn to_u16<'a>(u: Units<'a>) -> Cow<'a, [u16]> {
+        match u { Units::Wide(w) => Cow::Borrowed(w), other => Cow::Owned(other.to_vec()) }
+    }
+    match (units(s), units(sep)) {
+        (Units::Narrow(hay), Units::Narrow(sp)) => split_slice(hay, sp, |b| from_bytes(b)),
+        (Units::Wide(hay), Units::Wide(sp)) => split_slice(hay, sp, |u| from_units(u)),
+        (us, usep) => split_slice(&to_u16(us), &to_u16(usep), |u| from_units(u)),
+    }
 }
 
 /// Lowercase or uppercase by Unicode full case mapping, as JavaScript does. Lone surrogates stay as they are.
@@ -581,4 +623,49 @@ pub unsafe extern "C-unwind" fn rt_str_join_with(sep: u64, xs: u64) -> u64 {
         out.extend(units(x).iter());
     }
     from_units(&out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe fn split_vec(sep: u64, s: u64) -> Vec<String> {
+        let a = rt_str_split(sep, s);
+        let out: Vec<String> = crate::array::elems(a).iter().map(|&x| text(x)).collect();
+        dec(a);
+        out
+    }
+
+    #[test]
+    fn str_split_edge_cases_and_no_leaks() {
+        let _g = crate::TEST_LOCK.lock().unwrap();
+        unsafe {
+            let base = crate::STATS[1] as i64 - crate::STATS[2] as i64;
+            let empty = new_str(&[b""]);
+            let space = new_str(&[b" "]);
+            let colons = new_str(&[b"::"]);
+            let s1 = new_str(&[b"a b  c"]);
+            let s2 = new_str(&[b"a::b::"]);
+            let wide_s = new_str(&["α,β".as_bytes()]);
+            let comma = new_str(&[b","]);
+            let emoji_s = new_str(&["a😀b".as_bytes()]);
+            let emoji_sep = new_str(&["😀".as_bytes()]);
+            let multi = new_str(&[b"hel", b"lo ", b"world"]);
+            assert_eq!(text(multi), "hello world");
+
+            assert_eq!(split_vec(empty, empty), Vec::<String>::new());
+            assert_eq!(split_vec(space, empty), vec![""]);
+            assert_eq!(split_vec(empty, colons), vec![":", ":"]);
+            assert_eq!(split_vec(space, s1), vec!["a", "b", "", "c"]);
+            assert_eq!(split_vec(colons, s2), vec!["a", "b", ""]);
+            assert_eq!(split_vec(comma, wide_s), vec!["α", "β"]);
+            assert_eq!(split_vec(emoji_sep, emoji_s), vec!["a", "b"]);
+
+            for s in [empty, space, colons, s1, s2, wide_s, comma, emoji_s, emoji_sep, multi] {
+                dec(s);
+            }
+            let after = crate::STATS[1] as i64 - crate::STATS[2] as i64;
+            assert_eq!(after - base, 0, "leaked {} cell(s)", after - base);
+        }
+    }
 }

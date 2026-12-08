@@ -383,23 +383,31 @@ pub unsafe extern "C-unwind" fn rt_arr_all(p: u64, xs: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_arr_unsafe_index(xs: u64, i: u64) -> u64 { borrowed(elems(xs)[(i as i64 >> 1) as usize]) }
 
-#[no_mangle]
-pub unsafe extern "C-unwind" fn rt_arr_foldr(f: u64, init: u64, xs: u64) -> u64 {
+unsafe fn foldl_slice(f: u64, init: u64, xs: &[u64]) -> u64 {
     let mut acc = Own::share(init);
-    for &x in elems(xs).iter().rev() {
-        acc = Own(apply2(f, x, acc.raw()));
+    for &x in xs {
+        inc(f);
+        let g = rt_apply(f, acc.into_raw());
+        inc(x);
+        acc = Own(rt_apply(g, x));
+    }
+    acc.into_raw()
+}
+
+unsafe fn foldr_slice(f: u64, init: u64, xs: &[u64]) -> u64 {
+    let mut acc = Own::share(init);
+    for &x in xs.iter().rev() {
+        let g = apply1(f, x);
+        acc = Own(rt_apply(g, acc.into_raw()));
     }
     acc.into_raw()
 }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_arr_foldl(f: u64, init: u64, xs: u64) -> u64 {
-    let mut acc = Own::share(init);
-    for &x in elems(xs) {
-        acc = Own(apply2(f, acc.raw(), x));
-    }
-    acc.into_raw()
-}
+pub unsafe extern "C-unwind" fn rt_arr_foldr(f: u64, init: u64, xs: u64) -> u64 { foldr_slice(f, init, elems(xs)) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_arr_foldl(f: u64, init: u64, xs: u64) -> u64 { foldl_slice(f, init, elems(xs)) }
 
 extern "C-unwind" fn arr1(_: u64, a: u64) -> u64 { unsafe { own(&[a]) } }
 
@@ -729,22 +737,13 @@ pub unsafe extern "C-unwind" fn rt_st_arr_to_assoc(w: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_nea_foldr1(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
-    let n = es.len();
-    let mut acc = Own::share(es[n - 1]);
-    for &x in es[..n - 1].iter().rev() {
-        acc = Own(apply2(f, x, acc.raw()));
-    }
-    acc.into_raw()
+    foldr_slice(f, es[es.len() - 1], &es[..es.len() - 1])
 }
 
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_nea_foldl1(f: u64, xs: u64) -> u64 {
     let es = elems(xs);
-    let mut acc = Own::share(es[0]);
-    for &x in &es[1..] {
-        acc = Own(apply2(f, acc.raw(), x));
-    }
-    acc.into_raw()
+    foldl_slice(f, es[0], &es[1..])
 }
 
 #[no_mangle]

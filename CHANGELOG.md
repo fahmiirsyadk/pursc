@@ -7,6 +7,14 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.47: fast narrow string split, inline leaf free, and unique fold accumulators
+
+- **Narrow strings & split (`crates/pursrt/src/string.rs`):** `rt_str_split` now splits narrow (`STR`) strings directly on `&[u8]` slices into a pre-sized `ARR` cell without UTF-16 `Vec<u16>` / `Vec<Vec<u16>>` round-trips, and the wide fallback slices `&[u16]` directly. Added direct narrow fast paths to `from_bytes`, `new_str`, `rt_str_append`, `rt_str_eq`, and `rt_str_cmp` (pointer equality shortcut), plus unit tests in `string::tests::str_split_edge_cases_and_no_leaks`.
+- **Inline leaf/array RC paths (`crates/pursrt/src/lib.rs`):** Moved `STR`/`WSTR`/`ARR` sizing in `fields` and `STR`/`WSTR`/`NUM`/`BUF` emptiness in `children` inline out of `#[cold] wide_fields` / `leaf_children`. `rt_free` and `release_children` now recycle leaf cells directly via `put` without pushing onto `PENDING`.
+- **Zero-copy `Pursc.IO.readFile` (`crates/pursrt-ext/src/io.rs`):** Valid ASCII/UTF-8 files are passed straight into `Out::Text(b)` without scanning/cloning through `String::from_utf8_lossy`.
+- **Unique fold accumulators (`crates/pursrt/src/array.rs`):** `rt_arr_foldl`, `rt_arr_foldr`, `rt_nea_foldl1`, and `rt_nea_foldr1` transfer ownership of `acc` via `acc.into_raw()` instead of holding a second reference, enabling Perceus in-place reuse in fold callbacks.
+- **Verification (`scripts/compare-bench.sh`, callgrind):** `LogStats` instruction count dropped from `2,047,621,278 Ir` to `943,921,511 Ir` (`2.17×` fewer instructions), and median wall time / peak RSS improved from `0.59 s (73 MB)` to `0.26 s (43 MB)` (`2.27×` faster, `3.2×` faster than Node.js), with all example suites matching Node and leaking `0` cells under `--checked`.
+
 ## 4.46: release binary polish and portability
 
 - **CLI & diagnostics (`crates/pursc/src/{main.rs,cli.rs}`):** Added `--version` / `-V` (printing version, host triple, and embedded targets), `--help` / `-h`, and bare `pursc` help output, while preserving `pursc run -- --help` forwarding. Added a Clang 15+ hint on `--release` failures, a `$CC` hint when cross-linking fails without `CC` set, `--target=` forwarding when compiling C FFI with clang, and `-Wl,-S` stripping on non-`--debug` macOS builds.
