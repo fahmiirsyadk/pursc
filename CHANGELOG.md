@@ -7,6 +7,18 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.78: source positions in stack traces
+
+- **`at Main.inner (src/Main.purs:21:1)`:** a native trace line names the file, line and column where its top-level declaration starts, as CoreFn's `sourceSpan` gives it (a declaration with a type signature starts at the signature). `corefn.rs` keeps each module's `modulePath` and the start of every top-level binding, recursive groups included; lowering appends ` (path:line:col)` to the frame name of every function that declaration produced. The runtime and both backends are unchanged: they print the names the frame table holds, and Cranelift and LLVM print the same lines. Generated code, such as the synthetic `main` entry, keeps its bare name.
+- **No build machine paths:** `pursc build` hands purs absolute paths, so `modulePath` was absolute. `source_path` makes it relative to the project (the directory of `output/`), and a cached package file starts at its `<name>-<version>`, such as `prelude-6.0.1/src/Data/Ord.purs`.
+- **Checked:** a `main` → `outer` → `inner` throw prints three located frames whose lines match the source, with Cranelift and `--release`; ThrowTests, AffTests and Tests still match Node, and `--checked` leaks 0 cells. Only the frame-name table grows: a hello-world binary is the same size.
+
+## 4.77: `pursc test --filter`
+
+- **`pursc test --filter <text>`** builds every program under `test/` with a `main` whose module name contains `<text>` (case-sensitive) in one link, runs them all with `pursc: test <Module>` before each, and exits 1 after `pursc: <n> of <m> test programs failed: ...` if any failed. No match is an error. `pursc test` without it is unchanged.
+- **One flag check:** `--filter` on another action fails the way `--target` does; both live in `check_flags`, which `run_action` and `watch` share. `exec` returns the exit status, and its callers decide whether to exit.
+- **CI:** the CLI smoke test adds `Test.Alpha` and `Test.Beta`, runs `--filter Alpha` and checks only Alpha ran, and checks `--filter Nope` fails.
+
 ## 4.76: `fetchBytes`, `timeout`, and one pooled client
 
 - **`fetchBytes` (`Pursc.HTTP.Client`):** `fetch` with `body :: ArrayBuffer`. That type rather than a Node buffer keeps the module usable in the browser, and natively an `ArrayBuffer` is the same cell as a buffer. `rt_fetch_bytes` is `rt_fetch` with a flag that builds the body with `new_buf`; on Node it is `r.arrayBuffer()`.

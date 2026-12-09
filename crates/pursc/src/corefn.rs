@@ -82,7 +82,7 @@ fn parse(file: &Path) -> Result<(Vec<String>, Module)> {
     let decls = binds(&j["decls"])?.into_iter().map(|(n, e, _)| (n, e)).collect();
     let foreign = arr(&j["foreign"])?.iter().map(s).collect::<Result<_>>()?;
     let starts = starts(&j["decls"])?;
-    Ok((imports, Module { name: qual(&j["moduleName"]), path: s(&j["modulePath"])?, decls, foreign, starts }))
+    Ok((imports, Module { name: qual(&j["moduleName"]), path: source_path(s(&j["modulePath"])?, file.ancestors().nth(3)), decls, foreign, starts }))
 }
 
 fn qual(j: &J) -> String {
@@ -122,6 +122,17 @@ fn binds(j: &J) -> Result<Vec<(String, Ex, bool)>> {
         }
     }
     Ok(out)
+}
+
+/// A module's source path as traces print it, without the build machine's directories: relative to `project` (the
+/// directory of `output/<Module>/corefn.json`), and a package in the cache (`<home>/pkg/<name>-<version>/src/...`)
+/// from its `<name>-<version>` on.
+fn source_path(path: String, project: Option<&Path>) -> String {
+    if let Some(rel) = project.and_then(|p| Path::new(&path).strip_prefix(p).ok()) { return rel.to_string_lossy().into_owned() }
+    match path.rsplit_once("/pkg/") {
+        Some((_, rest)) if path.starts_with('/') => rest.to_string(),
+        _ => path,
+    }
 }
 
 /// The (line, column) where each top-level binding starts, the bindings of recursive groups included.
@@ -205,6 +216,15 @@ fn binder(j: &J) -> Result<Binder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_paths_leave_out_the_build_machine() {
+        let project = Some(Path::new("/work/app"));
+        assert_eq!(source_path("src/Main.purs".into(), project), "src/Main.purs");
+        assert_eq!(source_path("/work/app/src/Main.purs".into(), project), "src/Main.purs");
+        assert_eq!(source_path("/home/u/.cache/pursc/pkg/prelude-6.0.1/src/Data/Ord.purs".into(), project), "prelude-6.0.1/src/Data/Ord.purs");
+        assert_eq!(source_path("../lib/pkg/src/A.purs".into(), project), "../lib/pkg/src/A.purs");
+    }
 
     #[test]
     fn starts_of_plain_and_recursive_binds() {
