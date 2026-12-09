@@ -13,13 +13,14 @@ use std::{
 
 pub const COMMANDS: [&str; 9] = ["init", "add", "install", "build", "run", "test", "check", "watch", "serve"];
 
-const USAGE: &str = "usage: pursc <init [--web] [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [--web|--fullstack] [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
 pub const HELP: &str = "\
 usage: pursc <command> [options] [-- args]
 
 commands:
-  init [--web] [dir]     create a new PureScript project (--web: plus a Halogen + Tailwind app in web/)
+  init [--web] [dir]     create a new PureScript project (--web: plus a Halogen + Tailwind app in web/;
+                         --fullstack: that app calling a typed API served by src/Main.purs)
   add [--test] <pkg>...  add dependencies from the package set or pursc builtins
   install                resolve dependencies and update pursc.lock
   check                  type-check the project into output/
@@ -44,11 +45,11 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let dir = std::env::current_dir()?;
     if cmd == "init" {
         if matches!(args, [a] if a == "-h" || a == "--help") {
-            println!("usage: pursc init [--web] [dir]");
+            println!("usage: pursc init [--web|--fullstack] [dir]");
             return Ok(());
         }
-        let web = args.first().is_some_and(|a| a == "--web");
-        let target = match &args[usize::from(web)..] {
+        let kind = args.first().map(String::as_str).filter(|a| matches!(*a, "--web" | "--fullstack"));
+        let target = match &args[usize::from(kind.is_some())..] {
             [] => dir,
             [d] if !d.starts_with('-') => {
                 let p = dir.join(d);
@@ -57,7 +58,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             }
             _ => bail!(USAGE),
         };
-        return init(&target, web);
+        return init(&target, kind);
     }
     if cmd == "add" {
         if has_help(args) {
@@ -116,15 +117,15 @@ fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<
         eprintln!("pursc: built output/pursc-web.js (runs {}){}", web.main, if web.build.is_empty() { "; add web.build commands to bundle it" } else { "" });
         return Ok(None);
     }
-    let ffi = (!p.manifest.ffi.is_empty()).then_some(p.manifest.file.as_path());
+    let ffi = p.ffi();
     let bin = opts.out.clone().unwrap_or_else(|| match &opts.target {
         Some(t) => dir.join("bin").join(t),
         None => dir.join("bin"),
     });
     let mains = match action {
         "build" => with_main(dir, &dir.join("src"), &out_dir)?,
-        "run" => vec![p.manifest.run_main],
-        _ => vec![p.manifest.test_main],
+        "run" => vec![p.manifest.run_main.clone()],
+        _ => vec![p.manifest.test_main.clone()],
     };
     link(&out_dir, &bin, &mains, ffi, opts)?;
     if action == "build" {
@@ -150,10 +151,7 @@ fn watch(dir: &Path, args: &[String]) -> Result<()> {
     let mut snap = snapshot_project(dir, extra);
     let mut child: Option<Child> = None;
     loop {
-        if let Some(mut c) = child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        stop(&mut child);
         match run_action(dir, action, &opts, action == "run") {
             Ok(c) => {
                 child = c;
@@ -180,14 +178,23 @@ fn serve(dir: &Path, args: &[String]) -> Result<()> {
     let p = Project::open(dir)?;
     let web = &p.manifest.web;
     let out = opts.out.clone().unwrap_or_else(|| dir.join(&web.out));
-    let rebuild = || match p.compile(Some("web")).and_then(|_| crate::web::entry(dir, web)) {
+    let mut api = None;
+    let mut rebuild = || match p.compile(Some("web")).and_then(|output| {
+        crate::web::entry(dir, web)?;
+        if web.api.is_none() { return Ok(()) }
+        stop(&mut api);
+        let bin = dir.join("bin");
+        link(&output, &bin, std::slice::from_ref(&p.manifest.run_main), p.ffi(), &opts)?;
+        api = Some(Command::new(bin.join(&p.manifest.run_main)).args(&opts.rest).spawn()?);
+        Ok(())
+    }) {
         Ok(()) => true,
         Err(e) => { eprintln!("pursc: {e:#}"); false }
     };
     rebuild();
     let mut dev = web.dev.iter().map(|c| crate::web::shell(dir, c).spawn().map(|k| (c, Some(k))).with_context(|| format!("running {c}"))).collect::<Result<Vec<_>>>()?;
     let port = opts.port.unwrap_or(8000);
-    let server = crate::web::listen(port, vec![dir.join(&web.public), out.clone()], dir.join("output"))?;
+    let server = crate::web::listen(port, vec![dir.join(&web.public), out.clone()], dir.join("output"), web.api.clone())?;
     eprintln!("pursc: serving {} on http://127.0.0.1:{port}... Ctrl-C to stop", web.main);
     let assets = || {
         let mut m = BTreeMap::new();
@@ -211,6 +218,13 @@ fn serve(dir: &Path, args: &[String]) -> Result<()> {
             seen = now;
             server.reload();
         }
+    }
+}
+
+fn stop(child: &mut Option<Child>) {
+    if let Some(mut c) = child.take() {
+        let _ = c.kill();
+        let _ = c.wait();
     }
 }
 
@@ -340,6 +354,11 @@ impl Project {
         Ok(self.dir.join("output"))
     }
 
+    /// The manifest, when it declares C FFI libraries for the backend.
+    fn ffi(&self) -> Option<&Path> {
+        (!self.manifest.ffi.is_empty()).then_some(self.manifest.file.as_path())
+    }
+
 }
 
 /// One binary per module, each built by this same executable from the module's CoreFn.
@@ -396,11 +415,15 @@ fn add(dir: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn init(dir: &Path, web: bool) -> Result<()> {
+/// A new project; `--web` adds the browser app in `web/`, and `--fullstack` turns `src/Main.purs` into the server
+/// of a typed API (`src/Api.purs`) that the app calls.
+fn init(dir: &Path, kind: Option<&str>) -> Result<()> {
+    let (web, full) = (kind.is_some(), kind == Some("--fullstack"));
     ensure!(!dir.join("spago.yaml").exists() && !dir.join("purs.json").exists() && !dir.join("src").exists(), "{} already has a project", dir.display());
     let name: String = dir.file_name().and_then(|n| n.to_str()).unwrap_or("app").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    let web_entry = if web { WEB_ENTRY } else { "" };
-    fs::write(dir.join("spago.yaml"), format!("package:\n  name: {name}\n  dependencies:\n    - console\n    - effect\n    - prelude\n{web_entry}workspace:\n  packageSet:\n    registry: 77.10.1\n"))?;
+    let web_entry = if full { WEB_ENTRY.replace("    main: Web.Main\n", "    main: Web.Main\n    api: 127.0.0.1:8080\n") } else if web { WEB_ENTRY.into() } else { String::new() };
+    let deps = if full { FULLSTACK_DEPS } else { "" };
+    fs::write(dir.join("spago.yaml"), format!("package:\n  name: {name}\n  dependencies:\n    - console\n    - effect\n    - prelude\n{deps}{web_entry}workspace:\n  packageSet:\n    registry: 77.10.1\n"))?;
     fs::create_dir_all(dir.join("src"))?;
     fs::create_dir_all(dir.join("test"))?;
     fs::write(dir.join("src/Main.purs"), "module Main where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log \"Hello, world!\"\n")?;
@@ -415,7 +438,20 @@ fn init(dir: &Path, web: bool) -> Result<()> {
         fs::write(dir.join("web/public/index.html"), WEB_HTML.replace("{name}", &name))?;
         fs::write(dir.join("package.json"), WEB_PACKAGE)?;
     }
-    eprintln!("pursc: created {name}; run `pursc run` or `pursc test`{}", if web { ", and `npm install` then `pursc serve` for web/" } else { "" });
+    if full {
+        fs::write(dir.join("src/Api.purs"), FULLSTACK_API)?;
+        fs::write(dir.join("src/Main.purs"), FULLSTACK_MAIN)?;
+        let (imports, counter) = FULLSTACK_WEB;
+        let main = WEB_MAIN.replace("import Halogen.VDom.Driver (runUI)\n", imports);
+        let start = main.find("data Action").context("template")?;
+        let end = main.find("  where\n").context("template")? + "  where\n".len();
+        fs::write(dir.join("web/Web/Main.purs"), format!("{}{counter}{}", &main[..start], &main[end..]))?;
+    }
+    eprintln!("pursc: created {name}; run `pursc run` or `pursc test`{}", match kind {
+        Some("--fullstack") => ", and `npm install` then `pursc serve` for the app and its API",
+        Some(_) => ", and `npm install` then `pursc serve` for web/",
+        None => "",
+    });
     Ok(())
 }
 
@@ -429,6 +465,60 @@ const WEB_ENTRY: &str = "  web:
       - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js
       - tailwindcss -i web/index.css -o dist/index.css --minify
 ";
+
+const FULLSTACK_DEPS: &str = "    - aff\n    - either\n    - integers\n    - pursc-http\n";
+
+const FULLSTACK_API: &str = r#"-- | The API, typed once for the server in src/Main.purs and the browser app in web/: change an endpoint and
+-- | both sides stop compiling until they agree.
+module Api where
+
+import Prelude
+
+import Data.Either (note)
+import Data.Int as Int
+import Effect.Aff (Aff)
+import Pursc.HTTP.Api (Codec, Endpoint)
+import Pursc.HTTP.Path (lit, (</>))
+
+int :: Codec Int
+int = { encode: show, decode: note "expected an integer" <<< Int.fromString }
+
+-- | The count after one more click.
+click :: Endpoint (Int -> Aff Int) Int Int
+click = { method: "POST", path: lit "api" </> lit "click", request: int, response: int }
+"#;
+
+const FULLSTACK_MAIN: &str = r#"-- | The API, in front of the web app's files: from dist/ after `pursc build --web`, or from the binary itself after
+-- | `pursc build --release --embed dist`. Requests are spread over worker processes, so keep state in a database
+-- | (`pursc-pg`, `pursc-sqlite`), not in memory.
+module Main where
+
+import Prelude
+
+import Api (click)
+import Effect (Effect)
+import Pursc.HTTP (serveReply)
+import Pursc.HTTP.Routes (dispatch, handle, notFound)
+import Pursc.HTTP.Static (spa)
+
+main :: Effect Unit
+main = serveReply 8080 (spa "dist" (dispatch [ handle click \n -> pure (n + 1) ] notFound))
+"#;
+
+/// The `--web` app's counter, counting through the API: the imports it adds and its component, minus `render`.
+const FULLSTACK_WEB: (&str, &str) = (
+    "import Halogen.VDom.Driver (runUI)\nimport Api (click)\nimport Effect.Aff.Class (class MonadAff)\nimport Pursc.HTTP.Api (call)\n",
+    r#"data Action = Click
+
+counter :: forall q i o m. MonadAff m => H.Component q i o m
+counter = H.mkComponent
+  { initialState: const 0
+  , render
+  , eval: H.mkEval H.defaultEval { handleAction = \Click -> H.put =<< H.liftAff <<< call "" click =<< H.get }
+  }
+  where
+"#,
+);
 
 const WEB_PACKAGE: &str = r#"{
   "private": true,
@@ -464,20 +554,20 @@ import Halogen.VDom.Driver (runUI)
 main :: Effect Unit
 main = HA.runHalogenAff (HA.awaitBody >>= runUI counter unit)
 
-data Action = Increment
+data Action = Click
 
 counter :: forall q i o m. H.Component q i o m
 counter = H.mkComponent
   { initialState: const 0
   , render
-  , eval: H.mkEval H.defaultEval { handleAction = \Increment -> H.modify_ (_ + 1) }
+  , eval: H.mkEval H.defaultEval { handleAction = \Click -> H.modify_ (_ + 1) }
   }
   where
   render n =
     HH.main [ HP.class_ (HH.ClassName "grid min-h-screen place-items-center bg-slate-900") ]
       [ HH.button
           [ HP.class_ (HH.ClassName "rounded-xl bg-indigo-500 px-6 py-3 text-xl font-semibold text-white hover:bg-indigo-400")
-          , HE.onClick \_ -> Increment
+          , HE.onClick \_ -> Click
           ]
           [ HH.text (greeting n) ]
       ]

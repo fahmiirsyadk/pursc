@@ -150,6 +150,7 @@ A project can ship a browser app from `web/`, sharing modules in `src/` with the
 
 ```bash
 pursc init --web my-app && cd my-app && npm install   # Halogen + Tailwind template
+pursc init --fullstack my-app                          # the same app, counting through a typed API in src/
 pursc serve                # dev server: unbundled ES modules, incremental rebuilds, live reload
 pursc build --web          # output/pursc-web.js, then your web.build commands
 ```
@@ -161,6 +162,7 @@ package:
     dependencies: [halogen] # browser-only packages
     public: web/public      # served by pursc serve, copied into out
     out: dist
+    api: 127.0.0.1:8080     # pursc serve rebuilds and restarts the run main, and forwards API requests to it
     dev:                    # run beside pursc serve
       - tailwindcss -i web/index.css -o dist/index.css --watch
     build:                  # run after pursc build --web

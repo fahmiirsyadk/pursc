@@ -6,7 +6,7 @@ use crate::pkg::manifest::Web;
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::Command,
@@ -66,28 +66,36 @@ impl Reloader {
     }
 }
 
-/// Serves `roots` (first match wins, an extensionless miss falls back to `index.html` for client-side routes),
-/// `/output/` from `output`, and `/index.js` as the unbundled entry. HTML pages get the live-reload script.
-pub fn listen(port: u16, roots: Vec<PathBuf>, output: PathBuf) -> Result<Reloader> {
+/// Serves `roots` (first match wins, and a page request for an extensionless path gets `index.html` for
+/// client-side routes), `/output/` from `output`, and `/index.js` as the unbundled entry, forwarding other
+/// requests to `api` when given. HTML pages get the live-reload script.
+pub fn listen(port: u16, roots: Vec<PathBuf>, output: PathBuf, api: Option<String>) -> Result<Reloader> {
     let listener = TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("listening on port {port}"))?;
     let clients = Arc::new(Mutex::new(vec![]));
     let reloader = Reloader(clients.clone());
-    let site = Arc::new((roots, output));
+    let site = Arc::new((roots, output, api));
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (site, clients) = (site.clone(), clients.clone());
-            thread::spawn(move || respond(stream, &site.0, &site.1, &clients));
+            thread::spawn(move || respond(stream, &site.0, &site.1, site.2.as_deref(), &clients));
         }
     });
     Ok(reloader)
 }
 
-fn respond(mut s: TcpStream, roots: &[PathBuf], output: &Path, clients: &Mutex<Vec<TcpStream>>) -> io::Result<()> {
+fn respond(mut s: TcpStream, roots: &[PathBuf], output: &Path, api: Option<&str>, clients: &Mutex<Vec<TcpStream>>) -> io::Result<()> {
     let mut reader = BufReader::new(s.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
+    let (mut head, mut page, mut len) = (line.clone(), false, 0);
     let mut header = String::new();
-    while reader.read_line(&mut header)? > 2 { header.clear() }
+    while reader.read_line(&mut header)? > 2 {
+        let lower = header.to_ascii_lowercase();
+        page |= lower.starts_with("accept:") && lower.contains("text/html");
+        if let Some(n) = lower.strip_prefix("content-length:") { len = n.trim().parse().unwrap_or(0) }
+        if !lower.starts_with("connection:") { head += &header }
+        header.clear();
+    }
     let path = line.split_whitespace().nth(1).unwrap_or("/").split(['?', '#']).next().unwrap_or("/");
     if path == "/__pursc/reload" {
         s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-store\r\n\r\n")?;
@@ -101,7 +109,7 @@ fn respond(mut s: TcpStream, roots: &[PathBuf], output: &Path, clients: &Mutex<V
     } else if path == "/index.js" {
         Some((PathBuf::from(ENTRY), format!("import \"/output/{ENTRY}\";\n").into_bytes()))
     } else {
-        let spa = !rel.rsplit('/').next().unwrap_or("").contains('.');
+        let spa = page && !rel.rsplit('/').next().unwrap_or("").contains('.');
         roots.iter().map(|r| file(r.join(rel)))
             .chain(rel.strip_prefix("output/").map(|o| output.join(o)))
             .chain(roots.iter().filter(|_| spa).map(|r| r.join("index.html")))
@@ -109,7 +117,13 @@ fn respond(mut s: TcpStream, roots: &[PathBuf], output: &Path, clients: &Mutex<V
             .and_then(|p| fs::read(&p).ok().map(|b| (p, b)))
     };
     let Some((p, mut body)) = found else {
-        return s.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 9\r\nconnection: close\r\n\r\nNot Found");
+        let Some(mut up) = api.and_then(|a| TcpStream::connect(a).ok()) else {
+            let status = if api.is_some() { "502 Bad Gateway" } else { "404 Not Found" };
+            return write!(s, "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{status}", status.len());
+        };
+        write!(up, "{head}connection: close\r\n\r\n")?;
+        io::copy(&mut reader.take(len), &mut up)?;
+        return io::copy(&mut up, &mut s).map(drop);
     };
     let ty = crate::mime::content_type(&p.to_string_lossy());
     if ty.starts_with("text/html") {

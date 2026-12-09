@@ -48,7 +48,7 @@ jobs:
           )
           rm -rf /tmp/ci-proj
 
-      - name: Web smoke test (init --web, build --web with the template's esbuild and Tailwind, serve)
+      - name: Web smoke test (init --web and --fullstack, build --web with the template's esbuild and Tailwind, serve with the API)
         run: |
           rm -rf /tmp/ci-web
           target/release/pursc init --web /tmp/ci-web
@@ -63,7 +63,20 @@ jobs:
             grep -q "__pursc/reload" page.html && curl -sf http://127.0.0.1:8090/output/Web.Main/index.js > /dev/null
             "$GITHUB_WORKSPACE/target/release/pursc" run
           )
-          rm -rf /tmp/ci-web
+          rm -rf /tmp/ci-full
+          target/release/pursc init --fullstack /tmp/ci-full
+          (
+            cd /tmp/ci-full
+            ln -s /tmp/ci-web/node_modules node_modules
+            "$GITHUB_WORKSPACE/target/release/pursc" build --web
+            if grep -q '"node:' dist/index.js; then echo "the browser bundle imports Node.js modules"; exit 1; fi
+            "$GITHUB_WORKSPACE/target/release/pursc" serve --port 8090 < /dev/null > serve.log 2>&1 &
+            trap "kill $! 2>/dev/null || true; pkill -f /tmp/ci-full/bin/Main || true" EXIT
+            for _ in $(seq 150); do [ "$(curl -s -d 5 http://127.0.0.1:8090/api/click)" = 6 ] && break; sleep 0.2; done
+            [ "$(curl -s -d 5 http://127.0.0.1:8090/api/click)" = 6 ] || { cat serve.log; exit 1; }
+            grep -q "__pursc/reload" <(curl -s -H 'Accept: text/html' http://127.0.0.1:8090/some/route)
+          )
+          rm -rf /tmp/ci-web /tmp/ci-full
 
       - name: Example suites vs Node (Cranelift & LLVM, normal and --checked)
         run: |

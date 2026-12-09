@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.65: full-stack template (`pursc init --fullstack`, `web.api`)
+
+- **`pursc init --fullstack`:** the `--web` app (its counter markup reused, not copied) counting through `src/Api.purs`, a typed `POST /api/click` endpoint (plain integer codec, no JSON library), served by `src/Main.purs` with `handle` behind `spa "dist"`. The server is stateless and says why: requests spread over worker processes, so state belongs in a database. Verified in headless Chrome through `pursc serve` and as one `--release --embed dist` binary in an empty directory; the esbuild bundle has no `node:` imports.
+- **`web.api` (manifest) and `pursc serve`:** with `api: 127.0.0.1:8080`, each rebuild also links the `run` main from the same compile and restarts it, and requests with no file are forwarded to it (502 while it is down), so the page and its API share an origin in development. The dev server now falls back to `index.html` only for page requests (`Accept: text/html`), as `Pursc.HTTP.Static.spa` does, so API paths are not swallowed.
+- **CI:** the web smoke step also builds the full-stack template and calls its API through `pursc serve`.
+
 ## 4.64: faster native links
 
 - **Pre-linked runtime (`runtime::prelinked`):** on Linux the first link after the runtime archive changes turns it into one relocatable object (`cc -r --gc-sections -S`), rooted at the symbols the `pursrt` crates export, and caches it beside the archive (78 MB to 41 MB). Later links read that object instead of searching the archive: the link step drops from about 1.0-1.4 s to 0.5-0.9 s for StaticServer with GNU ld, no lld or mold needed; binaries grow about 3%. Skipped on macOS, for debug builds and when lld or mold is in use; if it cannot be built, the archive is linked as before.

@@ -56,6 +56,7 @@ struct WebEntry {
     entry: Entry,
     public: Option<String>,
     out: Option<String>,
+    api: Option<String>,
     #[serde(default)]
     dev: Vec<String>,
     #[serde(default)]
@@ -64,10 +65,13 @@ struct WebEntry {
 
 /// `package.web`: the browser app in `web/`. `public` (default `web/public`) is served and copied into `out`
 /// (default `dist`); `build` commands run after each web build and `dev` commands run beside `pursc serve`.
+/// `api` is the address (such as `127.0.0.1:8080`) the native `run` main serves on: `pursc serve` rebuilds and
+/// restarts it with the web app and forwards the requests it has no file for to it.
 pub struct Web {
     pub main: String,
     pub public: PathBuf,
     pub out: PathBuf,
+    pub api: Option<String>,
     pub dev: Vec<String>,
     pub build: Vec<String>,
 }
@@ -119,6 +123,7 @@ pub fn load(dir: &Path) -> Result<Manifest> {
             main: p.web.entry.main.unwrap_or_else(|| "Web.Main".into()),
             public: p.web.public.unwrap_or_else(|| "web/public".into()).into(),
             out: p.web.out.unwrap_or_else(|| "dist".into()).into(),
+            api: p.web.api,
             dev: p.web.dev,
             build: p.web.build,
         },
