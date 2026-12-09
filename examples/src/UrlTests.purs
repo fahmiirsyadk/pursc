@@ -26,6 +26,10 @@ absolute =
   , "file:///tmp/x.txt"
   , "ftp://ftp.example.com/pub"
   , "https://example.com/?q=a b"
+  , "https://example.com/?#"
+  , "foo://host"
+  , "blob:https://example.com/id"
+  , "http://1.2.3.4:80/"
   , "not a url"
   , "http://"
   ]

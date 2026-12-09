@@ -82,7 +82,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             return Ok(());
         }
         let p = Project::open(&dir)?;
-        for glob in pkg::all_sources(&dir, &p.home, &p.lock) {
+        for glob in pkg::sources(&dir, &p.home, &p.lock, &["test", "web"]) {
             println!("{}", glob.display());
         }
         return Ok(());
@@ -211,7 +211,8 @@ fn serve(dir: &Path, args: &[String]) -> Result<()> {
     rebuild();
     let mut dev = web.dev.iter().map(|c| crate::web::shell(dir, c).spawn().map(|k| (c, Some(k))).with_context(|| format!("running {c}"))).collect::<Result<Vec<_>>>()?;
     let port = opts.port.unwrap_or(8000);
-    let roots = if web.bundled { vec![out.clone(), dir.join(&web.public)] } else { vec![dir.join(&web.public), out.clone()] };
+    let mut roots = vec![dir.join(&web.public), out.clone()];
+    if web.bundled { roots.reverse() }
     let server = crate::web::listen(port, roots, dir.join("output"), web.api.clone(), web.bundled)?;
     eprintln!("pursc: serving {} on http://127.0.0.1:{port}... Ctrl-C to stop", web.main);
     let assets = || {
@@ -367,7 +368,7 @@ impl Project {
 
     /// Type-checks the project and its packages into `<dir>/output`, with the CoreFn the backend reads.
     fn compile(&self, extra: Option<&str>) -> Result<PathBuf> {
-        let sources = pkg::sources(&self.dir, &self.home, &self.lock, extra);
+        let sources = pkg::sources(&self.dir, &self.home, &self.lock, extra.as_slice());
         purs::compile(&purs::binary(&self.home)?, &self.dir, &sources, extra == Some("web"))?;
         Ok(self.dir.join("output"))
     }
