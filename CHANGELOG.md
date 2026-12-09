@@ -7,6 +7,13 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.72: `Pursc.URL`
+
+- **`Pursc.URL` (`lib/pursc-http`):** a parsed URL as a record of its parts, not an opaque object: `href, protocol, username, password, host, hostname, port, pathname, search, hash, origin`, matching what a WHATWG `URL` reports (colon on `protocol`, empty `port` for a default, `?` and `#` kept, `"null"` origin for a scheme without one). `parse`, `parseWith base`, `parseRelative`, `canParse`, `render`, `portOf`. The eleven labels are numbers 53 to 63 in `crates/registry.rs`, which fills the last free range there.
+- **Two sides, one behavior:** natively the `url` crate parses and builds the record (`crates/pursrt-ext/src/url.rs`, `rt_url_parse`); on Node, `new URL(input, base)` with the same fields (`Pursc/URL.js`). The runtime module is `url.rs`, so it writes `use ::url::…` — a local `mod url` otherwise shadows the crate of that name.
+- **`UrlTests` (example suite, CI):** twelve absolute URLs and six references against a base, printing every part. Node and pursrt agree byte for byte on IDN and percent-encoding, IPv6, credentials, default ports, `mailto:` and `file:` origins and relative resolution, and the `--checked` build leaks 0 cells.
+- **Docs:** `docs/content/http.md` gains "Parsing a URL".
+
 ## 4.71: `pursc sources`
 
 - **`pursc sources`** prints the globs the project compiles, one per line: `src/`, then `test/` and `web/` where they exist, then every package in `pursc.lock` from the shared cache. It is what an editor asks for, and what a script that builds with bare `purs` used to derive by hand.

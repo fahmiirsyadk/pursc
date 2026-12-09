@@ -18,6 +18,7 @@ mod pg;
 mod sqlite;
 mod stream;
 mod sys;
+mod url;
 
 #[allow(dead_code)]
 mod registry {

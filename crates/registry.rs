@@ -124,10 +124,20 @@ labels! {
     MINUTE = 50 "minute"
     SECOND = 51 "second"
     MILLISECOND = 52 "millisecond"
+    HREF = 53 "href"
+    PROTOCOL = 54 "protocol"
+    USERNAME = 55 "username"
+    PASSWORD = 56 "password"
+    HOST = 57 "host"
+    HOSTNAME = 58 "hostname"
+    PORT = 59 "port"
+    PATHNAME = 60 "pathname"
+    SEARCH = 61 "search"
+    HASH = 62 "hash"
+    ORIGIN = 63 "origin"
 }
 
-/// The compiler numbers every other label from this value on. Labels 53 to 63 are free; 30 to 39 are reserved for the
-/// exceptions and node area.
+/// The compiler numbers every other label from this value on. 30 to 39 are reserved for the exceptions and node area.
 pub const DYNAMIC_LABELS: u64 = 64;
 
 const fn same(a: &str, b: &str) -> bool {

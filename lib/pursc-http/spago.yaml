@@ -11,6 +11,7 @@ package:
     - foreign-object
     - integers
     - maybe
+    - nullable
     - prelude
     - strings
     - tuples
