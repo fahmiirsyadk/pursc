@@ -87,7 +87,7 @@ jobs:
           bin/Main > serve.log 2>&1 &
           trap "kill $! 2>/dev/null || true" EXIT
           for _ in $(seq 100); do curl -sf http://127.0.0.1:8080/ > page.html && break; sleep 0.2; done
-          grep -q "/index.js" page.html && curl -sf -H "Accept: text/html" http://127.0.0.1:8080/docs/web > /dev/null
+          grep -q 'src="index.js"' page.html && curl -sf -H "Accept: text/html" http://127.0.0.1:8080/docs/web > /dev/null
 
       - name: Example suites vs Node (Cranelift & LLVM, normal and --checked)
         run: |
