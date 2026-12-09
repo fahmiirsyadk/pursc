@@ -231,3 +231,4 @@ uint64_t ps_c_add(uint64_t a, uint64_t b) {
 - [Benchmarks](docs/BENCHMARKS.md) — compute, CLI, and async HTTP results
 - [Toolchain](docs/TOOLCHAIN.md) — package sets, `pursc.lock`, and distribution
 - [Architecture](docs/ARCHITECTURE.md) — compiler pipeline and runtime internals
+- [Website](docs/) — the pursc introduction and documentation, a browser app built and served with pursc itself

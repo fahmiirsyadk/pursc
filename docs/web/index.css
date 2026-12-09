@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, monospace;
+  --color-ground: #f3f2ef;
+  --color-raised: #fefefd;
+  --color-inset: #ededea;
+  --color-subtle: #e7e6e3;
+  --color-hairline: #dad9d5;
+  --color-track: #999893;
+  --color-ink: #535248;
+  --color-ink-strong: #45433d;
+  --color-ink-soft: #6e6d68;
+  --color-ink-faint: #8c8b84;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-ground: #171716;
+    --color-raised: #252423;
+    --color-inset: #21201f;
+    --color-subtle: #282826;
+    --color-hairline: #2c2c2a;
+    --color-track: #565552;
+    --color-ink: #c1bfb3;
+    --color-ink-strong: #d9d7cd;
+    --color-ink-soft: #92918b;
+    --color-ink-faint: #77766d;
+  }
+}
+
+@layer base {
+  html {
+    @apply bg-ground font-sans text-ink antialiased;
+    line-height: 1.6;
+  }
+}
+
+@layer components {
+  .wide { @apply mx-auto w-full max-w-[72rem] px-[clamp(1.25rem,4vw,2.5rem)]; }
+  .topbar { @apply sticky top-0 z-10 border-b border-hairline bg-ground/90 backdrop-blur; }
+  .label { @apply mb-2.5 block text-xs font-semibold uppercase tracking-[.06em] text-ink-soft; }
+  .headline, .doc h1 { @apply font-bold leading-[1.05] tracking-[-.035em] text-ink-strong; text-wrap: balance; }
+  .hero { @apply grid items-end gap-x-[clamp(2rem,5vw,4rem)] gap-y-7 pt-[clamp(2.5rem,5vw,4rem)] pb-[clamp(1.75rem,3vw,2.5rem)] md:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]; }
+  .hero h1 { font-size: clamp(2.25rem, 1.3rem + 2.8vw, 3.5rem); }
+  .pill { @apply inline-flex items-center gap-2 justify-self-start rounded-full border border-hairline bg-raised px-3 py-1 text-sm text-ink-soft hover:text-ink-strong; }
+  .button { @apply inline-flex h-9 items-center gap-2 rounded-lg border border-hairline bg-raised px-3.5 text-sm font-semibold text-ink-strong hover:border-track; }
+  .button-strong { @apply border-ink-strong bg-ink-strong text-ground hover:opacity-90; }
+  .command { @apply flex min-w-0 items-center gap-2 rounded-lg border border-hairline bg-inset py-1.5 pr-1.5 pl-3.5; }
+  .command code { @apply min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-sm text-ink-strong; scrollbar-width: none; }
+  .command .button { @apply h-8 px-3 text-ink-soft; }
+  .frame, .doc pre { @apply overflow-x-auto rounded-[10px] border border-hairline bg-inset p-5 font-mono text-[.8125rem] leading-6 text-ink-strong; }
+  .features { @apply mt-[clamp(2.5rem,5vw,4rem)] grid gap-y-[clamp(3rem,6vw,4.5rem)] border-t border-hairline pt-[clamp(2.5rem,5vw,4rem)]; }
+  .feature { @apply grid items-center gap-x-[clamp(1.75rem,4vw,3rem)] gap-y-5 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]; }
+  .feature-flip { @apply md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]; }
+  .feature-flip > :first-child { @apply md:order-2; }
+  .section { @apply mt-[clamp(3rem,6vw,4.5rem)] border-t border-hairline pt-[clamp(2.5rem,5vw,4rem)]; }
+  .cells { @apply mt-6 grid border-t border-l border-hairline sm:grid-cols-2 lg:grid-cols-3; }
+  .cell { @apply border-r border-b border-hairline px-5 pt-4 pb-5; }
+  .head { @apply mb-4 flex items-center justify-between gap-4 border-b border-hairline pb-2.5; }
+  .docs { @apply grid gap-10 py-10 md:grid-cols-[13rem_minmax(0,1fr)]; }
+  .nav { @apply block rounded-md px-2 py-1 text-ink-soft hover:bg-subtle hover:text-ink-strong; }
+  .nav-on { @apply bg-subtle font-semibold text-ink-strong; }
+
+  .doc h1 { @apply text-4xl; }
+  .doc h2 { @apply mt-12 border-t border-hairline pt-8 text-xl font-semibold text-ink-strong; }
+  .doc h3 { @apply mt-8 font-semibold text-ink-strong; }
+  .doc p, .doc li { @apply text-ink; }
+  .doc p, .doc ul, .doc ol { @apply mt-4; }
+  .doc ul { @apply list-disc pl-5; }
+  .doc ol { @apply list-decimal pl-5; }
+  .doc li + li { @apply mt-1.5; }
+  .doc pre { @apply mt-5; }
+  .doc :not(pre) > code { @apply rounded border border-hairline bg-inset px-1.5 py-px font-mono text-[.85em] text-ink-strong; }
+  .doc a { @apply underline decoration-track underline-offset-4 hover:text-ink-strong; }
+  .doc table { @apply mt-5 w-full text-left text-sm; }
+  .doc th, .doc td { @apply border-b border-hairline py-2 pr-4; }
+}

@@ -1,0 +1,9 @@
+[
+  { "slug": "getting-started", "title": "Getting started" },
+  { "slug": "cli", "title": "Command line" },
+  { "slug": "http", "title": "HTTP server" },
+  { "slug": "web", "title": "Browser apps" },
+  { "slug": "packages", "title": "Packages" },
+  { "slug": "deploy", "title": "Deploy" },
+  { "slug": "ffi", "title": "C FFI" }
+]

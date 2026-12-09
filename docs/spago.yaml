@@ -1,0 +1,28 @@
+package:
+  name: docs
+  dependencies:
+    - aff
+    - console
+    - effect
+    - prelude
+    - pursc-http
+  web:
+    main: Web.Main
+    dependencies:
+      - foreign
+      - foreign-object
+      - halogen
+      - halogen-subscriptions
+      - web-events
+      - web-html
+      - web-uievents
+    dev:
+      - node --watch-path=content scripts/content.mjs
+      - tailwindcss -i web/index.css -o dist/index.css --watch
+    build:
+      - node scripts/content.mjs
+      - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js
+      - tailwindcss -i web/index.css -o dist/index.css --minify
+workspace:
+  packageSet:
+    registry: 77.10.1

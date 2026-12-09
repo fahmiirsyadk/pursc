@@ -78,6 +78,17 @@ jobs:
           )
           rm -rf /tmp/ci-web /tmp/ci-full
 
+      - name: Docs site
+        run: |
+          cd docs
+          npm install --no-audit --no-fund
+          "$GITHUB_WORKSPACE/target/release/pursc" build --web
+          "$GITHUB_WORKSPACE/target/release/pursc" build --release --embed dist
+          bin/Main > serve.log 2>&1 &
+          trap "kill $! 2>/dev/null || true" EXIT
+          for _ in $(seq 100); do curl -sf http://127.0.0.1:8080/ > page.html && break; sleep 0.2; done
+          grep -q "/index.js" page.html && curl -sf -H "Accept: text/html" http://127.0.0.1:8080/docs/web > /dev/null
+
       - name: Example suites vs Node (Cranelift & LLVM, normal and --checked)
         run: |
           PURS=$(ls "$HOME/.cache/pursc/purs/"*/purs | head -1)

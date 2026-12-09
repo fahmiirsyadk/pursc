@@ -1,0 +1,176 @@
+{
+  "release": {
+    "label": "What's new: JSON codecs that compose",
+    "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md"
+  },
+  "hero": {
+    "title": "PureScript, straight to native code",
+    "lede": "pursc turns PureScript into native executables for Linux and macOS. Write the way you're used to, run one command, and get a program that needs no Node.js beside it and has no garbage collector to pause it. It fetches the compiler and your packages for you.",
+    "download": {
+      "label": "Download for Linux",
+      "url": "https://github.com/fahmiirsyadk/pursc/releases/latest"
+    },
+    "guide": {
+      "label": "Read the guide",
+      "url": "/docs"
+    },
+    "terminal": "Or install from a terminal",
+    "install": "curl -fsSL https://github.com/fahmiirsyadk/pursc/releases/latest/download/install.sh | sh",
+    "facts": [
+      {
+        "label": "Linux · macOS",
+        "url": ""
+      },
+      {
+        "label": "Source on GitHub",
+        "url": "https://github.com/fahmiirsyadk/pursc"
+      }
+    ]
+  },
+  "showcase": {
+    "code": "$ pursc init --example fullstack my-app && cd my-app\n$ npm install\n$ pursc serve\npursc: built bin/Main\npursc: serving Web.Main on http://127.0.0.1:8000... Ctrl-C to stop\n\n$ pursc build --web && pursc build --release --embed dist\npursc: built bin/Main\n$ ./bin/Main    # the API and the pages, from one file",
+    "caption": "From a new project to one binary that serves a typed API and the page that calls it"
+  },
+  "bands": [
+    {
+      "card": {
+        "icon": "zap",
+        "title": "One command, one program",
+        "body": "Run pursc build --release and each module with a main becomes an executable in bin/. There is nothing to install beside it, and memory is freed the moment a value is no longer used, so there are no pauses to tune. An HTTP server comes out at about 1.4 MB."
+      },
+      "shot": {
+        "code": "$ pursc build --release\npursc: built bin/Main\n$ ls -lh bin/Main\n-rwxr-xr-x  1.4M  bin/Main\n$ ./bin/Main",
+        "caption": "A release build: LLVM -O3, stripped and ready to copy"
+      }
+    },
+    {
+      "card": {
+        "icon": "server",
+        "title": "A server is a list of routes",
+        "body": "A route is a value, built from lit, int and str and joined with </>. The path that matches a request also builds the link to it, so links can't drift from the routes that answer them. Middleware is a function from one handler to another."
+      },
+      "shot": {
+        "code": "userRoute = lit \"users\" </> int \"id\"\n\napp =\n  [ get (lit \"health\") \\_ r -> text r \"ok\"\n  , get userRoute \\id _ r -> text r (\"user \" <> show id)\n  ]\n\nmain = serveReply 8080 (withLogging (dispatch app notFound))\n\nlink userRoute 7  -- \"/users/7\"",
+        "caption": "Routes, their links and the server, in one file"
+      }
+    },
+    {
+      "card": {
+        "icon": "code",
+        "title": "One API, checked on both sides",
+        "body": "Write an endpoint once, in a module the server and the page both import. The server answers it with handle, the page calls it with call, and a JSON codec carries the values both ways. Change the endpoint, and whichever side no longer fits stops compiling."
+      },
+      "shot": {
+        "code": "click :: Endpoint (Int -> Aff Tally) Int Tally\nclick = { method: \"POST\", path: lit \"api\" </> lit \"click\"\n        , request: json int, response: json tallyJson }\n\n-- server\nhandle click (pure <<< tally <<< add 1)\n\n-- page\nH.put =<< H.liftAff <<< call \"\" click =<< H.gets _.count",
+        "caption": "From examples/fullstack: the endpoint, the server and the page"
+      }
+    },
+    {
+      "card": {
+        "icon": "lines",
+        "title": "Your web tools, not ours",
+        "body": "pursc compiles your browser code and serves it while you work. Bundling and CSS stay with the tools you already use, such as esbuild, Vite or Tailwind, run from your own node_modules. pursc serve reloads the page on save and restarts your API beside it."
+      },
+      "shot": {
+        "code": "web:\n  main: Web.Main\n  api: 127.0.0.1:8080\n  dev:\n    - tailwindcss -i web/index.css -o dist/index.css --watch\n  build:\n    - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js",
+        "caption": "The web section of spago.yaml"
+      }
+    },
+    {
+      "card": {
+        "icon": "box",
+        "title": "Ship one file",
+        "body": "pursc build --embed dist puts the built site inside the binary. Copy that one file to a server and run it: it answers the API and serves the pages, with ETags, and long caching for files with a hash in their name."
+      },
+      "shot": {
+        "code": "main = serveReply 8080 (spa \"dist\" (dispatch api notFound))\n\n$ pursc build --release --embed dist\n$ scp bin/Main server:\n$ ssh server ./Main",
+        "caption": "The API and the site it serves, deployed by copying one file"
+      }
+    }
+  ],
+  "more": "And also",
+  "cards": [
+    {
+      "icon": "globe",
+      "title": "HTTP",
+      "body": "Routes, middleware, HTTPS and WebSockets, with typed paths."
+    },
+    {
+      "icon": "folder",
+      "title": "Files and sockets",
+      "body": "Async file and TCP I/O on Aff."
+    },
+    {
+      "icon": "database",
+      "title": "PostgreSQL",
+      "body": "TLS, a pool that replaces dropped connections, and cached prepared statements."
+    },
+    {
+      "icon": "disk",
+      "title": "SQLite",
+      "body": "Bundled into the binary, with nothing to install."
+    },
+    {
+      "icon": "lock",
+      "title": "Crypto",
+      "body": "SHA-256, HMAC, AES-256-GCM, scrypt, secure random bytes and JWT."
+    },
+    {
+      "icon": "braces",
+      "title": "JSON",
+      "body": "Codecs built field by field, with errors that name the path to the bad value."
+    },
+    {
+      "icon": "cpu",
+      "title": "Cross-compiling",
+      "body": "Build for another Linux or macOS target with --target, or fully static with musl."
+    },
+    {
+      "icon": "plug",
+      "title": "C FFI",
+      "body": "Call your own C functions. pursc compiles and links them for you."
+    },
+    {
+      "icon": "alert",
+      "title": "Stack traces",
+      "body": "A crash shows the PureScript functions it came through."
+    },
+    {
+      "icon": "refresh",
+      "title": "Live reload",
+      "body": "pursc serve recompiles on save and reloads the page."
+    },
+    {
+      "icon": "copy",
+      "title": "Examples",
+      "body": "Start from one with pursc init --example fullstack."
+    },
+    {
+      "icon": "package",
+      "title": "Packages",
+      "body": "Registry package sets, locked in pursc.lock. No spago needed."
+    }
+  ],
+  "news": {
+    "title": "What's new in 4.66",
+    "summary": "JSON codecs that compose, and a full-stack example that uses them.",
+    "items": [
+      {
+        "lead": "Pursc.HTTP.Json",
+        "text": "int, number, string, boolean, array and maybe, and object with field for records. A decode error names the path, such as friends: 0: since: expected an integer."
+      },
+      {
+        "lead": "One tally, both sides",
+        "text": "examples/fullstack returns a JSON record built by one shared function, used by the server and the page."
+      },
+      {
+        "lead": "Checked against Node",
+        "text": "JsonTests round-trips records, ignores extra fields and reports errors the same way on every backend."
+      }
+    ],
+    "changelog": {
+      "label": "Full changelog",
+      "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md"
+    }
+  }
+}
