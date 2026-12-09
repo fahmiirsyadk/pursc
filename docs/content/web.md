@@ -1,8 +1,6 @@
-# Browser apps
+A project ships a browser app from `web/`, sharing the modules in `src/` with the native side. pursc compiles the PureScript and serves it; bundling and CSS stay with the tools you already use.
 
 ## Setup
-
-A project ships a browser app from `web/`, sharing modules in `src/` with the native side. pursc compiles PureScript and serves it. Bundling and CSS stay with your own tools (esbuild, Vite, purs-backend-es, Tailwind), run from `node_modules/.bin`.
 
 ```bash
 pursc init --example web my-app && cd my-app && npm install
@@ -26,6 +24,11 @@ package:
       - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js
       - tailwindcss -i web/index.css -o dist/index.css --minify
 ```
+
+- **`main`** is the module whose `main` starts the app.
+- **`public`** is served as-is in development and copied into `out` by a build.
+- **`dev` and `build`** are your commands, run from `node_modules/.bin`.
+- **`api`** names the native program that answers requests the dev server has no file for.
 
 ## Development
 

@@ -3,6 +3,7 @@ module Web.Main where
 import Prelude
 
 import Data.Either (hush)
+import Data.Foldable (for_)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Effect (Effect)
 import Effect.Aff (Aff, attempt)
@@ -16,17 +17,19 @@ import Halogen.VDom.Driver (runUI)
 import Pursc.HTTP.Api (call)
 import Pursc.HTTP.Client (fetchText)
 import Site.Content (homeEndpoint, pagesEndpoint)
-import Site.Routes (Page(..), routeOf)
+import Site.Routes (Page, docSlug, routeOf)
 import Site.View (Action(..), State, render)
 import Web.Event.Event (EventType(..), preventDefault)
 import Web.Event.EventTarget (addEventListener, eventListener)
 import Web.HTML (window)
 import Web.HTML.History (DocumentTitle(..), URL(..), pushState)
-import Web.HTML.Location (pathname)
-import Web.HTML.Window (history, location, scroll, toEventTarget)
+import Web.HTML.Window (history, scroll, toEventTarget)
 import Web.UIEvent.MouseEvent as ME
 
 foreign import copyText :: String -> Effect Unit
+
+-- | The path below the document's base URL.
+foreign import currentPath :: Effect String
 
 main :: Effect Unit
 main = do
@@ -46,8 +49,8 @@ handleAction = case _ of
     { emitter, listener } <- liftEffect HS.create
     void (H.subscribe emitter)
     liftEffect (onPopState listener)
-    pages <- H.liftAff (fetchOr (call "" pagesEndpoint unit))
-    home <- H.liftAff (fetchOr (call "" homeEndpoint unit))
+    pages <- H.liftAff (fetchOr (call "." pagesEndpoint unit))
+    home <- H.liftAff (fetchOr (call "." homeEndpoint unit))
     H.modify_ _ { pages = fromMaybe [] pages, home = home }
     H.gets _.route >>= loadRoute
   Navigate ev href ->
@@ -55,29 +58,23 @@ handleAction = case _ of
       liftEffect do
         preventDefault (ME.toEvent ev)
         pushPath href
-      showPath href
-  Popped -> liftEffect currentPath >>= showPath
+      showCurrent
+  Popped -> showCurrent
   Copy text -> liftEffect (copyText text)
 
-showPath :: forall m. MonadAff m => String -> H.HalogenM State Action () Void m Unit
-showPath = loadRoute <<< routeOf
+showCurrent :: forall m. MonadAff m => H.HalogenM State Action () Void m Unit
+showCurrent = liftEffect currentPath >>= loadRoute <<< routeOf
 
 loadRoute :: forall m. MonadAff m => Maybe Page -> H.HalogenM State Action () Void m Unit
 loadRoute route = do
+  pages <- H.gets _.pages
   H.modify_ _ { route = route, html = Nothing }
-  case route of
-    Just (DocPage slug) -> do
-      html <- H.liftAff (fetchOr (fetchText ("/content/" <> slug <> ".html")))
-      H.modify_ _ { html = html }
-    _ -> pure unit
+  for_ (route >>= docSlug (map _.slug pages)) \slug -> do
+    html <- H.liftAff (fetchOr (fetchText ("content/" <> slug <> ".html")))
+    H.modify_ _ { html = html }
 
 fetchOr :: forall a. Aff a -> Aff (Maybe a)
 fetchOr = map hush <<< attempt
-
-currentPath :: Effect String
-currentPath = do
-  w <- window
-  pathname =<< location w
 
 pushPath :: String -> Effect Unit
 pushPath path = do

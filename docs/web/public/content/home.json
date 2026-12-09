@@ -1,27 +1,136 @@
 {
+  "site": {
+    "brand": "pursc",
+    "nav": [
+      {
+        "icon": "download",
+        "label": "Download",
+        "url": "https://github.com/fahmiirsyadk/pursc/releases/latest"
+      },
+      {
+        "icon": "book",
+        "label": "Guide",
+        "url": "./docs"
+      },
+      {
+        "icon": "history",
+        "label": "Changelog",
+        "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md"
+      },
+      {
+        "icon": "layers",
+        "label": "Examples",
+        "url": "https://github.com/fahmiirsyadk/pursc/tree/main/examples"
+      }
+    ],
+    "star": {
+      "icon": "star",
+      "label": "Star",
+      "url": "https://github.com/fahmiirsyadk/pursc"
+    },
+    "download": {
+      "icon": "download",
+      "label": "Download",
+      "url": "https://github.com/fahmiirsyadk/pursc/releases/latest"
+    },
+    "about": "PureScript in, native out. pursc is a compiler and a set of libraries for one program that serves an API and the page that calls it.",
+    "version": "0.1.4 · Linux x86_64, aarch64 · macOS arm64",
+    "columns": [
+      {
+        "label": "Product",
+        "links": [
+          {
+            "icon": "download",
+            "label": "Download",
+            "url": "https://github.com/fahmiirsyadk/pursc/releases/latest"
+          },
+          {
+            "icon": "play",
+            "label": "Getting started",
+            "url": "./docs/getting-started"
+          },
+          {
+            "icon": "book",
+            "label": "Guide",
+            "url": "./docs"
+          },
+          {
+            "icon": "history",
+            "label": "Changelog",
+            "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md"
+          }
+        ]
+      },
+      {
+        "label": "Resources",
+        "links": [
+          {
+            "icon": "code",
+            "label": "Source on GitHub",
+            "url": "https://github.com/fahmiirsyadk/pursc"
+          },
+          {
+            "icon": "layers",
+            "label": "Examples",
+            "url": "https://github.com/fahmiirsyadk/pursc/tree/main/examples"
+          },
+          {
+            "icon": "scale",
+            "label": "Benchmarks",
+            "url": "https://github.com/fahmiirsyadk/pursc/blob/main/docs/BENCHMARKS.md"
+          },
+          {
+            "icon": "package",
+            "label": "Releases",
+            "url": "https://github.com/fahmiirsyadk/pursc/releases"
+          }
+        ]
+      }
+    ],
+    "fine": "pursc · PureScript, straight to native code · built in the open on GitHub",
+    "missing": {
+      "title": "Page not found",
+      "lede": "That page is not here. The guide picks up from the start.",
+      "back": {
+        "icon": "arrow",
+        "label": "Back to the start",
+        "url": "./"
+      }
+    }
+  },
   "release": {
     "label": "What's new: JSON codecs that compose",
-    "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md"
+    "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md",
+    "icon": "spark"
   },
   "hero": {
     "title": "PureScript, straight to native code",
     "lede": "pursc turns PureScript into native executables for Linux and macOS. Write the way you're used to, run one command, and get a program that needs no Node.js beside it and has no garbage collector to pause it. It fetches the compiler and your packages for you.",
     "download": {
+      "icon": "download",
       "label": "Download for Linux",
       "url": "https://github.com/fahmiirsyadk/pursc/releases/latest"
     },
     "guide": {
+      "icon": "book",
       "label": "Read the guide",
-      "url": "/docs"
+      "url": "./docs"
     },
     "terminal": "Or install from a terminal",
     "install": "curl -fsSL https://github.com/fahmiirsyadk/pursc/releases/latest/download/install.sh | sh",
     "facts": [
       {
+        "icon": "monitor",
         "label": "Linux · macOS",
         "url": ""
       },
       {
+        "icon": "package",
+        "label": "1.4 MB binaries",
+        "url": ""
+      },
+      {
+        "icon": "code",
         "label": "Source on GitHub",
         "url": "https://github.com/fahmiirsyadk/pursc"
       }
@@ -169,6 +278,7 @@
       }
     ],
     "changelog": {
+      "icon": "history",
       "label": "Full changelog",
       "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md"
     }

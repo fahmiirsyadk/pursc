@@ -6,9 +6,10 @@ module Site.View
 
 import Prelude
 
-import Data.Array (find, null)
+import Data.Array (find)
+import Data.Int (odd)
 import Data.FunctorWithIndex (mapWithIndex)
-import Data.Maybe (Maybe(..), fromMaybe, maybe)
+import Data.Maybe (Maybe(..), maybe)
 import Data.String.CodeUnits as SCU
 import Data.Tuple (Tuple(..))
 import Foreign.Object as Object
@@ -17,8 +18,8 @@ import Halogen.HTML.Core (AttrName(..), ElemName(..), Namespace(..), PropName(..
 import Halogen.HTML.Elements (elementNS)
 import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
-import Site.Content (Band, Card, Home, Item, Link, NavPage, Shot)
-import Site.Routes (Page(..), hrefOf)
+import Site.Content (Band, Card, Column, Home, Item, Link, Missing, NavPage, Shot, Site)
+import Site.Routes (Page(..), docSlug, hrefOf)
 import Web.UIEvent.MouseEvent (MouseEvent)
 
 data Action = Init | Navigate MouseEvent String | Popped | Copy String
@@ -55,6 +56,15 @@ icons = Object.fromFoldable
   , Tuple "spark" "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"
   , Tuple "arrow" "M5 12h14M13 6l6 6-6 6"
   , Tuple "terminal" "M4 17l6-5-6-5M12 19h8"
+  , Tuple "history" "M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2"
+  , Tuple "star" "M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.2-6.2 3.2L7 14.2 2 9.3l6.9-1z"
+  , Tuple "download" "M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"
+  , Tuple "book" "M4 19.5V5a2 2 0 012-2h14v16H6.5a2.5 2.5 0 000 5H20v-5"
+  , Tuple "play" "M6 3l14 9-14 9z"
+  , Tuple "upload" "M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12"
+  , Tuple "scale" "M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 006 0zM19 7l-3 7a3 3 0 006 0z"
+  , Tuple "monitor" "M3 4h18v12H3zM8 20h8M12 16v4"
+  , Tuple "layers" "M12 2L2 7l10 5 10-5zM2 17l10 5 10-5M2 12l10 5 10-5"
   ]
 
 klass :: forall r i. String -> HP.IProp (class :: String | r) i
@@ -64,20 +74,24 @@ svgNs :: Namespace
 svgNs = Namespace "http://www.w3.org/2000/svg"
 
 icon :: forall w. String -> HTML w
-icon name = elementNS svgNs (ElemName "svg")
-  (map (\(Tuple k v) -> HP.attr (AttrName k) v)
-    [ Tuple "class" "h-[1.1em] w-[1.1em] shrink-0", Tuple "viewBox" "0 0 24 24", Tuple "fill" "none", Tuple "stroke" "currentColor"
-    , Tuple "stroke-width" "1.75", Tuple "stroke-linecap" "round", Tuple "stroke-linejoin" "round", Tuple "aria-hidden" "true" ])
-  [ elementNS svgNs (ElemName "path") [ HP.attr (AttrName "d") (fromMaybe "" (Object.lookup name icons)) ] [] ]
-
--- | A link: routed in the page when it starts with /, else a plain link.
-anchor :: forall w. String -> String -> Array (HTML w) -> HTML w
-anchor style href = HH.a ([ klass style, HP.href href ] <> if isLocal then [ HE.onClick \ev -> Navigate ev href ] else [])
+icon name = maybe (HH.text "") draw (Object.lookup name icons)
   where
-  isLocal = SCU.take 1 href == "/"
+  draw d = elementNS svgNs (ElemName "svg")
+    (map (\(Tuple k v) -> HP.attr (AttrName k) v)
+      [ Tuple "class" "icon", Tuple "viewBox" "0 0 24 24", Tuple "fill" "none", Tuple "stroke" "currentColor"
+      , Tuple "stroke-width" "1.75", Tuple "stroke-linecap" "round", Tuple "stroke-linejoin" "round", Tuple "aria-hidden" "true" ])
+    [ elementNS svgNs (ElemName "path") [ HP.attr (AttrName "d") d ] [] ]
 
-textLink :: forall w. String -> Link -> HTML w
-textLink style l = anchor style l.url [ HH.text l.label ]
+-- | A link: routed in the page when it is relative (starts with .), else a plain link.
+anchor :: forall w. String -> String -> Array (HTML w) -> HTML w
+anchor style href = HH.a ([ klass style, HP.href href ] <> if SCU.take 1 href == "." then [ HE.onClick \ev -> Navigate ev href ] else [])
+
+linkTo :: forall w. String -> Link -> HTML w
+linkTo style l = anchor style l.url [ icon l.icon, HH.text l.label ]
+
+-- | A link that leads on, with a trailing arrow.
+onward :: forall w. String -> Link -> HTML w
+onward style l = anchor style l.url [ icon l.icon, HH.text l.label, icon "arrow" ]
 
 label :: forall w. String -> HTML w
 label t = HH.span [ klass "label" ] [ HH.text t ]
@@ -91,24 +105,23 @@ shot s = HH.figure [ klass "grid gap-3" ]
 command :: forall w. String -> HTML w
 command c = HH.div [ klass "command" ]
   [ HH.code_ [ HH.span [ klass "select-none text-ink-faint mr-2.5" ] [ HH.text "$" ], HH.text c ]
-  , HH.button [ klass "button text-xs", HE.onClick \_ -> Copy c ] [ icon "copy", HH.text "Copy" ]
+  , HH.button [ klass "button", HE.onClick \_ -> Copy c ] [ icon "copy", HH.text "Copy" ]
   ]
 
+brand :: forall w. String -> HTML w
+brand name = anchor "brand" (hrefOf Home) [ icon "zap", HH.span [ klass "wordmark" ] [ HH.text name, HH.span [ klass "stop" ] [ HH.text "." ] ] ]
+
 hero :: forall w. Home -> HTML w
-hero { release, hero: h } = HH.section [ klass "hero" ]
+hero { release, hero: h } = HH.section [ klass "band hero" ]
   [ HH.div [ klass "grid gap-4" ]
-      [ textLink "pill" release
+      [ onward "more" release
       , HH.h1 [ klass "headline" ] [ HH.text h.title ]
       , HH.p [ klass "max-w-[36rem] text-lg text-ink-soft" ] [ HH.text h.lede ]
       ]
   , HH.div [ klass "grid gap-4" ]
-      [ HH.div [ klass "flex flex-wrap gap-2.5" ]
-          [ anchor "button button-strong" h.download.url [ icon "arrow", HH.text h.download.label ]
-          , anchor "button" h.guide.url [ icon "lines", HH.text h.guide.label ]
-          ]
+      [ HH.div [ klass "flex flex-wrap gap-2.5" ] [ linkTo "button button-strong" h.download, linkTo "button" h.guide ]
       , HH.div [ klass "grid gap-2" ] [ HH.span [ klass "label flex items-center gap-1.5" ] [ icon "terminal", HH.text h.terminal ], command h.install ]
-      , HH.ul [ klass "flex flex-wrap gap-x-5 gap-y-1 text-sm text-ink-soft" ]
-          (map (\f -> HH.li_ [ if f.url == "" then HH.text f.label else textLink "hover:text-ink-strong" f ]) h.facts)
+      , HH.ul [ klass "flex flex-wrap gap-x-5 gap-y-1 text-sm text-ink-soft" ] (map (\f -> HH.li_ [ linkTo "fact" f ]) h.facts)
       ]
   ]
 
@@ -116,9 +129,9 @@ cardTitle :: forall w. Card -> HTML w
 cardTitle c = HH.span [ klass "flex items-center gap-2" ] [ icon c.icon, HH.text c.title ]
 
 band :: forall w. Int -> Band -> HTML w
-band i b = HH.article [ klass ("feature" <> if i `mod` 2 == 1 then " feature-flip" else "") ]
+band i b = HH.article [ klass ("band feature" <> if odd i then " feature-flip" else "") ]
   [ HH.div [ klass "grid content-start gap-2" ]
-      [ HH.h2 [ klass "text-xl font-semibold text-ink-strong" ] [ cardTitle b.card ]
+      [ HH.h2 [ klass "text-xl" ] [ cardTitle b.card ]
       , HH.p [ klass "text-ink-soft" ] [ HH.text b.card.body ]
       ]
   , shot b.shot
@@ -131,66 +144,95 @@ card c = HH.div [ klass "cell" ]
   ]
 
 newsItem :: forall w. Item -> HTML w
-newsItem n = HH.li_ [ HH.strong [ klass "text-ink-strong" ] [ HH.text (n.lead <> ":") ], HH.text (" " <> n.text) ]
+newsItem n = HH.li_ [ HH.strong_ [ HH.text (n.lead <> ":") ], HH.text (" " <> n.text) ]
 
-landing :: forall w. Home -> HTML w
-landing h = HH.div [ klass "wide" ]
+landing :: forall w. Home -> Array (HTML w)
+landing h =
   [ hero h
-  , shot h.showcase
-  , HH.section [ klass "features" ] (mapWithIndex band h.bands)
-  , HH.section [ klass "section" ] [ label h.more, HH.dl [ klass "cells" ] (map card h.cards) ]
-  , HH.section [ klass "section" ]
-      [ HH.div [ klass "head" ] [ HH.span [ klass "label m-0 flex items-center gap-1.5" ] [ icon "spark", HH.text h.news.title ], textLink "flex items-center gap-1 text-sm" h.news.changelog ]
-      , HH.p_ [ HH.text h.news.summary ]
-      , HH.ul [ klass "mt-3 grid list-disc gap-2 pl-5" ] (map newsItem h.news.items)
+  , HH.section [ klass "band" ] [ shot h.showcase ]
+  ]
+    <> mapWithIndex band h.bands
+    <> [ HH.section [ klass "band" ] [ label h.more, HH.dl [ klass "cells" ] (map card h.cards) ]
+       , HH.section [ klass "band" ]
+           [ HH.div [ klass "head" ]
+               [ HH.h2 [ klass "label flex items-center gap-1.5" ] [ icon "history", HH.text h.news.title ]
+               , onward "more" h.news.changelog
+               ]
+           , HH.div [ klass "prose" ] [ HH.p_ [ HH.text h.news.summary ], HH.ul_ (map newsItem h.news.items) ]
+           ]
+       ]
+
+pageHead :: forall w. String -> String -> String -> HTML w
+pageHead i title lede = HH.div [ klass "page-head" ]
+  [ HH.h1_ [ icon i, HH.text title ]
+  , HH.p [ klass "lede" ] [ HH.text lede ]
+  ]
+
+chapter :: forall w. String -> NavPage -> HTML w
+chapter slug p = HH.li_ [ anchor (if p.slug == slug then "on" else "") (hrefOf (DocPage p.slug)) [ icon p.icon, HH.span_ [ HH.text p.title ] ] ]
+
+guide :: forall w. Site -> Array NavPage -> NavPage -> Maybe String -> Array (HTML w)
+guide site pages p html =
+  [ HH.div [ klass "band docs" ]
+      [ HH.nav [ klass "index" ]
+          [ HH.span [ klass "label" ] [ HH.text (maybe "" _.label (find (\l -> l.url == hrefOf Docs) site.nav)) ]
+          , HH.ol_ (map (chapter p.slug) pages)
+          ]
+      , HH.article [ klass "min-w-0" ]
+          ([ pageHead p.icon p.title p.summary ] <> maybe [] (\h -> [ HH.div [ klass "prose mt-6", HP.prop (PropName "innerHTML") h ] [] ]) html)
       ]
   ]
 
-navItem :: forall w. Page -> NavPage -> HTML w
-navItem current p = HH.li_ [ anchor (if current == DocPage p.slug then "nav nav-on" else "nav") (hrefOf (DocPage p.slug)) [ HH.text p.title ] ]
-
-docs :: forall w. Page -> Array NavPage -> HTML w -> HTML w
-docs current pages article = HH.div [ klass "wide docs" ]
-  [ HH.nav [ klass "text-sm" ] [ label "Guide", HH.ul_ (map (navItem current) pages) ]
-  , HH.article [ klass "min-w-0 max-w-[44rem] pb-20" ] [ article ]
+notFound :: forall w. Missing -> Array (HTML w)
+notFound m =
+  [ HH.div [ klass "band grid justify-items-start gap-6" ]
+      [ pageHead "alert" m.title m.lede, linkTo "button" m.back ]
   ]
 
-docsIndex :: forall w. Array NavPage -> HTML w
-docsIndex pages = HH.div_ [ HH.h1 [ klass "headline text-4xl" ] [ HH.text "Guide" ], HH.ul [ klass "mt-8 grid gap-1" ] (map (navItem Docs) pages) ]
+-- | The guide page a route shows, if the route names one the site has.
+pageAt :: Array NavPage -> Maybe Page -> Maybe NavPage
+pageAt pages route = route >>= docSlug (map _.slug pages) >>= \slug -> find (\p -> p.slug == slug) pages
 
-notFound :: forall w. HTML w
-notFound = HH.div [ klass "wide py-16" ] [ HH.h1 [ klass "headline text-4xl" ] [ HH.text "Page not found" ], HH.p [ klass "mt-4" ] [ anchor "underline" (hrefOf Home) [ HH.text "Back to the start" ] ] ]
+body :: forall w. State -> Home -> Array (HTML w)
+body st h = case st.route of
+  Just Home -> landing h
+  _ -> maybe (notFound h.site.missing) (\p -> guide h.site st.pages p st.html) (pageAt st.pages st.route)
 
-nothing :: forall w. HTML w
-nothing = HH.div_ []
+section :: Maybe Page -> String
+section = case _ of
+  Just Home -> hrefOf Home
+  Just _ -> hrefOf Docs
+  Nothing -> ""
 
-body :: forall w. State -> HTML w
-body st = case st.route of
-  Just Home -> maybe nothing landing st.home
-  Just Docs -> docs Docs st.pages (docsIndex st.pages)
-  Just (DocPage slug)
-    | null st.pages -> nothing
-    | find (\p -> p.slug == slug) st.pages == Nothing -> notFound
-    | otherwise -> docs (DocPage slug) st.pages (maybe nothing (\html -> HH.div [ klass "doc", HP.prop (PropName "innerHTML") html ] []) st.html)
-  Nothing -> notFound
+tab :: forall w. Maybe Page -> Link -> HTML w
+tab route l = anchor (if l.url == section route then "on" else "") l.url [ HH.text l.label ]
 
-repo :: String
-repo = "https://github.com/fahmiirsyadk/pursc"
+header :: forall w. Maybe Page -> Site -> HTML w
+header route site = HH.header [ klass "column sheet topbar" ]
+  [ brand site.brand
+  , HH.nav [ klass "tabs" ] (map (tab route) site.nav)
+  , HH.div [ klass "ml-auto flex gap-2" ] [ linkTo "button max-sm:hidden" site.star, linkTo "button button-strong" site.download ]
+  ]
 
-header :: forall w. HTML w
-header = HH.header [ klass "topbar" ]
-  [ HH.div [ klass "wide flex items-center justify-between gap-6 py-3 text-sm" ]
-      [ HH.nav [ klass "flex items-center gap-5 text-ink-soft" ]
-          [ anchor "flex items-center gap-2 font-bold text-ink-strong" (hrefOf Home) [ icon "zap", HH.text "pursc" ]
-          , anchor "hover:text-ink-strong" (hrefOf Docs) [ HH.text "Guide" ]
-          , anchor "hover:text-ink-strong" (repo <> "/blob/main/CHANGELOG.md") [ HH.text "Changelog" ]
-          ]
-      , HH.div [ klass "flex gap-2" ]
-          [ anchor "button max-sm:hidden" repo [ icon "spark", HH.text "Star" ]
-          , anchor "button button-strong" (repo <> "/releases/latest") [ icon "arrow", HH.text "Download" ]
-          ]
-      ]
+column :: forall w. Column -> HTML w
+column c = HH.nav_ [ label c.label, HH.ul_ (map (\l -> HH.li_ [ linkTo "" l ]) c.links) ]
+
+footer :: forall w. Site -> HTML w
+footer site = HH.footer [ klass "footer sheet" ]
+  [ HH.div [ klass "footer-body" ]
+      ([ HH.div [ klass "about" ]
+           [ brand site.brand
+           , HH.p_ [ HH.text site.about ]
+           , HH.p [ klass "version" ] [ HH.text site.version ]
+           ]
+       ] <> map column site.columns)
+  , HH.p [ klass "fine" ] [ HH.text site.fine ]
   ]
 
 render :: forall w. State -> HTML w
-render st = HH.div [ klass "min-h-screen" ] [ header, HH.main_ [ body st ], HH.footer [ klass "wide py-12 text-sm text-ink-faint" ] [] ]
+render st = HH.div_ $ flip (maybe []) st.home \h ->
+  [ HH.div [ klass "rails" ] []
+  , header st.route h.site
+  , HH.main [ klass "column sheet" ] (body st h)
+  , footer h.site
+  ]

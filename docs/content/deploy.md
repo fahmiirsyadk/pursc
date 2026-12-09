@@ -1,8 +1,8 @@
-# Deploy
+A release build is one file. There is no runtime to install beside it, no bundler step to forget, and nothing to write into a container beyond the binary itself.
 
 ## Release builds
 
-`pursc build --release` writes optimized binaries to `bin/` with LLVM `-O3`. The HTTP server example is about 1.4 MB, with no runtime to install alongside it.
+`pursc build --release` runs LLVM at `-O3` and writes optimized binaries to `bin/`. The HTTP server example comes out at about 1.4 MB.
 
 ```bash
 pursc build --release      # optimized binaries in bin/
@@ -14,7 +14,9 @@ pursc build --release      # optimized binaries in bin/
 CC=aarch64-linux-gnu-gcc pursc build --release --target aarch64-unknown-linux-gnu
 ```
 
-Linux `x86_64` and `aarch64` (glibc and static musl) and macOS `arm64` are supported. pursc downloads each target's runtime from GitHub Releases on demand and checks its SHA-256. A `-musl` target links statically.
+- **Targets.** Linux `x86_64` and `aarch64`, glibc and static musl, and macOS `arm64`.
+- **Runtimes.** pursc downloads each target's runtime from GitHub Releases on demand and checks its SHA-256 before linking.
+- **Static.** A `-musl` target links statically, so the binary runs on any distribution of that architecture.
 
 ## One file
 
@@ -22,7 +24,7 @@ Linux `x86_64` and `aarch64` (glibc and static musl) and macOS `arm64` are suppo
 pursc build --release --embed dist
 ```
 
-`--embed dist` links `dist/` into the binary, and `Pursc.HTTP.Static` serves that copy. One file then deploys the API and the web app, and it runs from an empty directory.
+`--embed dist` links `dist/` into the binary, and `Pursc.HTTP.Static` serves that copy instead of reading the disk. The API and the web app then ship as one file, and it runs from an empty directory.
 
 ## Benchmark
 

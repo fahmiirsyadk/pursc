@@ -1,4 +1,4 @@
--- | The site's words, read from JSON files under /content/ and decoded with `Pursc.HTTP.Json`.
+-- | The site's words, read from JSON files under content/ and decoded with `Pursc.HTTP.Json`.
 module Site.Content where
 
 import Prelude
@@ -8,27 +8,33 @@ import Pursc.HTTP.Api (Endpoint, noBody)
 import Pursc.HTTP.Json (JsonCodec, array, field, json, object, string)
 import Pursc.HTTP.Path (lit, (</>))
 
-type NavPage = { slug :: String, title :: String }
-type Link = { label :: String, url :: String }
+type NavPage = { slug :: String, title :: String, icon :: String, summary :: String }
+type Link = { icon :: String, label :: String, url :: String }
 type Shot = { code :: String, caption :: String }
 type Card = { icon :: String, title :: String, body :: String }
 type Band = { card :: Card, shot :: Shot }
 type Item = { lead :: String, text :: String }
 type News = { title :: String, summary :: String, items :: Array Item, changelog :: Link }
 type Hero = { title :: String, lede :: String, download :: Link, guide :: Link, terminal :: String, install :: String, facts :: Array Link }
-type Home = { release :: Link, hero :: Hero, showcase :: Shot, bands :: Array Band, more :: String, cards :: Array Card, news :: News }
+type Column = { label :: String, links :: Array Link }
+type Missing = { title :: String, lede :: String, back :: Link }
+type Site = { brand :: String, nav :: Array Link, star :: Link, download :: Link, about :: String, version :: String, columns :: Array Column, fine :: String, missing :: Missing }
+type Home = { site :: Site, release :: Link, hero :: Hero, showcase :: Shot, bands :: Array Band, more :: String, cards :: Array Card, news :: News }
 
 navPage :: JsonCodec NavPage
 navPage = object ado
   slug <- field "slug" _.slug string
   title <- field "title" _.title string
-  in { slug, title }
+  icon <- field "icon" _.icon string
+  summary <- field "summary" _.summary string
+  in { slug, title, icon, summary }
 
 link :: JsonCodec Link
 link = object ado
+  icon <- field "icon" _.icon string
   label <- field "label" _.label string
   url <- field "url" _.url string
-  in { label, url }
+  in { icon, label, url }
 
 shot :: JsonCodec Shot
 shot = object ado
@@ -74,8 +80,35 @@ hero = object ado
   facts <- field "facts" _.facts (array link)
   in { title, lede, download, guide, terminal, install, facts }
 
+column :: JsonCodec Column
+column = object ado
+  label <- field "label" _.label string
+  links <- field "links" _.links (array link)
+  in { label, links }
+
+missing :: JsonCodec Missing
+missing = object ado
+  title <- field "title" _.title string
+  lede <- field "lede" _.lede string
+  back <- field "back" _.back link
+  in { title, lede, back }
+
+site :: JsonCodec Site
+site = object ado
+  brand <- field "brand" _.brand string
+  nav <- field "nav" _.nav (array link)
+  star <- field "star" _.star link
+  download <- field "download" _.download link
+  about <- field "about" _.about string
+  version <- field "version" _.version string
+  columns <- field "columns" _.columns (array column)
+  fine <- field "fine" _.fine string
+  m <- field "missing" _.missing missing
+  in { brand, nav, star, download, about, version, columns, fine, missing: m }
+
 home :: JsonCodec Home
 home = object ado
+  s <- field "site" _.site site
   release <- field "release" _.release link
   h <- field "hero" _.hero hero
   showcase <- field "showcase" _.showcase shot
@@ -83,9 +116,9 @@ home = object ado
   more <- field "more" _.more string
   cards <- field "cards" _.cards (array card)
   n <- field "news" _.news news
-  in { release, hero: h, showcase, bands, more, cards, news: n }
+  in { site: s, release, hero: h, showcase, bands, more, cards, news: n }
 
--- | A JSON file under /content/, served as a static file.
+-- | A JSON file under content/, served as a static file.
 content :: forall a. String -> JsonCodec a -> Endpoint (Unit -> Aff a) Unit a
 content file codec = { method: "GET", path: lit "content" </> lit file, request: noBody, response: json codec }
 

@@ -1,79 +1,196 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, monospace;
-  --color-ground: #f3f2ef;
-  --color-raised: #fefefd;
-  --color-inset: #ededea;
-  --color-subtle: #e7e6e3;
-  --color-hairline: #dad9d5;
-  --color-track: #999893;
-  --color-ink: #535248;
-  --color-ink-strong: #45433d;
-  --color-ink-soft: #6e6d68;
-  --color-ink-faint: #8c8b84;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: clamp(1.6rem, 1.3rem + 1vw, 2rem);
+  --text-3xl: clamp(2.1rem, 1.4rem + 2.6vw, 3.4rem);
+
+  --color-field: #121211;
+  --color-field-hatch: #1d1d1b;
+  --color-sheet: #1b1b19;
+  --color-raised: #252423;
+  --color-inset: #21201f;
+  --color-subtle: #282826;
+  --color-hairline: #2c2c2a;
+  --color-guide: #3e3d3a;
+  --color-track: #565552;
+  --color-ink: #c1bfb3;
+  --color-ink-strong: #d9d7cd;
+  --color-ink-soft: #92918b;
+  --color-ink-faint: #77766d;
+  --color-footer: #191917;
+  --color-footer-ink: #d9d7cd;
+  --color-footer-muted: #92918b;
+
+  --spacing-pad: clamp(1.25rem, 4vw, 2.5rem);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-ground: #171716;
-    --color-raised: #252423;
-    --color-inset: #21201f;
-    --color-subtle: #282826;
-    --color-hairline: #2c2c2a;
-    --color-track: #565552;
-    --color-ink: #c1bfb3;
-    --color-ink-strong: #d9d7cd;
-    --color-ink-soft: #92918b;
-    --color-ink-faint: #77766d;
-  }
+:root {
+  color-scheme: dark;
+  --header: 3.75rem;
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='96' height='96' filter='url(%23g)'/%3E%3C/svg%3E");
 }
 
 @layer base {
   html {
-    @apply bg-ground font-sans text-ink antialiased;
+    @apply bg-field font-sans text-ink antialiased;
+    font-size: 100%;
     line-height: 1.6;
+    scroll-padding-top: calc(var(--header) + 1rem);
   }
+
+  /* A hatched field behind the page, with grain over it. */
+  body::before,
+  body::after {
+    @apply pointer-events-none fixed inset-0 -z-10 content-[''];
+  }
+
+  body::before {
+    @apply opacity-55;
+    background-image: var(--grain);
+    background-size: 128px;
+  }
+
+  body::after {
+    background-image: repeating-linear-gradient(-55deg, transparent 0 7px, var(--color-field-hatch) 7px 8px);
+  }
+
+  h1, h2, h3, h4 {
+    @apply text-balance font-[650] tracking-[-0.015em] text-ink-strong;
+    line-height: 1.25;
+  }
+
+  a { @apply text-inherit no-underline; }
+  ::selection { @apply bg-track text-sheet; }
 }
 
 @layer components {
-  .wide { @apply mx-auto w-full max-w-[72rem] px-[clamp(1.25rem,4vw,2.5rem)]; }
-  .topbar { @apply sticky top-0 z-10 border-b border-hairline bg-ground/90 backdrop-blur; }
-  .label { @apply mb-2.5 block text-xs font-semibold uppercase tracking-[.06em] text-ink-soft; }
-  .headline, .doc h1 { @apply font-bold leading-[1.05] tracking-[-.035em] text-ink-strong; text-wrap: balance; }
-  .hero { @apply grid items-end gap-x-[clamp(2rem,5vw,4rem)] gap-y-7 pt-[clamp(2.5rem,5vw,4rem)] pb-[clamp(1.75rem,3vw,2.5rem)] md:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]; }
-  .hero h1 { font-size: clamp(2.25rem, 1.3rem + 2.8vw, 3.5rem); }
-  .pill { @apply inline-flex items-center gap-2 justify-self-start rounded-full border border-hairline bg-raised px-3 py-1 text-sm text-ink-soft hover:text-ink-strong; }
-  .button { @apply inline-flex h-9 items-center gap-2 rounded-lg border border-hairline bg-raised px-3.5 text-sm font-semibold text-ink-strong hover:border-track; }
-  .button-strong { @apply border-ink-strong bg-ink-strong text-ground hover:opacity-90; }
-  .command { @apply flex min-w-0 items-center gap-2 rounded-lg border border-hairline bg-inset py-1.5 pr-1.5 pl-3.5; }
-  .command code { @apply min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-sm text-ink-strong; scrollbar-width: none; }
+  .column { @apply mx-auto w-full max-w-[72rem]; }
+
+  .rails { @apply pointer-events-none fixed inset-y-0 left-1/2 z-60 w-full max-w-[72rem] -translate-x-1/2 border-x border-hairline; }
+
+  .sheet { @apply relative isolate bg-sheet; }
+  .sheet::before {
+    @apply pointer-events-none absolute inset-0 -z-10 opacity-30;
+    background-image: var(--grain);
+    background-size: 96px;
+  }
+
+  .topbar {
+    @apply sticky top-0 z-50 flex h-[var(--header)] items-center gap-6 border-b border-hairline bg-sheet px-pad;
+  }
+
+  .brand { @apply inline-flex items-center gap-2 text-lg text-ink-strong; }
+  .wordmark { @apply leading-none font-bold tracking-[-0.02em]; }
+  .stop { @apply text-track; }
+  .icon { @apply size-[1.1em] shrink-0; }
+
+  .tabs { @apply flex items-center gap-1 text-sm; }
+  .tabs a {
+    @apply relative block rounded-md px-2.5 py-1.5 text-ink-soft transition-colors hover:bg-subtle hover:text-ink-strong;
+  }
+  .tabs a.on { @apply text-ink-strong; }
+  .tabs a.on::after { @apply absolute inset-x-2.5 -bottom-2 h-0.5 rounded-full bg-ink-strong content-['']; }
+  @media (width <= 40rem) { .tabs { @apply hidden; } }
+
+  .label { @apply block text-xs font-semibold tracking-[.06em] text-ink-soft uppercase; }
+
+  /* Bands: the sections of the sheet, divided by hairlines. */
+  .band { @apply px-pad py-[clamp(1.75rem,3.5vw,2.75rem)]; }
+  .band + .band { @apply border-t border-hairline; }
+
+  .hero { @apply grid items-end gap-[clamp(1.75rem,4vw,3rem)] py-[clamp(2rem,4vw,3rem)] md:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]; }
+  .headline { @apply text-3xl leading-[1.04] tracking-[-0.03em]; }
+
+  .button {
+    @apply inline-flex h-9 items-center gap-2 rounded-lg border border-hairline bg-raised px-3.5 text-sm font-semibold text-ink-strong hover:border-track;
+  }
+  .button-strong { @apply border-ink-strong bg-ink-strong text-sheet hover:opacity-90; }
+
+  .command { @apply flex min-w-0 items-center gap-2 rounded-lg border border-hairline bg-inset py-1 pr-1 pl-3.5; }
+  .command code {
+    @apply min-w-0 flex-1 overflow-x-auto font-mono text-sm whitespace-nowrap text-ink-strong;
+    scrollbar-width: none;
+  }
   .command .button { @apply h-8 px-3 text-ink-soft; }
-  .frame, .doc pre { @apply overflow-x-auto rounded-[10px] border border-hairline bg-inset p-5 font-mono text-[.8125rem] leading-6 text-ink-strong; }
-  .features { @apply mt-[clamp(2.5rem,5vw,4rem)] grid gap-y-[clamp(3rem,6vw,4.5rem)] border-t border-hairline pt-[clamp(2.5rem,5vw,4rem)]; }
-  .feature { @apply grid items-center gap-x-[clamp(1.75rem,4vw,3rem)] gap-y-5 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]; }
+
+  .fact { @apply inline-flex items-center gap-1.5 hover:text-ink-strong; }
+
+  .frame {
+    @apply overflow-x-auto rounded-[10px] border border-hairline bg-inset p-5 font-mono text-[.8125rem] leading-6 text-ink-strong;
+  }
+
+  .feature { @apply grid items-center gap-[clamp(1.25rem,3vw,2.5rem)] md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]; }
   .feature-flip { @apply md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]; }
   .feature-flip > :first-child { @apply md:order-2; }
-  .section { @apply mt-[clamp(3rem,6vw,4.5rem)] border-t border-hairline pt-[clamp(2.5rem,5vw,4rem)]; }
+
   .cells { @apply mt-6 grid border-t border-l border-hairline sm:grid-cols-2 lg:grid-cols-3; }
   .cell { @apply border-r border-b border-hairline px-5 pt-4 pb-5; }
-  .head { @apply mb-4 flex items-center justify-between gap-4 border-b border-hairline pb-2.5; }
-  .docs { @apply grid gap-10 py-10 md:grid-cols-[13rem_minmax(0,1fr)]; }
-  .nav { @apply block rounded-md px-2 py-1 text-ink-soft hover:bg-subtle hover:text-ink-strong; }
-  .nav-on { @apply bg-subtle font-semibold text-ink-strong; }
 
-  .doc h1 { @apply text-4xl; }
-  .doc h2 { @apply mt-12 border-t border-hairline pt-8 text-xl font-semibold text-ink-strong; }
-  .doc h3 { @apply mt-8 font-semibold text-ink-strong; }
-  .doc p, .doc li { @apply text-ink; }
-  .doc p, .doc ul, .doc ol { @apply mt-4; }
-  .doc ul { @apply list-disc pl-5; }
-  .doc ol { @apply list-decimal pl-5; }
-  .doc li + li { @apply mt-1.5; }
-  .doc pre { @apply mt-5; }
-  .doc :not(pre) > code { @apply rounded border border-hairline bg-inset px-1.5 py-px font-mono text-[.85em] text-ink-strong; }
-  .doc a { @apply underline decoration-track underline-offset-4 hover:text-ink-strong; }
-  .doc table { @apply mt-5 w-full text-left text-sm; }
-  .doc th, .doc td { @apply border-b border-hairline py-2 pr-4; }
+  .head { @apply mb-4 flex items-center justify-between gap-4 border-b border-hairline pb-2.5; }
+  .more { @apply inline-flex items-center gap-1.5 text-sm text-ink-soft hover:text-ink-strong; }
+
+  /* Guide */
+  .docs { @apply grid gap-10 lg:grid-cols-[14rem_minmax(0,1fr)]; }
+
+  .index {
+    @apply sticky top-[calc(var(--header)+1.5rem)] -mx-2.5 max-h-[calc(100svh-var(--header)-3rem)] self-start overflow-y-auto px-2.5 py-1;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+  }
+  .index .label { @apply mb-2.5; }
+  .index ol, .index ul { @apply m-0 grid list-none gap-px p-0; }
+  .index a {
+    @apply flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm leading-[1.4] text-ink-soft transition-colors hover:bg-subtle hover:text-ink-strong;
+  }
+  .index a.on { @apply bg-subtle font-semibold text-ink-strong; }
+
+  .page-head { @apply grid gap-1.5 border-b border-hairline pb-5; }
+  .page-head h1 { @apply flex items-center gap-2.5 text-2xl tracking-[-0.02em]; }
+  .lede { @apply max-w-[36rem] text-ink-soft; }
+
+  /* Prose: the guide's Markdown and the news band. */
+  .prose { @apply max-w-[44rem] text-ink; }
+  .prose > * + * { @apply mt-4; }
+  .prose h2 { @apply mt-10 border-t border-hairline pt-5 text-xl; }
+  .prose h3 { @apply mt-7 text-lg; }
+  .prose h2 + *, .prose h3 + * { @apply mt-2; }
+  .prose strong { @apply font-[650] text-ink-strong; }
+  .prose a { @apply text-ink-strong underline decoration-guide underline-offset-2 hover:decoration-ink-soft; }
+  .prose ul { @apply list-disc pl-5; }
+  .prose ol { @apply list-decimal pl-5; }
+  .prose li + li { @apply mt-1.5; }
+  .prose li::marker { @apply text-ink-faint; }
+  .prose :not(pre) > code {
+    @apply rounded border border-hairline bg-inset px-1.5 py-px font-mono text-[.86em] whitespace-nowrap text-ink-strong;
+  }
+  .prose kbd { @apply rounded border border-hairline border-b-2 bg-raised px-1.5 py-px text-[.82em]; }
+  .prose pre {
+    @apply overflow-x-auto rounded-[10px] border border-hairline bg-inset p-5 font-mono text-[.8125rem] leading-6;
+  }
+  .prose pre code { @apply text-inherit; }
+  .prose hr { @apply my-10 border-t border-hairline; }
+  .prose table { @apply w-full border-collapse text-sm; }
+  .prose th { @apply text-left font-semibold text-ink-strong; }
+  .prose th, .prose td { @apply border-b border-hairline py-2 pr-3 align-top; }
+
+  /* Footer: its own slab, below a seam. */
+  .footer { @apply mx-auto mt-2 w-full max-w-[72rem] bg-footer text-footer-ink; }
+  .footer-body { @apply grid gap-8 px-pad pt-10 pb-8 md:grid-cols-[minmax(0,2fr)_repeat(2,minmax(0,1fr))]; }
+
+  .about { @apply grid content-start gap-3; }
+  .about p { @apply text-sm text-footer-muted; }
+  .version { @apply font-mono text-xs text-footer-muted; }
+
+  .footer .label { @apply mb-3 text-footer-muted; }
+  .footer ul { @apply m-0 grid list-none gap-1.5 p-0 text-sm; }
+  .footer ul a { @apply inline-flex items-center gap-2 hover:text-footer-ink hover:underline; }
+  .fine { @apply border-t border-hairline px-pad py-5 text-xs text-footer-muted; }
 }

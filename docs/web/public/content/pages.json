@@ -1,9 +1,44 @@
 [
-  { "slug": "getting-started", "title": "Getting started" },
-  { "slug": "cli", "title": "Command line" },
-  { "slug": "http", "title": "HTTP server" },
-  { "slug": "web", "title": "Browser apps" },
-  { "slug": "packages", "title": "Packages" },
-  { "slug": "deploy", "title": "Deploy" },
-  { "slug": "ffi", "title": "C FFI" }
+  {
+    "slug": "getting-started",
+    "icon": "play",
+    "title": "Getting started",
+    "summary": "Install pursc, start a project, and run it."
+  },
+  {
+    "slug": "cli",
+    "icon": "terminal",
+    "title": "Command line",
+    "summary": "Every command, and the flags that change what a build produces."
+  },
+  {
+    "slug": "http",
+    "icon": "server",
+    "title": "HTTP server",
+    "summary": "Routes as values, one dispatch, and a reply for each request."
+  },
+  {
+    "slug": "web",
+    "icon": "monitor",
+    "title": "Browser apps",
+    "summary": "A page built from the same modules as the server, served by pursc."
+  },
+  {
+    "slug": "packages",
+    "icon": "package",
+    "title": "Packages",
+    "summary": "The package set, pursc.lock, and adding dependencies."
+  },
+  {
+    "slug": "deploy",
+    "icon": "upload",
+    "title": "Deploy",
+    "summary": "Release builds, cross-compiling, and one file that carries the site."
+  },
+  {
+    "slug": "ffi",
+    "icon": "plug",
+    "title": "C FFI",
+    "summary": "Call your own C from PureScript, and pass values both ways."
+  }
 ]

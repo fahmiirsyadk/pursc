@@ -1,0 +1,61 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "lib/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: deploy (pages)
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Build pursc
+        run: cargo build --release
+
+      - name: Build the site
+        working-directory: docs
+        env:
+          PURSC: ${{ github.workspace }}/target/release/pursc
+        run: |
+          npm install --no-audit --no-fund
+          "$PURSC" install
+          "$PURSC" build --web
+
+      # The site is client-routed, so every path is served by 404.html.
+      - name: Prepare the site
+        working-directory: docs/dist
+        run: |
+          sed -i 's|<base href="/">|<base href="/pursc/">|' index.html
+          cp index.html 404.html
+          touch .nojekyll
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/dist
+      - id: pages
+        uses: actions/deploy-pages@v4

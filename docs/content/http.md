@@ -1,8 +1,8 @@
-# HTTP server
+A route is a value, and the path that matches a request also builds the link to it. Links therefore can not drift from the routes that answer them.
 
 ## Paths
 
-A `Path` matches request paths and builds links from the same definition. Segments are matched percent-decoded, and `link` percent-encodes them.
+A `Path` matches request paths and builds links from the same definition. Segments are matched percent-decoded, and `link` percent-encodes them on the way out.
 
 ```purescript
 userPost :: forall r. Path (Int -> String -> r) r
@@ -52,9 +52,14 @@ main :: Effect Unit
 main = serveReply 8080 (dispatch app notFound)
 ```
 
+- **`get`** takes a path and a handler, and the captures of the path arrive before the request.
+- **`dispatch`** tries each route in order and hands what is left to `notFound`.
+- **Middleware** is a function from one handler to another, so it composes with `<<<`.
+- **`serveReply`** starts the server and keeps it up.
+
 ## Streams and sockets
 
-`eventStream` sends server-sent events, and `acceptWebSocket` upgrades a request to a WebSocket. Streamed bodies and WebSockets apply backpressure.
+`eventStream` sends server-sent events, and `acceptWebSocket` upgrades a request to a WebSocket. Streamed bodies and WebSockets apply backpressure, so a slow reader slows the producer instead of filling memory.
 
 ## Workers
 

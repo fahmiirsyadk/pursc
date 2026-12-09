@@ -1,4 +1,4 @@
-# Command line
+Every command works on the project in the current directory, and prints what it did. There is no daemon and no state outside the project and the package cache.
 
 ## Commands
 
@@ -16,14 +16,17 @@ pursc --version
 pursc --help
 ```
 
+- **`init`** writes a new project. With `--example`, it copies a template instead: the name of one of the examples in the repository, a GitHub tree URL, or a directory on disk.
+- **`add`** writes a dependency into the manifest and resolves it into `pursc.lock`. `--test` adds it to the test dependencies.
+- **`install`** downloads the packages the lock names. Builds run it for you, so it is mostly for warming a cache.
+- **`build`** writes a binary per module with a `main`. `-o` moves the output directory; `run` and `test` build and then execute.
+- **`watch`** rebuilds on save. `watch run` restarts the program each time.
+- **`serve`** is the web loop: incremental browser builds, live reload, and the API restarted beside them.
+
 ## Flags
 
-- `--release`: LLVM `-O3` build, the optimized binaries in `bin/`.
-- `--web`: compile `web/` to `output/pursc-web.js` and run the project's `web.build` commands.
-- `--embed <dir>`: link `<dir>` (such as `dist`) into the binaries, where `Pursc.HTTP.Static` serves it.
-- `--target <triple>`: cross-compile for that triple. A `-musl` triple links statically.
-- `--llvm` and `--debug`: choose the LLVM backend and a debug build.
-
-## Examples
-
-`pursc init --example <e>` copies a template. The name is one of the examples in the pursc repository, a GitHub tree URL, or a local directory.
+- **`--release`.** An LLVM `-O3` build, and the optimized binaries in `bin/`.
+- **`--web`.** Compiles `web/` to `output/pursc-web.js`, then runs the project's `web.build` commands.
+- **`--embed <dir>`.** Links `<dir>`, such as `dist`, into the binary, where `Pursc.HTTP.Static` serves it.
+- **`--target <triple>`.** Cross-compiles for that triple. A `-musl` triple links statically.
+- **`--llvm` and `--debug`.** Choose the LLVM backend, or a debug build with checks left in.

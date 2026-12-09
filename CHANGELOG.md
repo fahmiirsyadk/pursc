@@ -7,9 +7,18 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.68: the site documents itself
+
+- **Dark, one theme.** The palette lives once in `@theme` (field, sheet, raised, inset, subtle, hairline, guide, track and four inks), so there is no light variant to keep in step and no `prefers-color-scheme` branch. `color-scheme: dark` is set on `:root`, and the browser paints form controls and scrollbars to match.
+- **Texture, in the CSS:** a hatched field (`repeating-linear-gradient`) with a grain tile drawn by `feTurbulence` as a data URI, a 72rem sheet over it with hairline rails down its sides, and every section a band divided by a hairline. No image files, no JavaScript.
+- **A footer worth reading:** brand and wordmark, the about line, the version in mono, then Product and Resources columns of icon links, and a fine line beneath. All of it comes from `site` in `home.json`.
+- **The guide reads like a guide:** each page opens with its icon, title and one-line summary from `pages.json`, then prose. The sidebar is the guide's label and a list with an icon per chapter. Every page's words were rewritten into that voice: a short intro, then h2 sections whose lists bold the first few words of each item.
+- **Deploy:** `.github/workflows/pages.yml` builds the site with pursc, points `<base>` at `/pursc/`, and copies `index.html` to `404.html`, so GitHub Pages serves every client route.
+- **Links survive a base path:** `hrefOf` returns relative links (`./docs/web`), `currentPath` reads the path below `document.baseURI`, and `index.html` carries `<base href="/">`. The site therefore runs at the root, under a prefix, or in an embedded binary unchanged.
+
 ## 4.67: the pursc website (`docs/`)
 
-- **A pursc project that is its own site:** a landing page and a guide, laid out and worded after incipit.elm.fm (its palette and dark theme, hairline grid, alternating feature bands with captioned code, "And also" cells, "What's new"). Content lives in files: the guide in `docs/content/*.md` (turned into HTML by `scripts/content.mjs` with `marked`, run from `web.build`/`web.dev`), the landing page and the guide's order in `web/public/content/{home,pages}.json`, decoded with `Pursc.HTTP.Json` through typed `Api` endpoints. Routes are defined once in `src/Site/Routes.purs` with `Pursc.HTTP.Path` and drive both the in-page router and its links; the server is `spa "dist"`, so `--embed dist` makes the whole site one binary.
+- **A pursc project that is its own site:** a landing page and a guide: a hairline grid of bands, alternating features with captioned code, an "And also" grid of what ships, "What's new" prose, and a footer of link columns. Content lives in files: the guide in `docs/content/*.md` (turned into HTML by `scripts/content.mjs` with `marked`, run from `web.build`/`web.dev`), the landing page and the guide's order in `web/public/content/{home,pages}.json`, decoded with `Pursc.HTTP.Json` through typed `Api` endpoints. Routes are defined once in `src/Site/Routes.purs` with `Pursc.HTTP.Path` and drive both the in-page router and its links; the server is `spa "dist"`, so `--embed dist` makes the whole site one binary.
 - **CI:** builds the site, embeds it, and fetches `/` and a guide page from the binary.
 
 ## 4.66: JSON codecs (`Pursc.HTTP.Json`)

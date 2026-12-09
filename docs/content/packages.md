@@ -1,12 +1,14 @@
-# Packages
+A project names a package set version, and every dependency comes from that set. There is no separate install step for the PureScript standard library, and no place where two projects can disagree about a version.
 
 ## Shipped packages
 
-- `pursc-http`: typed HTTP routing, middleware, HTTPS/TLS and WebSockets.
-- `pursc-io`: async file and TCP I/O.
-- `pursc-pg`: async PostgreSQL, with TLS, a connection pool and a statement cache.
-- `pursc-sqlite`: bundled SQLite.
-- `pursc-crypto`: SHA-256, HMAC, AES-256-GCM, scrypt, CSPRNG and HS256 JWT.
+- **`pursc-http`.** Typed HTTP routing, middleware, HTTPS/TLS and WebSockets.
+- **`pursc-io`.** Async file and TCP I/O.
+- **`pursc-pg`.** Async PostgreSQL, with TLS, a connection pool and a statement cache.
+- **`pursc-sqlite`.** Bundled SQLite, with nothing to install.
+- **`pursc-crypto`.** SHA-256, HMAC, AES-256-GCM, scrypt, CSPRNG and HS256 JWT.
+
+`pursc-http` and `pursc-io` ship inside the binary, so a dependency with one of those names uses the built-in copy rather than a package from the set.
 
 The standard library covers async `Node.ChildProcess`, `Aff` and `ParAff`, JSON, regex, and the `Node.*` modules.
 
@@ -41,6 +43,8 @@ main = withDB ":memory:" \db -> do
 
 ## Resolution
 
-A project names a package set version, and every dependency comes from that set. `pursc.lock` records each package's name, version and sha256, with the purs and set versions. Tarballs are checked against the registry's hashes and cached in `~/.cache/pursc`, shared by all projects.
+`pursc.lock` records each package's name, version and sha256, along with the purs and package set versions.
 
-`pursc-http` and `pursc-io` ship inside the binary, so a dependency with one of those names uses the built-in copy.
+- **Tarballs** are checked against the registry's hashes.
+- **The cache** is `~/.cache/pursc`, shared by every project on the machine.
+- **Offline builds** work from the lock alone, which is what makes a CI run reproducible.
