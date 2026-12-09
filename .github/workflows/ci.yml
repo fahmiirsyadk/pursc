@@ -131,7 +131,7 @@ jobs:
           }
           compile_with_lock examples
           mkdir -p examples/bin examples/tmp
-          for m in Tests AffTests ParTests StringTests ThrowTests CycleTests RouteTests JsonTests UrlTests SqliteTests StdlibTests TimerTests BigIntTests ArrayBufferTests; do
+          for m in Tests AffTests ParTests StringTests ThrowTests CycleTests RouteTests JsonTests UrlTests SqliteTests StdlibTests TimerTests BigIntTests ArrayBufferTests NetTests; do
             (ulimit -s unlimited 2>/dev/null || ulimit -s hard; node --stack-size=60000 -e "import('./examples/output/$m/index.js').then(m => m.main())") > examples/bin/expected-$m.txt
             for mode in "" "--checked" "--llvm" "--llvm --checked"; do
               target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode

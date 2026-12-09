@@ -118,6 +118,7 @@ unsafe fn add_listener(e: u64, name: u64, cb: u64, prepend: bool, once: bool) {
     *l.add(3 + pos) = cb;
     *l.add(4 + pos) = if once { TRUE } else { FALSE };
     put(e, 0, l as u64);
+    rt_cycle_store(e, cb);
 }
 
 crate::effect_fn!(rt_ee_on, ee_on_code(e, name, cb) {

@@ -162,8 +162,8 @@ unsafe fn tracked(v: u64) -> bool { v & 1 == 0 && v != 0 && !immortal(v as *mut 
 
 unsafe fn is_ref(c: u64) -> bool { tag(c as *mut u64) == REF }
 
-/// Cells written to again and again (a Ref, an ST array or object wrapper) are buffered at most once.
-unsafe fn once(c: u64) -> bool { matches!(tag(c as *mut u64), REF | STW | STO) }
+/// Cells written to again and again (a Ref, an ST array or object wrapper, an event emitter) are buffered at most once.
+unsafe fn once(c: u64) -> bool { matches!(tag(c as *mut u64), REF | STW | STO | EMIT) }
 
 unsafe fn buffer(cell: u64) -> bool {
     if once(cell) && !refs().insert(cell) { return false }
@@ -551,6 +551,27 @@ mod tests {
             // Minor collect no longer touches OLD, major_collect frees it.
             assert_eq!(freed_by(|| minor_collect()), 0);
             assert_eq!(freed_by(|| major_collect()), 2);
+            assert_eq!(buffered_total(), 0);
+        }
+    }
+
+    #[test]
+    fn emitter_stored_into_twice_is_buffered_once_and_freed() {
+        let _g = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            finish();
+            let e = rt_alloc(EMIT, 2) as u64;
+            *(e as *mut u64).add(1) = UNIT;
+            *(e as *mut u64).add(2) = UNIT;
+            let a = pair();
+            link(e, 1, a);
+            link(a, 1, e);
+            candidate(e, a);
+            candidate(e, a);
+            assert_eq!(buffered_total(), 1);
+            dec(a);
+            dec(e);
+            assert_eq!(freed_by(|| finish()), 2);
             assert_eq!(buffered_total(), 0);
         }
     }

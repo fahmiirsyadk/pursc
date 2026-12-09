@@ -6,6 +6,7 @@ use std::pin::Pin;
 extern "C-unwind" {
     pub fn rt_alloc(tag: u64, n: u64) -> *mut u64;
     pub fn rt_apply(f: u64, x: u64) -> u64;
+    pub fn rt_cycle_store(cell: u64, v: u64) -> u64;
     pub fn rt_record_get(name: u64, r: u64, table: u64) -> u64;
     pub fn rt_inc(v: u64);
     pub fn rt_dec(v: u64);
