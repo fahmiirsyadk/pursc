@@ -80,6 +80,23 @@ case parse "https://user:pw@example.com:8443/a?b=c#d" of
 
 `eventStream` sends server-sent events, and `acceptWebSocket` upgrades a request to a WebSocket. Streamed bodies and WebSockets apply backpressure, so a slow reader slows the producer instead of filling memory.
 
+## Uploads
+
+`serve` and `serveReply` read a request's whole body, up to `PURSC_MAX_BODY`, before the handler runs. `serveBody` calls the handler as soon as the headers arrive and hands it the body unread, for an upload of any size:
+
+```purescript
+main = serveBody 8080 \req body r -> runAffFx (either (const (text r "failed")) (text r)) (count body 0)
+
+count :: BodyReader -> Int -> Aff String
+count body n = readChunk body >>= case _ of
+  Just chunk -> count body (n + Buffer.size chunk)
+  Nothing -> pure ("bytes " <> show n)
+```
+
+- **`readChunk`** gives the next chunk as an `ImmutableBuffer`, so binary data arrives exactly as sent, or `Nothing` once the body has ended.
+- **Read at your own pace.** The connection is read only as chunks are asked for, so a handler that writes each chunk to disk slows the client down instead of holding the upload in memory: a 256 MiB upload counted this way peaks at 38 MB of RSS.
+- **Read before you answer.** Once the request is answered, the rest of its body is gone, and `readChunk` fails.
+
 ## HTTP/2
 
 A native server speaks HTTP/1.1 and HTTP/2 on the same port, choosing per connection. Under TLS (`PURSC_TLS_CERT` and `PURSC_TLS_KEY`) it offers `h2` first, so a browser loads a page's files over one connection. Without TLS it still accepts a client that opens with HTTP/2 (`curl --http2-prior-knowledge`, or a proxy configured for h2c). Handlers don't change: a request looks the same either way. WebSockets stay on HTTP/1.1, and a streamed body that falls `PURSC_SEND_BUFFER` behind resets only its own stream. On Node, `Pursc.HTTP` runs on `node:http`, which is HTTP/1.1 only.

@@ -3,7 +3,7 @@
 -- | A server runs on `127.0.0.1` (or `PURSC_HOST`) and, on Linux, as `PURSC_WORKERS` forked processes, one per
 -- | core by default. `serve` and `serveAff` cover handlers that compute a whole response. `serveReply` gives the
 -- | handler the request's `Reply` instead, which can also stream the body (server-sent events, long downloads) or
--- | accept a WebSocket.
+-- | accept a WebSocket. `serveBody` also hands over the request body unread, for uploads read chunk by chunk.
 module Pursc.HTTP
   ( module Pursc.HTTP.Client
   , Request
@@ -15,6 +15,10 @@ module Pursc.HTTP
   , serveAsync
   , serveAff
   , serveReply
+  , BodyReader
+  , serveBody
+  , readChunk
+  , readChunkFx
   , reply
   , text
   , stream
@@ -34,11 +38,14 @@ module Pursc.HTTP
 import Prelude
 
 import Data.Array (intercalate)
-import Data.Either (Either, either)
+import Data.Either (Either(..), either)
+import Data.Maybe (Maybe)
+import Data.Nullable (Nullable, toMaybe)
 import Data.String (Pattern(..), split)
 import Effect (Effect)
-import Effect.Aff (Aff)
-import Effect.Exception (Error)
+import Effect.Aff (Aff, makeAff, nonCanceler)
+import Effect.Exception (Error, error)
+import Node.Buffer.Immutable (ImmutableBuffer)
 import Pursc.HTTP.Client (FetchRequest, Header, Response, fetch, fetchText, percentDecode, percentEncode)
 
 -- | `path` excludes the query string, which is in `query` without its `?`. The body is read whole, up to
@@ -55,6 +62,23 @@ foreign import data Reply :: Type
 
 -- | Serves `port`, handing each request and its `Reply` to the handler, which can answer after it returns.
 foreign import serveReply :: Int -> (Request -> Reply -> Effect Unit) -> Effect Unit
+
+-- | A request body that `serveBody` leaves unread.
+foreign import data BodyReader :: Type
+
+-- | Serves `port` like `serveReply`, but calls the handler as soon as a request's headers arrive, with the body
+-- | still unread: `body` is empty, and the handler reads it with `readChunk`. `PURSC_MAX_BODY` does not apply, so
+-- | the handler decides how much to take. Read the body before answering: once its request is answered, a body's
+-- | unread rest is gone.
+foreign import serveBody :: Int -> (Request -> BodyReader -> Reply -> Effect Unit) -> Effect Unit
+
+foreign import readChunkFx :: BodyReader -> (String -> Effect Unit) -> (Nullable ImmutableBuffer -> Effect Unit) -> Effect Unit
+
+-- | The next chunk of the body as it arrived, or `Nothing` once the body has ended. The connection is read only as
+-- | chunks are asked for, so a handler that reads slowly slows the client down instead of buffering its upload.
+-- | It fails when the client drops mid-body, a read of the same body is pending, or the request has been answered.
+readChunk :: BodyReader -> Aff (Maybe ImmutableBuffer)
+readChunk r = makeAff \k -> readChunkFx r (k <<< Left <<< error) (k <<< Right <<< toMaybe) $> nonCanceler
 
 -- | Answers with a whole response.
 foreign import reply :: Reply -> Response -> Effect Unit

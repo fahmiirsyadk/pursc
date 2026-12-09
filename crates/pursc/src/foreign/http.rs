@@ -5,6 +5,8 @@ use crate::ir::Op;
 
 pub const EXT: &[Foreign] = &[
     rt("Pursc.HTTP.serveReply", "rt_serve_reply", 2),
+    rt("Pursc.HTTP.serveBody", "rt_serve_body", 2),
+    rt("Pursc.HTTP.readChunkFx", "rt_read_chunk", 3),
     rt("Pursc.HTTP.reply", "rt_reply", 2),
     rt("Pursc.HTTP.stream", "rt_stream", 3),
     rt("Pursc.HTTP.write", "rt_write", 2),

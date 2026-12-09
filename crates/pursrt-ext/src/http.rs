@@ -212,6 +212,15 @@ enum Responder { Open, Done(Reply), Waiting(oneshot::Sender<Reply>) }
 static mut RESPONDERS: BTreeMap<i64, Responder> = BTreeMap::new();
 static mut WRITERS: BTreeMap<i64, Rc<RefCell<Outbox<Bytes>>>> = BTreeMap::new();
 static mut SOCKETS: BTreeMap<i64, Rc<RefCell<Outbox<Message>>>> = BTreeMap::new();
+/// The unread bodies of `serveBody` requests, until their request is answered.
+static mut READERS: BTreeMap<i64, BodyIn> = BTreeMap::new();
+
+enum BodyIn { Ready(Incoming), Reading, Ended }
+
+/// How a server calls its handler: with the request and its whole body (`serve`), and also its `Reply`
+/// (`serveReply`), or with the request, a `BodyReader` and its `Reply` before the body is read (`serveBody`).
+#[derive(Clone, Copy, PartialEq)]
+enum Mode { Whole, Reply, Body }
 static mut NEXT_ID: i64 = 0;
 
 unsafe fn next_id() -> i64 {
@@ -231,7 +240,7 @@ struct Server {
     draining: Cell<bool>,
     drain: Notify,
     stop: Notify,
-    asynchronous: bool,
+    mode: Mode,
     forward_kids: bool,
 }
 
@@ -246,12 +255,22 @@ pub unsafe extern "C-unwind" fn rt_serve_reply(port: u64, handler: u64) -> u64 {
 }
 
 extern "C-unwind" fn serve_code(f: u64, _: u64) -> u64 {
-    unsafe { serve(f, false) }
+    unsafe { serve(f, Mode::Whole) }
     UNIT
 }
 
 extern "C-unwind" fn serve_reply_code(f: u64, _: u64) -> u64 {
-    unsafe { serve(f, true) }
+    unsafe { serve(f, Mode::Reply) }
+    UNIT
+}
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_serve_body(port: u64, handler: u64) -> u64 {
+    effect(serve_body_code, &[port, handler])
+}
+
+extern "C-unwind" fn serve_body_code(f: u64, _: u64) -> u64 {
+    unsafe { serve(f, Mode::Body) }
     UNIT
 }
 
@@ -264,7 +283,7 @@ extern "C-unwind" fn serve_reply_code(f: u64, _: u64) -> u64 {
 /// lock is held by a thread the child lacks. The event loop must not exist yet, since its epoll instance would be
 /// shared with the children. Each child keeps its own listener, serves, reports its stats and exits, so it never
 /// returns into the program. The parent is worker 0 and returns once every worker is reaped.
-unsafe fn serve(f: u64, asynchronous: bool) {
+unsafe fn serve(f: u64, mode: Mode) {
     let port = (cap(f, 0) as i64 >> 1) as u16;
     let host: std::net::IpAddr = std::env::var("PURSC_HOST").ok().and_then(|s| s.parse().ok()).unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let tls = load_tls();
@@ -304,7 +323,7 @@ unsafe fn serve(f: u64, asynchronous: bool) {
         draining: Cell::new(false),
         drain: Notify::new(),
         stop: Notify::new(),
-        asynchronous,
+        mode,
         forward_kids: me == 0 && n > 1,
     });
     run(server, mine, tls);
@@ -459,35 +478,35 @@ async fn accept(listener: StdListener, server: Rc<Server>, tls: Option<TlsAccept
     }
 }
 
-/// Reads the body (capped at `server.max_body`), then answers. The request that reaches `max` or runs during
+/// Reads the body (capped at `server.max_body`), or leaves it to the handler under `serveBody`, then answers. The request that reaches `max` or runs during
 /// shutdown closes its connection.
 async fn request(server: Rc<Server>, abort: Rc<Notify>, done: Rc<Notify>, mut req: Request<Incoming>) -> Result<Response<ResBody>, Infallible> {
     let trace_on = unsafe { rt_trace_enabled() != 0 };
     let t0 = trace_on.then(std::time::Instant::now);
     let upgrade = req.headers().get(hyper::header::UPGRADE).is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket")).then(|| hyper::upgrade::on(&mut req));
     let (parts, body) = req.into_parts();
-    let collect_body = http_body_util::Limited::new(body, server.max_body).collect();
-    let body = match match server.request_timeout {
-        Some(d) => match tokio::time::timeout(d, collect_body).await {
-            Ok(r) => r,
-            Err(_) => return Ok(respond(408, vec![], b"Request Timeout".to_vec(), true)),
-        },
-        None => collect_body.await,
-    } {
-        Ok(c) => c.to_bytes(),
-        Err(e) if e.downcast_ref::<http_body_util::LengthLimitError>().is_some() => {
-            return Ok(respond(413, vec![], b"Payload Too Large".to_vec(), false))
+    struct DropReader(i64);
+    impl Drop for DropReader {
+        fn drop(&mut self) { unsafe { READERS.remove(&self.0); } }
+    }
+    let (body, reader) = if server.mode == Mode::Body {
+        let id = unsafe { next_id() };
+        unsafe { READERS.insert(id, BodyIn::Ready(body)) };
+        (Bytes::new(), Some(DropReader(id)))
+    } else {
+        match read_body(&server, body).await {
+            Ok(b) => (b, None),
+            Err(res) => return Ok(res),
         }
-        Err(_) => return Ok(respond(400, vec![], vec![], false)),
     };
     let served = server.served.get() + 1;
     server.served.set(served);
     let (method, path, query) = (parts.method.as_str(), parts.uri.path(), parts.uri.query().unwrap_or(""));
     if trace_on {
-        unsafe { rt_trace_http_start(served, method.as_ptr(), method.len() as u64, path.as_ptr(), path.len() as u64, u64::from(server.asynchronous)) };
+        unsafe { rt_trace_http_start(served, method.as_ptr(), method.len() as u64, path.as_ptr(), path.len() as u64, u64::from(server.mode != Mode::Whole)) };
     }
-    let reply = if server.asynchronous {
-        match unsafe { call_async(&server, method, path, query, &parts.headers, &body) } {
+    let reply = if server.mode != Mode::Whole {
+        match unsafe { call_async(&server, method, path, query, &parts.headers, &body, reader.as_ref().map(|r| r.0)) } {
             Ok(reply) => reply,
             Err((id, rx)) => {
                 struct DropResponder(i64);
@@ -540,6 +559,22 @@ async fn request(server: Rc<Server>, abort: Rc<Notify>, done: Rc<Notify>, mut re
         unsafe { rt_trace_http_end(served, res.status().as_u16() as u64, start.elapsed().as_nanos() as u64) };
     }
     Ok(res)
+}
+
+/// The whole body, or the response that refuses it: 408 past `PURSC_REQUEST_TIMEOUT_MS`, 413 over `max_body`.
+async fn read_body(server: &Server, body: Incoming) -> Result<Bytes, Response<ResBody>> {
+    let collect_body = http_body_util::Limited::new(body, server.max_body).collect();
+    match match server.request_timeout {
+        Some(d) => match tokio::time::timeout(d, collect_body).await {
+            Ok(r) => r,
+            Err(_) => return Err(respond(408, vec![], b"Request Timeout".to_vec(), true)),
+        },
+        None => collect_body.await,
+    } {
+        Ok(c) => Ok(c.to_bytes()),
+        Err(e) if e.downcast_ref::<http_body_util::LengthLimitError>().is_some() => Err(respond(413, vec![], b"Payload Too Large".to_vec(), false)),
+        Err(_) => Err(respond(400, vec![], vec![], false)),
+    }
 }
 
 /// JavaScript's `decodeURIComponent`: `Nothing` for a bad `%` escape or escaped bytes that are not UTF-8.
@@ -623,13 +658,15 @@ unsafe fn call(server: &Server, method: &str, path: &str, query: &str, headers: 
     out
 }
 
-unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, headers: &hyper::HeaderMap, body: &[u8]) -> Result<Reply, (i64, oneshot::Receiver<Reply>)> {
+/// Calls `handler req reply`, or `handler req reader reply` with a `serveBody` request's reader.
+unsafe fn call_async(server: &Server, method: &str, path: &str, query: &str, headers: &hyper::HeaderMap, body: &[u8], reader: Option<i64>) -> Result<Reply, (i64, oneshot::Receiver<Reply>)> {
     let req = request_record(method, path, query, headers, body);
     let id = next_id();
     RESPONDERS.insert(id, Responder::Open);
     inc(server.handler);
     let (mut f, mut eff, mut res) = (0u64, 0u64, 0u64);
     let ok = rt_try_apply(server.handler, req, &mut f) == 1
+        && reader.is_none_or(|r| { let g = f; rt_try_apply(g, imm(r), &mut f) == 1 })
         && rt_try_apply(f, imm(id), &mut eff) == 1
         && rt_try_apply(eff, UNIT, &mut res) == 1;
     if !ok {
@@ -699,6 +736,43 @@ extern "C-unwind" fn write_code(f: u64, _: u64) -> u64 {
         let sent = WRITERS.get(&w).is_some_and(|b| b.borrow_mut().push(Bytes::from(chunk.to_vec()), chunk.len()));
         if !sent { WRITERS.remove(&w); }
         if sent { TRUE } else { FALSE }
+    }
+}
+
+/// `readChunkFx reader err ok`: `ok` gets the body's next chunk as a buffer, or null once it has ended, and `err`
+/// the message when the client fails mid-body, a read is already pending, or the request has been answered.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_read_chunk(r: u64, err: u64, ok: u64) -> u64 { effect(read_chunk_code, &[r, err, ok]) }
+
+extern "C-unwind" fn read_chunk_code(f: u64, _: u64) -> u64 {
+    unsafe {
+        let id = id_of(cap(f, 0));
+        let (err, ok) = (Own::share(cap(f, 1)), Own::share(cap(f, 2)));
+        let state = READERS.get_mut(&id).map(|s| std::mem::replace(s, BodyIn::Reading));
+        spawn(async move {
+            let (after, next) = match state {
+                Some(BodyIn::Ready(mut body)) => loop {
+                    match body.frame().await {
+                        Some(Ok(frame)) => match frame.into_data() {
+                            Ok(d) if !d.is_empty() => break (Some(BodyIn::Ready(body)), Ok(Some(d))),
+                            _ => continue,
+                        },
+                        Some(Err(e)) => break (Some(BodyIn::Ended), Err(format!("reading the request body: {e}"))),
+                        None => break (Some(BodyIn::Ended), Ok(None)),
+                    }
+                },
+                Some(BodyIn::Ended) => (Some(BodyIn::Ended), Ok(None)),
+                Some(BodyIn::Reading) => (None, Err("readChunk: a read of this body is already pending".to_string())),
+                None => (None, Err("readChunk: the request has been answered, and its body is gone".to_string())),
+            };
+            if let (Some(after), Some(s)) = (after, READERS.get_mut(&id)) { *s = after }
+            let (k, v) = match next {
+                Ok(chunk) => (ok, chunk.map_or(NULLISH, |d| crate::buffer::new_buf(&[&d]))),
+                Err(msg) => (err, new_str(&[msg.as_bytes()])),
+            };
+            dec(rt_apply(rt_apply(k.into_raw(), v), UNIT));
+        });
+        UNIT
     }
 }
 

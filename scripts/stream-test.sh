@@ -7,6 +7,7 @@ cargo build --release -q
 (cd examples/server && ../../target/release/pursc check)
 mkdir -p examples/server/bin
 target/release/pursc examples/server/output/StreamServer/corefn.json -o examples/server/bin/stream.checked --checked
+target/release/pursc examples/server/output/UploadServer/corefn.json -o examples/server/bin/upload.checked --checked
 stats=examples/server/bin/stats-stream.txt
 out=examples/server/bin/stream-out
 PURSC_WORKERS=1 PURSC_MAX_REQUESTS=15 PURSC_SEND_BUFFER=262144 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/stream.checked 2> $stats &
@@ -70,4 +71,20 @@ read_all
 wait $pid
 trap - EXIT
 grep -q "live at exit=0 " $stats || { cat $stats; fail "stream server leaked"; }
-echo "ok: streamed bodies, WebSockets and backpressure work, no leaked cells"
+
+# UploadServer: serveBody hands each body over unread; readChunk takes it at the handler's pace, past PURSC_MAX_BODY.
+PURSC_WORKERS=1 PURSC_MAX_REQUESTS=6 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/upload.checked 2> $stats &
+pid=$!
+trap "kill $pid 2>/dev/null || true" EXIT
+for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2> /dev/null && break; sleep 0.1; done
+u=http://127.0.0.1:8080
+[ "$(head -c 67108864 /dev/zero | curl -s --data-binary @- $u/count)" = "bytes 67108864" ] || fail "/count of 64 MiB differs"
+[ "$(head -c 67108864 /dev/zero | curl -s --http2-prior-knowledge --data-binary @- $u/count)" = "bytes 67108864" ] || fail "/count over HTTP/2 differs"
+[ "$(printf 'h\xc3\xa9llo \xe2\x9c\x93' | curl -s -H 'Transfer-Encoding: chunked' --data-binary @- $u/echo)" = "héllo ✓" ] || fail "/echo differs"
+case "$(head -c 1048576 /dev/zero | curl -s --data-binary @- $u/first)" in "first "[1-9]*) ;; *) fail "/first did not answer from its first chunk" ;; esac
+[ "$(curl -s -X POST $u/count)" = "bytes 0" ] || fail "an empty body was not 0 bytes"
+[ "$(curl -s -d x $u/other)" = 'unread, body ""' ] || fail "serveBody filled in body"
+wait $pid
+trap - EXIT
+grep -q "live at exit=0 " $stats || { cat $stats; fail "upload server leaked"; }
+echo "ok: streamed bodies, WebSockets, backpressure and streamed uploads work, no leaked cells"

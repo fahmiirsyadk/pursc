@@ -7,6 +7,13 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.74: streamed request bodies
+
+- **`serveBody` and `readChunk` (`Pursc.HTTP`):** `serveBody port \req body reply -> ...` runs the handler once the headers arrive, with `body` empty and `PURSC_MAX_BODY` not applied; `readChunk :: BodyReader -> Aff (Maybe ImmutableBuffer)` pulls the next chunk, or `Nothing` at the end. Chunks are buffers, so binary uploads are exact, and multipart parsing can build on them.
+- **Pull, not push:** natively the reader holds hyper's `Incoming` and polls one frame per `readChunk`, so the socket is read only as fast as the handler asks. A 256 MiB upload peaks at 38 MB RSS. The reader is dropped with its request, so an answered request's unread body is released, and a late `readChunk` fails with a message instead of hanging. On Node it is `req.read()` on the `readable` event.
+- **One server, three modes:** `serve`, `serveReply` and `serveBody` share the server; the body is either collected (`read_body`, which keeps the 408 and 413 answers) or left for the handler, and `call_async` passes the reader between the request and its `Reply`.
+- **`UploadServer` (`examples/server`), in `scripts/stream-test.sh`:** a 64 MiB upload counted over HTTP/1.1 and HTTP/2, a chunked UTF-8 echo, answering from the first chunk, an empty body, and an unread body, with 0 leaked cells. The same requests to the program built for Node answer the same, HTTP/2 aside.
+
 ## 4.73: HTTP/2
 
 - **One port, both protocols:** each connection goes through hyper-util's `auto` builder, which serves HTTP/1.1 or HTTP/2 by the connection's first bytes. Under TLS the server's ALPN list is `h2, http/1.1`; on plain TCP an HTTP/2 prior-knowledge client is answered too. Handlers see the same request record either way.

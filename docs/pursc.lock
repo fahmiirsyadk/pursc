@@ -24,6 +24,10 @@
       "version": "7.0.0",
       "sha256": "81866286d0482ad855b975e888fa61328a2449ff0ce5a1f215891c216aa5c533"
     },
+    "arraybuffer-types": {
+      "version": "3.0.2",
+      "sha256": "a74e5c2674a4c9ea01ed51f333273611bd51c14681ecd974b104aa106344503f"
+    },
     "arrays": {
       "version": "7.3.0",
       "sha256": "183e33ecb0a2f70ce2ec5090a9b5a1becf296a850af4d3be1f081767e28ff119"
@@ -172,6 +176,10 @@
       "version": "5.0.0",
       "sha256": "76deb0d1cb72e0e4be3e3b7d7ec877894ea8b6da9253cde674066468412fa3a7"
     },
+    "node-buffer": {
+      "version": "9.0.0",
+      "sha256": "45d4238a59841eab13e1fc290abf0c6afc3c29369f62b4b764ceb3780015025f"
+    },
     "nonempty": {
       "version": "7.0.0",
       "sha256": "0ad92af3ff8a886a82139dd8fcbbe26c0fdca32edebfd1ed45953e1984bbc9f4"
@@ -209,8 +217,8 @@
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
     },
     "pursc-http": {
-      "version": "0.1.4+a1d77bb557ac",
-      "sha256": "a1d77bb557ac95969c47dfe2b9db7fb293ad83befd1cce33abba4effc9129334"
+      "version": "0.1.4+d1eb737fddce",
+      "sha256": "d1eb737fddce2514e8b43f7e87899b09549345bcc0f251c4dabd4ee8468edccd"
     },
     "refs": {
       "version": "6.0.0",

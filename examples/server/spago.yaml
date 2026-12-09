@@ -11,6 +11,7 @@ package:
     - foreign-object
     - integers
     - maybe
+    - node-buffer
     - node-process
     - prelude
     - pursc-crypto
