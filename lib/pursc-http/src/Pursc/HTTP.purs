@@ -1,4 +1,4 @@
--- | An HTTP/1 server and client for native programs.
+-- | An HTTP/1.1 and HTTP/2 server and an HTTP/1.1 client for native programs.
 -- |
 -- | A server runs on `127.0.0.1` (or `PURSC_HOST`) and, on Linux, as `PURSC_WORKERS` forked processes, one per
 -- | core by default. `serve` and `serveAff` cover handlers that compute a whole response. `serveReply` gives the

@@ -12,8 +12,8 @@ base64 = "0.22"
 flate2 = "1.1.11"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 http-body-util = "0.1"
-hyper = { version = "1", features = ["server", "client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 libc = "0.2"
 ring = "0.17"
 rusqlite = { version = "0.38", default-features = false, features = ["bundled"] }

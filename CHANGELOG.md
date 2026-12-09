@@ -7,6 +7,13 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.73: HTTP/2
+
+- **One port, both protocols:** each connection goes through hyper-util's `auto` builder, which serves HTTP/1.1 or HTTP/2 by the connection's first bytes. Under TLS the server's ALPN list is `h2, http/1.1`; on plain TCP an HTTP/2 prior-knowledge client is answered too. Handlers see the same request record either way.
+- **`LocalExec`:** hyper runs every HTTP/2 stream as a task through an executor. Ours calls `spawn_local`, so streams stay on the program's thread, where its values live, and nothing needs `Send`.
+- **Per stream, not per connection:** a streamed body that falls `PURSC_SEND_BUFFER` behind returns an error frame, which resets that one stream; on HTTP/1 it still drops the connection. HTTP/2 has no `Connection: close`, so the request that reaches `PURSC_MAX_REQUESTS` or arrives during shutdown starts a graceful close: GOAWAY, and the streams already open finish.
+- **Tests:** `scripts/stream-test.sh` repeats server-sent events, a 16 MiB download and the flood cut-off over HTTP/2, plus two streams multiplexed on one connection, and still leaks 0 cells. Checked by hand: TLS negotiates `h2` and still serves `--http1.1`, `--embed` files with gzip and HEAD over HTTP/2, and three parallel streams reaching `PURSC_MAX_REQUESTS=3` let the server exit 0.
+
 ## 4.72: `Pursc.URL`
 
 - **`Pursc.URL` (`lib/pursc-http`):** a parsed URL as a record of its parts, not an opaque object: `href, protocol, username, password, host, hostname, port, pathname, search, hash, origin`, matching what a WHATWG `URL` reports (colon on `protocol`, empty `port` for a default, `?` and `#` kept, `"null"` origin for a scheme without one). `parse`, `parseWith base`, `parseRelative`, `canParse`, `render`, `portOf`. The eleven labels are numbers 53 to 63 in `crates/registry.rs`, which fills the last free range there.

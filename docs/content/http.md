@@ -80,6 +80,10 @@ case parse "https://user:pw@example.com:8443/a?b=c#d" of
 
 `eventStream` sends server-sent events, and `acceptWebSocket` upgrades a request to a WebSocket. Streamed bodies and WebSockets apply backpressure, so a slow reader slows the producer instead of filling memory.
 
+## HTTP/2
+
+A native server speaks HTTP/1.1 and HTTP/2 on the same port, choosing per connection. Under TLS (`PURSC_TLS_CERT` and `PURSC_TLS_KEY`) it offers `h2` first, so a browser loads a page's files over one connection. Without TLS it still accepts a client that opens with HTTP/2 (`curl --http2-prior-knowledge`, or a proxy configured for h2c). Handlers don't change: a request looks the same either way. WebSockets stay on HTTP/1.1, and a streamed body that falls `PURSC_SEND_BUFFER` behind resets only its own stream. On Node, `Pursc.HTTP` runs on `node:http`, which is HTTP/1.1 only.
+
 ## Workers
 
 Requests are spread over worker processes, so keep state in a database such as `pursc-pg` or `pursc-sqlite`, not in memory. `PURSC_WORKERS` sets the number of workers.

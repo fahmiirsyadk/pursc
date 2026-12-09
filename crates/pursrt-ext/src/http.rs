@@ -1,4 +1,4 @@
-//! `Pursc.HTTP`: an HTTP/1 server on hyper, on the program's event loop (the core runtime's aff.rs). `serve` answers synchronously
+//! `Pursc.HTTP`: an HTTP/1 and HTTP/2 server on hyper, on the program's event loop (the core runtime's aff.rs). `serve` answers synchronously
 //! from its handler's effect. `serveReply` hands the handler the request's `Reply`, and the connection waits on a
 //! oneshot until the handler answers, which can be after it awaits. Only the program's thread touches
 //! PureScript values: a request is read off the socket, turned into a record and handled there, and its response is
@@ -11,10 +11,10 @@ use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::upgrade::OnUpgrade;
 use hyper::client::conn::http1 as client;
 use hyper::header::{CONNECTION, HOST};
-use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Request, Response, StatusCode};
+use hyper::{Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::conn::auto;
 use socket2::{Domain, Socket, Type};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -121,6 +121,8 @@ fn build_tls(cert_path: &str, key_path: &str) -> Result<TlsAcceptor, String> {
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("serve: TLS config error: {e}"))?;
+    let mut cfg = cfg;
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(cfg)))
 }
 
@@ -367,18 +369,30 @@ fn run(server: Rc<Server>, listener: StdListener, tls: Option<TlsAcceptor>) {
     block_on(accept(listener, server, tls))
 }
 
+/// Runs hyper's HTTP/2 streams as tasks on the program's thread, where the handlers' values live.
+#[derive(Clone, Copy)]
+struct LocalExec;
+
+impl<F: std::future::Future + 'static> hyper::rt::Executor<F> for LocalExec {
+    fn execute(&self, fut: F) { spawn_local(fut); }
+}
+
+/// One connection, HTTP/1 or HTTP/2 by its first bytes (ALPN `h2` under TLS, the prior-knowledge preface without).
+/// `abort` drops it at once. HTTP/1 closes with `Connection: close`, which HTTP/2 has no use for: a request that ends
+/// an HTTP/2 connection notifies `done`, which sends GOAWAY and lets the other streams finish. A stream that falls
+/// `PURSC_SEND_BUFFER` behind is reset alone instead of aborting the connection.
 async fn serve_io<I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(io: I, server: Rc<Server>) {
-    let abort = Rc::new(Notify::new());
-    let mut builder = http1::Builder::new();
+    let (abort, done) = (Rc::new(Notify::new()), Rc::new(Notify::new()));
+    let mut builder = auto::Builder::new(LocalExec);
     if let Some(d) = server.header_timeout {
-        builder.timer(TokioTimer::new()).header_read_timeout(d);
+        builder.http1().timer(TokioTimer::new()).header_read_timeout(d);
     }
-    let conn = builder.serve_connection(TokioIo::new(io), service_fn(|req| request(server.clone(), abort.clone(), req))).with_upgrades();
+    let conn = builder.serve_connection_with_upgrades(TokioIo::new(io), service_fn(|req| request(server.clone(), abort.clone(), done.clone(), req)));
     tokio::pin!(conn);
     tokio::select! {
         _ = &mut conn => {}
         _ = abort.notified() => {}
-        _ = server.drain.notified() => {
+        _ = async { tokio::select! { _ = server.drain.notified() => {}, _ = done.notified() => {} } } => {
             conn.as_mut().graceful_shutdown();
             tokio::select! {
                 _ = &mut conn => {}
@@ -447,7 +461,7 @@ async fn accept(listener: StdListener, server: Rc<Server>, tls: Option<TlsAccept
 
 /// Reads the body (capped at `server.max_body`), then answers. The request that reaches `max` or runs during
 /// shutdown closes its connection.
-async fn request(server: Rc<Server>, abort: Rc<Notify>, mut req: Request<Incoming>) -> Result<Response<ResBody>, Infallible> {
+async fn request(server: Rc<Server>, abort: Rc<Notify>, done: Rc<Notify>, mut req: Request<Incoming>) -> Result<Response<ResBody>, Infallible> {
     let trace_on = unsafe { rt_trace_enabled() != 0 };
     let t0 = trace_on.then(std::time::Instant::now);
     let upgrade = req.headers().get(hyper::header::UPGRADE).is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket")).then(|| hyper::upgrade::on(&mut req));
@@ -495,10 +509,12 @@ async fn request(server: Rc<Server>, abort: Rc<Notify>, mut req: Request<Incomin
     };
     if served == server.max { drain_pool() }
     let close = served == server.max || server.draining.get() || matches!(&reply, Reply::Whole((408 | 504, _, _)));
+    let h2 = parts.version == Version::HTTP_2;
+    if close && h2 { done.notify_one() }
     let res = match reply {
         Reply::Whole((status, headers, out)) => respond(status, headers, out, close),
         Reply::Stream(status, headers, id, outbox) => {
-            {
+            if !h2 {
                 let mut b = outbox.borrow_mut();
                 if b.overflow { abort.notify_one() } else { b.abort = Some(abort) }
             }

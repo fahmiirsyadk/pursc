@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # StreamServer's Reply API and backpressure, with a 256 KiB send buffer and a 1 MiB body and message cap. The server must
-# exit once its 10 requests are done, with 0 live cells. Needs: cargo, cc and curl.
+# exit once its 15 requests are done, with 0 live cells. Needs: cargo, cc and curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release -q
@@ -9,7 +9,7 @@ mkdir -p examples/server/bin
 target/release/pursc examples/server/output/StreamServer/corefn.json -o examples/server/bin/stream.checked --checked
 stats=examples/server/bin/stats-stream.txt
 out=examples/server/bin/stream-out
-PURSC_WORKERS=1 PURSC_MAX_REQUESTS=10 PURSC_SEND_BUFFER=262144 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/stream.checked 2> $stats &
+PURSC_WORKERS=1 PURSC_MAX_REQUESTS=15 PURSC_SEND_BUFFER=262144 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/stream.checked 2> $stats &
 pid=$!
 trap "kill $pid 2>/dev/null || true" EXIT
 for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2> /dev/null && break; sleep 0.1; done
@@ -45,6 +45,12 @@ read_all
 
 [ "$(curl -s --limit-rate 4M http://127.0.0.1:8080/download | wc -c | tr -d ' ')" = 16777216 ] || fail "/download was cut off"
 [ "$(curl -s http://127.0.0.1:8080/flood | wc -c | tr -d ' ')" -lt 67108864 ] || fail "/flood was not cut off"
+
+h2="curl -s --http2-prior-knowledge"
+[ "$($h2 http://127.0.0.1:8080/events)" = "$events" ] || fail "/events differs over HTTP/2"
+[ "$($h2 --parallel -w '%{http_version}' -o /dev/null -o /dev/null http://127.0.0.1:8080/chunks http://127.0.0.1:8080/users/7)" = 22 ] || fail "two streams on one HTTP/2 connection"
+[ "$($h2 --limit-rate 4M http://127.0.0.1:8080/download | wc -c | tr -d ' ')" = 16777216 ] || fail "/download was cut off over HTTP/2"
+[ "$($h2 http://127.0.0.1:8080/flood | wc -c | tr -d ' ')" -lt 67108864 ] || fail "/flood was not cut off over HTTP/2"
 
 upgrade /ws-download
 sleep 1
