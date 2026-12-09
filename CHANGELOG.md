@@ -7,6 +7,15 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.69: static hosting (`staticWith`, `HEAD`, gzip)
+
+- **`staticWith` and `spaWith`:** `Pursc.HTTP.Static` takes `{ headers }` of your own, which reach each file and its `304`, so HSTS, CSP, `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` can come from the program instead of a reverse proxy. A header sharing a name with one the server sets itself, such as `cache-control`, replaces it rather than doubling it. `securityHeaders` is a starting point for a site behind HTTPS. `static` and `spa` are these with no extra headers, unchanged.
+- **`HEAD`:** answered with the `content-length` of the body it would have sent and no bytes, where it used to read the file and send it. hyper keeps a `content-length` on a `HEAD` response and writes no body, so the connection is reused as before.
+- **gzip:** `pursc build --embed <dir>` stores a compressed copy of every text file at build time (html, css, js, json, map, webmanifest, svg, xml, txt, wasm, only when it is smaller), and the server offers it to a client whose `Accept-Encoding` asks for it, with `content-encoding: gzip`, `vary: accept-encoding`, and an ETag of its own (`"<len>-<hash>-gz"`), since two representations may not share a strong tag. Files served from disk use a `.gz` beside them or are compressed on the fly. Images, fonts and video are left alone.
+- **MIME types:** `woff`, `ttf`, `otf`, `avif`, `xml` and `webmanifest` join the list, in `crates/mime.rs` and `Static.js`, so a font or a manifest no longer arrives as `application/octet-stream`.
+- **`examples/server`:** `StaticServer` serves its `public/` with `spaWith { headers: securityHeaders }`, and `scripts/static-test.sh` checks the header on a file and on a `304`, `HEAD`'s length, the gzip variant and its ETag, and that a png is not compressed, against both the disk and the `--embed` binary. `assets/theme.css` is the text file it compresses.
+- **Build note:** built-in libraries are `include_str!`-ed into the compiler, so a change under `lib/` needs `cargo build` before `pursc` sees it.
+
 ## 4.68: the site documents itself
 
 - **Dark, one theme.** The palette lives once in `@theme` (field, sheet, raised, inset, subtle, hairline, guide, track and four inks), so there is no light variant to keep in step and no `prefers-color-scheme` branch. `color-scheme: dark` is set on `:root`, and the browser paints form controls and scrollbars to match.

@@ -63,7 +63,8 @@ fn fast_linker_flag_with(cc: &str, macos: bool, musl: bool, override_val: Option
 }
 
 /// The files under `dir` for `Pursc.HTTP.Static`: `[u64 size of the rest][u32 n][dir]`, then per file
-/// `[u32 n][path relative to dir][u64 n][bytes]`. Without a directory, only the empty size.
+/// `[u32 n][path relative to dir][u64 n][bytes][u64 n][gzip bytes]`, the gzip copy empty for a file not worth
+/// compressing. Without a directory, only the empty size.
 fn embedded(dir: Option<&str>) -> Result<Vec<u8>> {
     fn walk(base: &Path, rel: &str, out: &mut Vec<u8>) -> Result<()> {
         let mut entries = std::fs::read_dir(base.join(rel)).with_context(|| format!("embedding {}", base.join(rel).display()))?.collect::<std::io::Result<Vec<_>>>()?;
@@ -72,10 +73,13 @@ fn embedded(dir: Option<&str>) -> Result<Vec<u8>> {
             let name = format!("{rel}{}", entry.file_name().to_string_lossy());
             if entry.file_type()?.is_dir() { walk(base, &format!("{name}/"), out)?; continue }
             let bytes = std::fs::read(entry.path())?;
+            let gz = gzipped(&name, &bytes);
             out.extend((name.len() as u32).to_le_bytes());
             out.extend(name.as_bytes());
             out.extend((bytes.len() as u64).to_le_bytes());
-            out.extend(bytes);
+            out.extend(&bytes);
+            out.extend((gz.as_ref().map_or(0, Vec::len) as u64).to_le_bytes());
+            out.extend(gz.as_deref().unwrap_or_default());
         }
         Ok(())
     }
@@ -89,6 +93,14 @@ fn embedded(dir: Option<&str>) -> Result<Vec<u8>> {
     let size = (out.len() - 8) as u64;
     out[..8].copy_from_slice(&size.to_le_bytes());
     Ok(out)
+}
+
+/// The gzip copy of a file, for the names `mime::compressible` lists and only when it is smaller.
+fn gzipped(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    if !mime::compressible(name) || bytes.len() < 256 { return None }
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut gz, bytes).ok()?;
+    gz.finish().ok().filter(|g| g.len() < bytes.len())
 }
 
 fn run_link(cc: &str, obj: &Path, user_inputs: &[PathBuf], runtime: &Path, link_flags: &[&str], ld_flag: Option<&str>, extra: &[String]) -> Result<std::process::ExitStatus> {

@@ -1,4 +1,4 @@
--- | An API beside a single-page app's files: `Pursc.HTTP.Static.spa` in front of the routes, one of which
+-- | An API beside a single-page app's files: `Pursc.HTTP.Static.spaWith` in front of the routes, one of which
 -- | serves the typed `GreetApi.greet` endpoint and one of which calls it as a client.
 module StaticServer where
 
@@ -12,10 +12,10 @@ import Pursc.HTTP (serveReply, text)
 import Pursc.HTTP.Api (call)
 import Pursc.HTTP.Middleware (withAff)
 import Pursc.HTTP.Routes (dispatch, get, handle, lit, notFound, (</>))
-import Pursc.HTTP.Static (spa)
+import Pursc.HTTP.Static (securityHeaders, spaWith)
 
 main :: Effect Unit
-main = serveReply 8080 (spa "public" (dispatch routes notFound))
+main = serveReply 8080 (spaWith { headers: securityHeaders } "public" (dispatch routes notFound))
   where
   routes =
     [ get (lit "api" </> lit "hello") \_ r -> text r "hello from the API"

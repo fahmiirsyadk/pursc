@@ -1,0 +1,33 @@
+:root {
+  --ink: #1b1b19;
+  --paper: #fcfcfa;
+  --rule: #dad9d5;
+  --measure: 44rem;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 1rem/1.6 system-ui, sans-serif;
+}
+
+main {
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 2rem 1.25rem;
+}
+
+h1 {
+  font-size: 1.75rem;
+  letter-spacing: -0.02em;
+}
+
+a {
+  color: inherit;
+  text-decoration-color: var(--rule);
+}
+
+@media (width >= 48rem) {
+  main { padding-block: 3.5rem; }
+}

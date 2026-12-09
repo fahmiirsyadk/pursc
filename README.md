@@ -176,6 +176,8 @@ Serve the built app from the same binary as the API with `Pursc.HTTP.Static`, an
 main = serveReply 8080 (spa "dist" (dispatch api notFound))
 ```
 
+`spaWith` and `staticWith` take headers of your own, which land on each file and on its `304`; `securityHeaders` is a starting point for a site behind HTTPS. Text files are served gzipped to a client that asks for it, with an ETag of their own, and `HEAD` answers with the length and no body.
+
 Define an endpoint once in `src/` and both sides are typed by it: the server serves it with `Pursc.HTTP.Routes.handle`, and the browser (or any client) calls it with `Pursc.HTTP.Api.call`:
 
 ```purescript

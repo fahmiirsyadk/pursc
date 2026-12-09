@@ -19,7 +19,7 @@ pub const EXT: &[Foreign] = &[
     rt("Pursc.HTTP.runAffFx", "rt_run_aff", 2),
     rt("Pursc.HTTP.Client.percentDecodeImpl", "rt_percent_decode", 3),
     rt("Pursc.HTTP.Client.percentEncode", "rt_percent_encode", 1),
-    rt("Pursc.HTTP.Static.serveFileFx", "rt_serve_file", 5),
+    rt("Pursc.HTTP.Static.serveFileFx", "rt_serve_file", 8),
 ];
 
 pub fn foreign(k: &str) -> Option<Fx> {
