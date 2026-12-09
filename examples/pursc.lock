@@ -13,6 +13,7 @@
     "exceptions",
     "foldable-traversable",
     "foreign-object",
+    "js-bigints",
     "js-timers",
     "lists",
     "maybe",
@@ -140,6 +141,10 @@
     "invariant": {
       "version": "6.0.0",
       "sha256": "1f2a13d48e6a20746af114998e2eb3643bea9e95632f0ef8f2eb6b2b066daacc"
+    },
+    "js-bigints": {
+      "version": "2.2.1",
+      "sha256": "af5ac4e8e96fe5bdc9acfdf6958dae289f9e0514ecad59c2f7cdcaf155b0a9ee"
     },
     "js-date": {
       "version": "8.0.0",

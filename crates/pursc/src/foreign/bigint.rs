@@ -1,0 +1,32 @@
+//! `JS.BigInt` (js-bigints): every operation is a runtime import over the BigInt cells pursrt-ext's bigint.rs builds.
+use super::{rt, Foreign};
+
+pub const EXT: &[Foreign] = &[
+    rt("JS.BigInt.fromStringImpl", "rt_bi_from_string", 3),
+    rt("JS.BigInt.fromStringAsImpl", "rt_bi_from_string_as", 4),
+    rt("JS.BigInt.fromInt", "rt_bi_from_int", 1),
+    rt("JS.BigInt.fromNumberImpl", "rt_bi_from_number", 3),
+    rt("JS.BigInt.fromTypeLevelInt", "rt_bi_from_type_level_int", 1),
+    rt("JS.BigInt.toNumber", "rt_bi_to_number", 1),
+    rt("JS.BigInt.biAdd", "rt_bi_add", 2),
+    rt("JS.BigInt.biMul", "rt_bi_mul", 2),
+    rt("JS.BigInt.biZero", "rt_bi_zero", 0),
+    rt("JS.BigInt.biOne", "rt_bi_one", 0),
+    rt("JS.BigInt.biSub", "rt_bi_sub", 2),
+    rt("JS.BigInt.biMod", "rt_bi_mod", 2),
+    rt("JS.BigInt.biDiv", "rt_bi_div", 2),
+    rt("JS.BigInt.biDegree", "rt_bi_degree", 1),
+    rt("JS.BigInt.pow", "rt_bi_pow", 2),
+    rt("JS.BigInt.or", "rt_bi_or", 2),
+    rt("JS.BigInt.not", "rt_bi_not", 1),
+    rt("JS.BigInt.xor", "rt_bi_xor", 2),
+    rt("JS.BigInt.and", "rt_bi_and", 2),
+    rt("JS.BigInt.shl", "rt_bi_shl", 2),
+    rt("JS.BigInt.shr", "rt_bi_shr", 2),
+    rt("JS.BigInt.biEquals", "rt_bi_equals", 2),
+    rt("JS.BigInt.biCompare", "rt_bi_compare", 2),
+    rt("JS.BigInt.toString", "rt_bi_show", 1),
+    rt("JS.BigInt.toStringAs", "rt_bi_show_as", 2),
+    rt("JS.BigInt.asIntN", "rt_bi_as_int_n", 2),
+    rt("JS.BigInt.asUintN", "rt_bi_as_uint_n", 2),
+];

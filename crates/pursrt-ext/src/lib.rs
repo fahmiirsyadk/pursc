@@ -3,6 +3,7 @@
 //! that `sys` declares: the two archives share no object.
 #![allow(static_mut_refs, clippy::missing_safety_doc)]
 mod assets;
+mod bigint;
 mod buffer;
 mod mime {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../mime.rs"));

@@ -34,6 +34,7 @@ package:
     - parallel
     - partial
     - js-timers
+    - js-bigints
 workspace:
   packageSet:
     registry: 77.10.1
