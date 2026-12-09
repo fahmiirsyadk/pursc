@@ -34,7 +34,14 @@ pub enum Body { Plain(Ex), Guarded(Vec<(Ex, Ex)>) }
 #[derive(Clone, Debug)]
 pub enum Binder { Null, Var(String), Lit(Lit), Named(String, Box<Binder>), Ctor(String, Vec<Binder>), Rec(Vec<(String, Binder)>), Arr(Vec<Binder>) }
 
-pub struct Module { pub name: String, pub decls: Vec<(String, Ex)>, pub foreign: Vec<String> }
+pub struct Module {
+    pub name: String,
+    pub path: String,
+    pub decls: Vec<(String, Ex)>,
+    pub foreign: Vec<String>,
+    /// Where each top-level declaration starts, as (line, column).
+    pub starts: HashMap<String, (u64, u64)>,
+}
 
 /// The module at `main` and every module it imports, dependencies first in import order. Imports are read
 /// from sibling directories of the output folder (`output/<Module>/corefn.json`), each level of the import
@@ -74,7 +81,8 @@ fn parse(file: &Path) -> Result<(Vec<String>, Module)> {
     let imports = arr(&j["imports"])?.iter().map(|i| qual(&i["moduleName"])).filter(|m| m != "Prim" && !m.starts_with("Prim.")).collect();
     let decls = binds(&j["decls"])?.into_iter().map(|(n, e, _)| (n, e)).collect();
     let foreign = arr(&j["foreign"])?.iter().map(s).collect::<Result<_>>()?;
-    Ok((imports, Module { name: qual(&j["moduleName"]), decls, foreign }))
+    let starts = starts(&j["decls"])?;
+    Ok((imports, Module { name: qual(&j["moduleName"]), path: s(&j["modulePath"])?, decls, foreign, starts }))
 }
 
 fn qual(j: &J) -> String {
@@ -111,6 +119,21 @@ fn binds(j: &J) -> Result<Vec<(String, Ex, bool)>> {
             for b in arr(&d["binds"])? { out.push((s(&b["identifier"])?, expr(&b["expression"])?, true)) }
         } else {
             out.push((s(&d["identifier"])?, expr(&d["expression"])?, false));
+        }
+    }
+    Ok(out)
+}
+
+/// The (line, column) where each top-level binding starts, the bindings of recursive groups included.
+fn starts(j: &J) -> Result<HashMap<String, (u64, u64)>> {
+    let mut out = HashMap::new();
+    for d in arr(j)? {
+        let group = if d["bindType"] == "Rec" { arr(&d["binds"])?.as_slice() } else { std::slice::from_ref(d) };
+        for b in group {
+            let start = &b["annotation"]["sourceSpan"]["start"];
+            if let (Some(line), Some(col)) = (start[0].as_u64(), start[1].as_u64()) {
+                out.insert(s(&b["identifier"])?, (line, col));
+            }
         }
     }
     Ok(out)
@@ -177,4 +200,26 @@ fn binder(j: &J) -> Result<Binder> {
         }
         t => bail!("unsupported binder {t:?}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_of_plain_and_recursive_binds() {
+        let decls = serde_json::json!([
+            { "bindType": "NonRec", "identifier": "foo", "annotation": { "sourceSpan": { "start": [3, 1], "end": [3, 11] } } },
+            { "bindType": "Rec", "binds": [
+                { "identifier": "even", "annotation": { "sourceSpan": { "start": [6, 1], "end": [9, 1] } } },
+                { "identifier": "odd", "annotation": { "sourceSpan": { "start": [10, 1], "end": [12, 1] } } },
+            ] },
+            { "bindType": "NonRec", "identifier": "generated" },
+        ]);
+        let starts = starts(&decls).unwrap();
+        assert_eq!(starts.len(), 3);
+        assert_eq!(starts["foo"], (3, 1));
+        assert_eq!(starts["even"], (6, 1));
+        assert_eq!(starts["odd"], (10, 1));
+    }
 }

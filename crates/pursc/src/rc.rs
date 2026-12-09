@@ -928,6 +928,8 @@ mod tests {
         );
         let mods = vec![Module {
             name: "Main".into(),
+            path: String::new(),
+            starts: HashMap::new(),
             decls: vec![
                 ("Pair".into(), Ex::Ctor("Pair".into(), "Pair".into(), 2)),
                 ("main".into(), main_expr),
@@ -959,6 +961,8 @@ mod tests {
         );
         let mods = vec![Module {
             name: "Main".into(),
+            path: String::new(),
+            starts: HashMap::new(),
             decls: vec![
                 ("Pair".into(), Ex::Ctor("Pair".into(), "Pair".into(), 2)),
                 ("main".into(), main_expr),
@@ -976,7 +980,7 @@ mod tests {
     fn lam(n: &str, body: Ex) -> Ex { Ex::Abs(n.into(), Box::new(body)) }
 
     fn counted(decls: Vec<(&str, Ex)>) -> (Vec<Func>, Rc) {
-        let mods = vec![Module { name: "Main".into(), decls: decls.into_iter().map(|(n, e)| (n.into(), e)).collect(), foreign: vec![] }];
+        let mods = vec![Module { name: "Main".into(), path: String::new(), starts: HashMap::new(), decls: decls.into_iter().map(|(n, e)| (n.into(), e)).collect(), foreign: vec![] }];
         let prog = lower(&mods, false).expect("lower");
         let repr = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, repr, &prog.funcs);

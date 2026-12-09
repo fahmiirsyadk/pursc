@@ -148,6 +148,8 @@ struct Lw {
     /// The Effect op (`bindE`, `pureE`) each global checked so far resolves to.
     binds: HashMap<String, Option<Op>>,
     origins: HashMap<usize, String>,
+    /// `path:line:col` of each top-level declaration, by key.
+    sources: HashMap<String, String>,
 }
 
 fn declaration(k: &str) -> &str { &k[..k.find(['$', '<']).unwrap_or(k.len())] }
@@ -195,7 +197,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         specs: HashSet::new(), ho_cache: HashMap::new(), ho_count: HashMap::new(), inlining: vec![], inline_depth: 0, caller_inlined: 0, acyclic: HashMap::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(),
-        user_ffi, used_user_libs: BTreeSet::new(), binds: HashMap::new(), origins: HashMap::new(),
+        user_ffi, used_user_libs: BTreeSet::new(), binds: HashMap::new(), origins: HashMap::new(), sources: HashMap::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
         let mut tags: HashMap<String, u16> = HashMap::new();
@@ -203,6 +205,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         for (name, e) in &m.decls {
             let mut e = e.clone();
             let key = format!("{}.{name}", m.name);
+            if let Some((line, col)) = m.starts.get(name) { lw.sources.insert(key.clone(), format!("{}:{line}:{col}", m.path)); }
             lift_fields(&key, &mut e, &mut decls);
             decls.push((key, e));
         }
@@ -286,7 +289,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         let u = lw.fresh();
         cb.push((u, Rhs::Imm(UNIT)));
         let g = lw.funcs.len();
-        lw.origins.insert(g, declaration(&lw.cafs[i]).to_string());
+        lw.origins.insert(g, lw.origin(&lw.cafs[i]));
         lw.funcs.push(Func { name: format!("pursc_init{i}"), params: vec![], body: wrap(cb, T::Ret(u)), closure: false, ret2: false });
         let r = lw.fresh();
         all.push((r, Rhs::Call(g, vec![])));
@@ -322,10 +325,19 @@ impl Lw {
         es.iter().map(|e| self.val(e, env, b)).collect()
     }
 
+    /// The stack-trace name of a declaration: its bare name, then its source position when it has one.
+    fn origin(&self, k: &str) -> String {
+        let d = declaration(k);
+        match self.sources.get(d) {
+            Some(src) => format!("{d} ({src})"),
+            None => d.to_string(),
+        }
+    }
+
     fn attribute(&mut self, start: usize, k: &str) {
-        let k = declaration(k);
-        if k.is_empty() { return }
-        for i in start..self.funcs.len() { self.origins.entry(i).or_insert_with(|| k.to_string()); }
+        if declaration(k).is_empty() { return }
+        let k = self.origin(k);
+        for i in start..self.funcs.len() { self.origins.entry(i).or_insert_with(|| k.clone()); }
     }
 
     fn reserve(&mut self) -> usize {
@@ -342,7 +354,7 @@ impl Lw {
             while let Ex::Abs(a, x) = b { let v = self.fresh(); env.insert(a.clone(), Local::Val(v)); params.push(v); b = x; }
             let start = self.funcs.len();
             let body = self.tail(b, &env, false).map_err(|err| anyhow!("in {k}: {err}"))?;
-            if !declaration(&k).is_empty() { self.origins.insert(i, declaration(&k).to_string()); }
+            if !declaration(&k).is_empty() { self.origins.insert(i, self.origin(&k)); }
             self.attribute(start, &k);
             let name = format!("ps{i}_{}", k.chars().take(48).map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>());
             self.funcs[i] = Func { name, params, body, closure: false, ret2: false };
@@ -955,8 +967,8 @@ mod tests {
                 app = Ex::App(Box::new(app), Box::new(Ex::Lit(Lit::Int(i as i64))));
             }
             let mods = vec![
-                Module { name: "Control.Monad.ST.Uncurried".into(), decls: vec![], foreign: vec![format!("runSTFn{n}")] },
-                Module { name: "Main".into(), decls: vec![("main".into(), app)], foreign: vec![] },
+                Module { name: "Control.Monad.ST.Uncurried".into(), path: String::new(), starts: HashMap::new(), decls: vec![], foreign: vec![format!("runSTFn{n}")] },
+                Module { name: "Main".into(), path: String::new(), starts: HashMap::new(), decls: vec![("main".into(), app)], foreign: vec![] },
             ];
             let prog = lower(&mods, false).expect("runSTFn5..10 should lower");
             assert!(!prog.funcs.is_empty());
@@ -967,6 +979,8 @@ mod tests {
     fn cyclic_top_level_alias_lowers_to_cafs_without_overflow() {
         let mods = vec![Module {
             name: "Main".into(),
+            path: String::new(),
+            starts: HashMap::new(),
             decls: vec![
                 ("a".into(), Ex::Global("Main.b".into())),
                 ("b".into(), Ex::Global("Main.a".into())),
@@ -998,8 +1012,8 @@ mod tests {
             Box::new(Ex::Lit(Lit::Int(3))),
         );
         let mods = vec![
-            Module { name: "Demo".into(), decls: vec![], foreign: vec!["cAdd".into(), "unused".into()] },
-            Module { name: "Main".into(), decls: vec![("main".into(), call)], foreign: vec![] },
+            Module { name: "Demo".into(), path: String::new(), starts: HashMap::new(), decls: vec![], foreign: vec!["cAdd".into(), "unused".into()] },
+            Module { name: "Main".into(), path: String::new(), starts: HashMap::new(), decls: vec![("main".into(), call)], foreign: vec![] },
         ];
         let prog = lower_with_ffi(&mods, false, &ffi).expect("user FFI should lower");
         assert_eq!(prog.user_libs.len(), 1);
@@ -1009,8 +1023,8 @@ mod tests {
     #[test]
     fn missing_foreign_error_includes_actionable_hint() {
         let mods = vec![
-            Module { name: "Node.Crypto".into(), decls: vec![], foreign: vec!["randomBytes".into()] },
-            Module { name: "Main".into(), decls: vec![("main".into(), Ex::Global("Node.Crypto.randomBytes".into()))], foreign: vec![] },
+            Module { name: "Node.Crypto".into(), path: String::new(), starts: HashMap::new(), decls: vec![], foreign: vec!["randomBytes".into()] },
+            Module { name: "Main".into(), path: String::new(), starts: HashMap::new(), decls: vec![("main".into(), Ex::Global("Node.Crypto.randomBytes".into()))], foreign: vec![] },
         ];
         let Err(e) = lower(&mods, false) else { panic!("expected missing-foreign error") };
         let err = e.to_string();
