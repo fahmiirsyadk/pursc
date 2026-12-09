@@ -21,7 +21,7 @@ A missing foreign is a compile error when the program reaches it (`foreign impor
 | `Node.OS` | native | |
 | `Node.ChildProcess`, `Node.UnsafeChildProcess` | partial | `exec`, `execFile`, `spawn` with piped stdio, their `Sync` forms, and the stdio, pid, exit-code, signal and kill accessors. `connected`, `disconnect`, `ref` and `unref` are in the table but no test covers them. |
 | `Node.Stream` | partial | Streams that are files, pipes, child-process stdio or Node.Net sockets. Generic object-mode streams and transforms are not implemented. |
-| `Node.Net.Server`, `Node.Net.Socket` | partial | TCP only: `createTcpServer`, `listenTcp`, `close`, `createConnectionTCP`, and the `connection`, `listening`, `connect`, `data`, `end` and `close` events. Missing: IPC, `connectTcp` on an existing socket, `addressTcp`, `getConnections`, `ref`/`unref`, timeouts and keep-alive, and `destroy` on a socket (the reader keeps running). A failed connect emits `close` without `error`. |
+| `Node.Net.Server`, `Node.Net.Socket` | partial | TCP only: `createTcpServer`, `listenTcp`, `close`, `createConnectionTCP`, `destroy` on a socket, and the `connection`, `listening`, `connect`, `data`, `end`, `error` and `close` events. A socket's `close` passes no `hadError`, so listen with `Node.Stream.closeH`, not `Socket.closeH`. Missing: IPC, `connectTcp` on an existing socket, `addressTcp`, `getConnections`, `ref`/`unref`, `destroySoon`, `resetAndDestroy`, timeouts and keep-alive. |
 | `Node.Net` (`isIP`, `isIPv4`, `isIPv6`), `Node.Net.BlockList`, `Node.Net.SocketAddress` | missing | Not implemented. |
 
 ## Registry packages

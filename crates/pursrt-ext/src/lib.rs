@@ -98,6 +98,13 @@ impl Drop for Text {
     fn drop(&mut self) { unsafe { rt_free_bytes(self.0, self.1 as u64) } }
 }
 
+/// The error a callback or an `error` listener receives: an `Error` cell, so `message` reads it.
+pub(crate) unsafe fn err_cell(msg: &str) -> u64 {
+    let p = rt_alloc(ERR, 1);
+    *p.add(1) = new_str(&[msg.as_bytes()]);
+    p as u64
+}
+
 pub(crate) unsafe fn utf8(s: u64) -> Text {
     let mut n = 0u64;
     let p = rt_utf8(s, &mut n);

@@ -38,9 +38,13 @@ unsafe fn listeners(e: u64) -> *mut u64 { field(e, 0) as *mut u64 }
 static mut PIPE_WRITERS: BTreeMap<i64, UnboundedSender<Option<Vec<u8>>>> = BTreeMap::new();
 static mut NEXT_PIPE_ID: i64 = 1000;
 
-pub(crate) unsafe fn register_pipe_writer(tx: UnboundedSender<Option<Vec<u8>>>) -> i64 {
+pub(crate) unsafe fn next_stream_id() -> i64 {
     NEXT_PIPE_ID += 1;
-    let id = NEXT_PIPE_ID;
+    NEXT_PIPE_ID
+}
+
+pub(crate) unsafe fn register_pipe_writer(tx: UnboundedSender<Option<Vec<u8>>>) -> i64 {
+    let id = next_stream_id();
     PIPE_WRITERS.insert(id, tx);
     id
 }
@@ -201,8 +205,12 @@ crate::effect_fn!(rt_stream_end, stream_end_code(w) {
 });
 
 crate::effect_fn!(rt_stream_destroy, stream_destroy_code(w) {
-    close_pipe_writer(stream_id(w));
-    emit(w, b"close");
+    if int_of(field(w, 1)) == SOCKET {
+        crate::net::stop(stream_id(w));
+    } else {
+        close_pipe_writer(stream_id(w));
+        emit(w, b"close");
+    }
     UNIT
 });
 

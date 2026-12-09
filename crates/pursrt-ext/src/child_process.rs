@@ -225,12 +225,6 @@ async fn pump_reader<R: AsyncRead + Unpin>(mut reader: R, s: Own, as_str: bool, 
     all
 }
 
-unsafe fn err_cell(msg: &str) -> u64 {
-    let p = rt_alloc(ERR, 1);
-    *p.add(1) = new_str(&[msg.as_bytes()]);
-    p as u64
-}
-
 unsafe fn release_proc_streams(id: i64) {
     if let Some(p) = PROCS.get_mut(&id) {
         p.stdin_stream = None;

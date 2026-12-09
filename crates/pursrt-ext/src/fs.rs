@@ -587,13 +587,6 @@ crate::effect_fn!(rt_fs_async_close, async_close_code(fd, cb) {
     UNIT
 });
 
-/// The error a callback receives: an `Error` cell, so `Data.Nullable.toMaybe` sees `Just err` and `message` reads it.
-unsafe fn err_cell(msg: &str) -> u64 {
-    let p = rt_alloc(ERR, 1);
-    *p.add(1) = new_str(&[msg.as_bytes()]);
-    p as u64
-}
-
 unsafe fn cpath(p: &[u8]) -> CString { CString::new(p.to_vec()).unwrap_or_else(|_| throw("path contains a NUL byte")) }
 
 /// A file stream: an emitter cell (see `stream`) whose kind is 1 for reading and 2 for writing, with its path and its
