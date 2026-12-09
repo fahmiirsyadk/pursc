@@ -45,6 +45,11 @@ jobs:
             "$GITHUB_WORKSPACE/target/release/pursc" build --release
             "$GITHUB_WORKSPACE/target/release/pursc" test --release
             "$GITHUB_WORKSPACE/target/release/pursc" run --release
+            printf 'module Test.Alpha where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log "Alpha ran"\n' > test/Alpha.purs
+            printf 'module Test.Beta where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log "Beta ran"\n' > test/Beta.purs
+            "$GITHUB_WORKSPACE/target/release/pursc" test --filter Alpha > filter.log 2>&1
+            grep -q "Alpha ran" filter.log && ! grep -q "Beta ran" filter.log
+            ! "$GITHUB_WORKSPACE/target/release/pursc" test --filter Nope
           )
           rm -rf /tmp/ci-proj
 

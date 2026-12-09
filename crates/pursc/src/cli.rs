@@ -7,13 +7,13 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
     time::{Duration, UNIX_EPOCH},
 };
 
 pub const COMMANDS: [&str; 10] = ["init", "add", "install", "build", "run", "test", "check", "watch", "serve", "sources"];
 
-const USAGE: &str = "usage: pursc <init [--example <name|dir|url>] [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [--example <name|dir|url>] [dir]|add [--test] <pkg>...|install|build|check|run|test [--filter <text>]|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
 pub const HELP: &str = "\
 usage: pursc <command> [options] [-- args]
@@ -30,6 +30,8 @@ commands:
   build --web            compile src/ and web/ to ES modules in output/, copy web.public into dist/, then run web.build
   run                    build and run Main
   test                   build and run Test.Main
+  test --filter <text>   build and run each test program under test/ whose module name contains <text>,
+                         printing its name first; exits 1 if any fails
   watch [mode]           watch sources and re-run check, build, test, or run (default)
   serve [--port <n>]     dev server for web/ (default port 8000): unbundled ES modules, rebuilds and live reload,
                          with the web.dev commands running beside it
@@ -120,7 +122,7 @@ fn has_help(args: &[String]) -> bool {
 
 fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<Option<Child>> {
     ensure!(matches!(action, "check" | "build" | "run" | "test"), USAGE);
-    ensure!(opts.target.is_none() || action == "build", "--target only applies to build: a cross binary can't run here");
+    check_flags(action, opts)?;
     ensure!(!opts.web || (action == "build" && !opts.llvm && opts.target.is_none()), "--web only applies to build, without --release/--llvm or --target: web.build commands optimize");
     let p = Project::open(dir)?;
     let out_dir = p.compile(extra_dir(action, opts))?;
@@ -139,6 +141,21 @@ fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<
         Some(t) => dir.join("bin").join(t),
         None => dir.join("bin"),
     });
+    if let (Some(text), "test") = (&opts.filter, action) {
+        let selected: Vec<String> = with_main(dir, &dir.join("test"), &out_dir)?.into_iter().filter(|m| m.contains(text.as_str())).collect();
+        ensure!(!selected.is_empty(), "no test program under test/ matches '{text}'");
+        link(&out_dir, &bin, &selected, ffi, opts)?;
+        let mut failed = vec![];
+        for m in &selected {
+            eprintln!("pursc: test {m}");
+            if !exec(&bin.join(m), &opts.rest)?.success() { failed.push(m.as_str()) }
+        }
+        if !failed.is_empty() {
+            eprintln!("pursc: {} of {} test programs failed: {}", failed.len(), selected.len(), failed.join(", "));
+            std::process::exit(1);
+        }
+        return Ok(None);
+    }
     let mains = match action {
         "build" => with_main(dir, &dir.join("src"), &out_dir)?,
         "run" => vec![p.manifest.run_main.clone()],
@@ -153,8 +170,15 @@ fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<
         let child = Command::new(&exe).args(&opts.rest).spawn().with_context(|| format!("running {}", exe.display()))?;
         return Ok(Some(child));
     }
-    exec(&exe, &opts.rest)?;
+    let status = exec(&exe, &opts.rest)?;
+    if !status.success() { std::process::exit(status.code().unwrap_or(1)) }
     Ok(None)
+}
+
+fn check_flags(action: &str, opts: &Opts) -> Result<()> {
+    ensure!(opts.target.is_none() || action == "build", "--target only applies to build: a cross binary can't run here");
+    ensure!(opts.filter.is_none() || action == "test", "--filter only applies to test: it picks the test programs under test/ to run");
+    Ok(())
 }
 
 fn watch(dir: &Path, args: &[String]) -> Result<()> {
@@ -163,7 +187,7 @@ fn watch(dir: &Path, args: &[String]) -> Result<()> {
         _ => ("run", args),
     };
     let opts = parse(rest)?;
-    ensure!(opts.target.is_none() || action == "build", "--target only applies to build: a cross binary can't run here");
+    check_flags(action, &opts)?;
     let extra = extra_dir(action, &opts);
     let mut snap = snapshot_project(dir, extra);
     let mut child: Option<Child> = None;
@@ -308,6 +332,16 @@ mod tests {
         assert!(s2.contains_key(&dir.join("test/Main.purs")));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn filter_parses_and_only_applies_to_test() {
+        let args: Vec<String> = ["--filter", "Alpha"].iter().map(|a| a.to_string()).collect();
+        assert_eq!(parse(&args).unwrap().filter.as_deref(), Some("Alpha"));
+        assert!(parse(&["--filter".to_string()]).is_err());
+        assert!(check_flags("test", &parse(&args).unwrap()).is_ok());
+        let err = check_flags("build", &parse(&args).unwrap()).unwrap_err();
+        assert!(err.to_string().starts_with("--filter only applies to test"));
+    }
 }
 
 /// `--release` (alias `--llvm`) compiles via LLVM (`clang -O3`); default builds use Cranelift.
@@ -321,6 +355,7 @@ struct Opts {
     web: bool,
     port: Option<u16>,
     embed: Option<String>,
+    filter: Option<String>,
     rest: Vec<String>,
 }
 
@@ -334,6 +369,7 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--embed" => o.embed = Some(it.next().context(USAGE)?.clone()),
             "--port" => o.port = Some(it.next().context(USAGE)?.parse().context("--port takes a number")?),
             "--target" => o.target = Some(it.next().context(USAGE)?.clone()),
+            "--filter" => o.filter = Some(it.next().context(USAGE)?.clone()),
             "-o" => o.out = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--" => {
                 o.rest = it.cloned().collect();
@@ -345,10 +381,8 @@ fn parse(args: &[String]) -> Result<Opts> {
     Ok(o)
 }
 
-fn exec(exe: &Path, args: &[String]) -> Result<()> {
-    let status = Command::new(exe).args(args).status().with_context(|| format!("running {}", exe.display()))?;
-    if !status.success() { std::process::exit(status.code().unwrap_or(1)) }
-    Ok(())
+fn exec(exe: &Path, args: &[String]) -> Result<ExitStatus> {
+    Command::new(exe).args(args).status().with_context(|| format!("running {}", exe.display()))
 }
 
 struct Project {

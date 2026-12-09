@@ -9,7 +9,7 @@ pursc install
 pursc check
 pursc build [--web] [--release] [-o dir]
 pursc run [-- args]
-pursc test
+pursc test [--filter <text>]
 pursc watch [run|test|build|check]
 pursc serve [--port n]
 pursc sources
@@ -21,6 +21,7 @@ pursc --help
 - **`add`** writes a dependency into the manifest and resolves it into `pursc.lock`. `--test` adds it to the test dependencies.
 - **`install`** downloads the packages the lock names. Builds run it for you, so it is mostly for warming a cache.
 - **`build`** writes a binary per module with a `main`. `-o` moves the output directory; `run` and `test` build and then execute.
+- **`test`** with `--filter <text>` builds and runs only the programs under `test/` whose module name contains `<text>` (case-sensitive), printing each name before it runs. It runs them all, then exits 1 if any of them fails.
 - **`watch`** rebuilds on save. `watch run` restarts the program each time.
 - **`serve`** is the web loop: incremental browser builds, live reload, and the API restarted beside them.
 - **`sources`** prints the globs a compiler or an editor needs: `src/`, `test/` and `web/` where they exist, then every locked package.
