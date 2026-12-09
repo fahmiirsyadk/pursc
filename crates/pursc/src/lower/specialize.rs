@@ -13,6 +13,34 @@ fn bind_atom(outer: &mut Vec<(String, Ex, bool)>, name: String, e: Ex, allow_abs
     }
 }
 
+/// A multi-clause function's `case p, ... of f, ...`: `f` becomes the closed argument specialized for `p`, so calls
+/// and the recursion through `f` see it, as they see `p`. A column of `p` that no clause matches on is dropped, so the
+/// argument isn't built just to be discarded.
+fn bind_aliases(inner: &Ex, m: &HashMap<String, Ex>) -> Ex {
+    let Ex::Case(ss, alts) = inner else { return inner.clone() };
+    let mut alts: Vec<Alt> = alts.iter().map(|a| {
+        let mut m2 = HashMap::new();
+        let binders = ss.iter().zip(&a.binders).map(|(s, b)| match (s, b) {
+            (Ex::Var(p), Binder::Var(n)) if m.contains_key(p) => { m2.insert(n.clone(), m[p].clone()); Binder::Null }
+            _ => b.clone(),
+        }).collect();
+        let body = match &a.body {
+            Body::Plain(x) => Body::Plain(subst(x, &m2)),
+            Body::Guarded(gs) => Body::Guarded(gs.iter().map(|(g, x)| (subst(g, &m2), subst(x, &m2))).collect()),
+        };
+        Alt { binders, body }
+    }).collect();
+    let mut keep: Vec<bool> = ss.iter().enumerate().map(|(i, s)| {
+        !matches!(s, Ex::Var(p) if m.contains_key(p)) || alts.iter().any(|a| !matches!(a.binders[i], Binder::Null))
+    }).collect();
+    if !keep.contains(&true) { keep[0] = true }
+    for a in &mut alts {
+        let mut k = keep.iter();
+        a.binders.retain(|_| *k.next().unwrap());
+    }
+    Ex::Case(ss.iter().zip(&keep).filter(|(_, k)| **k).map(|(s, _)| s.clone()).collect(), alts)
+}
+
 fn wrap_let(outer: Vec<(String, Ex, bool)>, body: Ex) -> Ex {
     if outer.is_empty() { body } else { Ex::Let(outer, Box::new(body)) }
 }
@@ -506,7 +534,7 @@ impl Lw {
             for (&i, a) in spec_idx.iter().zip(spec_exprs) {
                 m.insert(params[i].clone(), a);
             }
-            let mut body = subst(inner, &m);
+            let mut body = subst(&bind_aliases(inner, &m), &m);
             for j in (0..ar).rev() {
                 if !spec_idx.contains(&j) {
                     body = Ex::Abs(params[j].clone(), Box::new(body));

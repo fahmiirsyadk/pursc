@@ -308,11 +308,15 @@ pub(super) fn param_called(e: &Ex, name: &str) -> bool {
         Ex::Case(ss, alts) => ss.iter().any(|s| param_called(s, name)) || alts.iter().any(|a| {
             let mut names = vec![];
             for b in &a.binders { binder_names(b, &mut names); }
-            if names.iter().any(|n| n == name) { return false }
-            match &a.body {
+            let alias = ss.iter().zip(&a.binders).find_map(|(s, b)| match (s, b) {
+                (Ex::Var(v), Binder::Var(n)) if v == name => Some(n.as_str()),
+                _ => None,
+            });
+            let visible = (!names.iter().any(|n| n == name)).then_some(name);
+            alias.into_iter().chain(visible).any(|name| match &a.body {
                 Body::Plain(x) => param_called(x, name),
                 Body::Guarded(gs) => gs.iter().any(|(g, x)| param_called(g, name) || param_called(x, name)),
-            }
+            })
         }),
         Ex::Rec(fs) => fs.iter().any(|(_, x)| param_called(x, name)),
         Ex::Arr(es) => es.iter().any(|x| param_called(x, name)),

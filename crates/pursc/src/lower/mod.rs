@@ -955,6 +955,14 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn a_call_through_a_case_alias_calls_the_parameter() {
+        let call = Ex::App(Box::new(Ex::Var("f".into())), Box::new(Ex::Lit(Lit::Int(1))));
+        let case = |b: Binder| Ex::Case(vec![Ex::Var("v".into())], vec![Alt { binders: vec![b], body: Body::Plain(call.clone()) }]);
+        assert!(param_called(&case(Binder::Var("f".into())), "v"));
+        assert!(!param_called(&case(Binder::Null), "v"));
+    }
+
+    #[test]
     fn run_st_fn_5_to_10_lower() {
         for n in 5..=10 {
             let mut app = Ex::Global(format!("Control.Monad.ST.Uncurried.runSTFn{n}"));
