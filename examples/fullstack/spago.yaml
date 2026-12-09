@@ -1,0 +1,23 @@
+package:
+  name: fullstack
+  dependencies:
+    - console
+    - effect
+    - prelude
+    - aff
+    - either
+    - integers
+    - pursc-http
+  web:
+    main: Web.Main
+    api: 127.0.0.1:8080
+    dependencies:
+      - halogen
+    dev:
+      - tailwindcss -i web/index.css -o dist/index.css --watch
+    build:
+      - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js
+      - tailwindcss -i web/index.css -o dist/index.css --minify
+workspace:
+  packageSet:
+    registry: 77.10.1

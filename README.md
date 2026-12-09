@@ -149,8 +149,8 @@ See [Benchmarks](docs/BENCHMARKS.md) for compute, CLI, and async HTTP comparison
 A project can ship a browser app from `web/`, sharing modules in `src/` with the native side. pursc compiles PureScript and serves it; bundling and CSS stay with your own tools (esbuild, Vite, purs-backend-es, Tailwind, ...), run from `node_modules/.bin`.
 
 ```bash
-pursc init --web my-app && cd my-app && npm install   # Halogen + Tailwind template
-pursc init --fullstack my-app                          # the same app, counting through a typed API in src/
+pursc init --example web my-app && cd my-app && npm install   # Halogen + Tailwind, from examples/web
+pursc init --example fullstack my-app                          # the same app counting through a typed API
 pursc serve                # dev server: unbundled ES modules, incremental rebuilds, live reload
 pursc build --web          # output/pursc-web.js, then your web.build commands
 ```

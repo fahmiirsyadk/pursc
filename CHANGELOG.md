@@ -7,11 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
-## 4.65: full-stack template (`pursc init --fullstack`, `web.api`)
+## 4.65: examples as templates (`pursc init --example`), full-stack example, `web.api`
 
-- **`pursc init --fullstack`:** the `--web` app (its counter markup reused, not copied) counting through `src/Api.purs`, a typed `POST /api/click` endpoint (plain integer codec, no JSON library), served by `src/Main.purs` with `handle` behind `spa "dist"`. The server is stateless and says why: requests spread over worker processes, so state belongs in a database. Verified in headless Chrome through `pursc serve` and as one `--release --embed dist` binary in an empty directory; the esbuild bundle has no `node:` imports.
+- **`pursc init --example <e> [dir]`** (replaces `--web`): like `create-next-app --example`, `e` is a name in this version's `examples/` or a `https://github.com/<owner>/<repo>/tree/<ref>/<path>` URL, both read from GitHub's tarball of that ref (path-checked), or a local directory path, copied without build output. The package is renamed to the new directory. The template strings left `cli.rs`; plain `pursc init` keeps its hello world. Names resolve from the next release on, since v0.1.4's tarball predates them.
+- **`examples/web`** (the former `--web` template, its native `main` now using the shared `Greeting`) **and `examples/fullstack`:** the same counter counting through `src/Api.purs`, a typed `POST /api/click` endpoint (plain integer codec, no JSON library), served by `src/Main.purs` with `handle` behind `spa "dist"`. The server is stateless and says why: requests spread over worker processes, so state belongs in a database. Verified in headless Chrome through `pursc serve` and as one `--release --embed dist` binary in an empty directory; the esbuild bundle has no `node:` imports. Each has a README.
 - **`web.api` (manifest) and `pursc serve`:** with `api: 127.0.0.1:8080`, each rebuild also links the `run` main from the same compile and restarts it, and requests with no file are forwarded to it (502 while it is down), so the page and its API share an origin in development. The dev server now falls back to `index.html` only for page requests (`Accept: text/html`), as `Pursc.HTTP.Static.spa` does, so API paths are not swallowed.
-- **CI:** the web smoke step also builds the full-stack template and calls its API through `pursc serve`.
+- **CI:** the web smoke step starts both examples with `init --example`, builds them, and calls the full-stack API through `pursc serve`.
 
 ## 4.64: faster native links
 

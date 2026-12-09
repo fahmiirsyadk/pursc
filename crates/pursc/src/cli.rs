@@ -13,14 +13,16 @@ use std::{
 
 pub const COMMANDS: [&str; 9] = ["init", "add", "install", "build", "run", "test", "check", "watch", "serve"];
 
-const USAGE: &str = "usage: pursc <init [--web|--fullstack] [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [--example <name|dir|url>] [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
 pub const HELP: &str = "\
 usage: pursc <command> [options] [-- args]
 
 commands:
-  init [--web] [dir]     create a new PureScript project (--web: plus a Halogen + Tailwind app in web/;
-                         --fullstack: that app calling a typed API served by src/Main.purs)
+  init [dir]             create a new PureScript project
+  init --example <e> [dir]
+                         start from an example: a name in this version's examples/ (web, fullstack, ...),
+                         a directory, or a GitHub https://github.com/<owner>/<repo>/tree/<ref>/<path> URL
   add [--test] <pkg>...  add dependencies from the package set or pursc builtins
   install                resolve dependencies and update pursc.lock
   check                  type-check the project into output/
@@ -45,11 +47,14 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let dir = std::env::current_dir()?;
     if cmd == "init" {
         if matches!(args, [a] if a == "-h" || a == "--help") {
-            println!("usage: pursc init [--web|--fullstack] [dir]");
+            println!("usage: pursc init [--example <name|dir|url>] [dir]");
             return Ok(());
         }
-        let kind = args.first().map(String::as_str).filter(|a| matches!(*a, "--web" | "--fullstack"));
-        let target = match &args[usize::from(kind.is_some())..] {
+        let (example, rest) = match args {
+            [flag, e, rest @ ..] if flag == "--example" => (Some(e.as_str()), rest),
+            _ => (None, args),
+        };
+        let target = match rest {
             [] => dir,
             [d] if !d.starts_with('-') => {
                 let p = dir.join(d);
@@ -58,7 +63,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
             }
             _ => bail!(USAGE),
         };
-        return init(&target, kind);
+        return init(&target, example);
     }
     if cmd == "add" {
         if has_help(args) {
@@ -415,177 +420,70 @@ fn add(dir: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// A new project; `--web` adds the browser app in `web/`, and `--fullstack` turns `src/Main.purs` into the server
-/// of a typed API (`src/Api.purs`) that the app calls.
-fn init(dir: &Path, kind: Option<&str>) -> Result<()> {
-    let (web, full) = (kind.is_some(), kind == Some("--fullstack"));
+/// A new project: a hello world, or a copy of `example` (see `fetch_example`) with its package renamed.
+fn init(dir: &Path, example: Option<&str>) -> Result<()> {
     ensure!(!dir.join("spago.yaml").exists() && !dir.join("purs.json").exists() && !dir.join("src").exists(), "{} already has a project", dir.display());
     let name: String = dir.file_name().and_then(|n| n.to_str()).unwrap_or("app").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    let web_entry = if full { WEB_ENTRY.replace("    main: Web.Main\n", "    main: Web.Main\n    api: 127.0.0.1:8080\n") } else if web { WEB_ENTRY.into() } else { String::new() };
-    let deps = if full { FULLSTACK_DEPS } else { "" };
-    fs::write(dir.join("spago.yaml"), format!("package:\n  name: {name}\n  dependencies:\n    - console\n    - effect\n    - prelude\n{deps}{web_entry}workspace:\n  packageSet:\n    registry: 77.10.1\n"))?;
-    fs::create_dir_all(dir.join("src"))?;
-    fs::create_dir_all(dir.join("test"))?;
-    fs::write(dir.join("src/Main.purs"), "module Main where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log \"Hello, world!\"\n")?;
-    fs::write(dir.join("test/Main.purs"), "module Test.Main where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log \"test passed\"\n")?;
-    fs::write(dir.join(".gitignore"), if web { "output/\nbin/\ndist/\nnode_modules/\n" } else { "output/\nbin/\n" })?;
-    if web {
-        fs::create_dir_all(dir.join("web/Web"))?;
-        fs::create_dir_all(dir.join("web/public"))?;
-        fs::write(dir.join("src/Greeting.purs"), WEB_GREETING)?;
-        fs::write(dir.join("web/Web/Main.purs"), WEB_MAIN)?;
-        fs::write(dir.join("web/index.css"), "@import \"tailwindcss\";\n")?;
-        fs::write(dir.join("web/public/index.html"), WEB_HTML.replace("{name}", &name))?;
-        fs::write(dir.join("package.json"), WEB_PACKAGE)?;
-    }
-    if full {
-        fs::write(dir.join("src/Api.purs"), FULLSTACK_API)?;
-        fs::write(dir.join("src/Main.purs"), FULLSTACK_MAIN)?;
-        let (imports, counter) = FULLSTACK_WEB;
-        let main = WEB_MAIN.replace("import Halogen.VDom.Driver (runUI)\n", imports);
-        let start = main.find("data Action").context("template")?;
-        let end = main.find("  where\n").context("template")? + "  where\n".len();
-        fs::write(dir.join("web/Web/Main.purs"), format!("{}{counter}{}", &main[..start], &main[end..]))?;
-    }
-    eprintln!("pursc: created {name}; run `pursc run` or `pursc test`{}", match kind {
-        Some("--fullstack") => ", and `npm install` then `pursc serve` for the app and its API",
-        Some(_) => ", and `npm install` then `pursc serve` for web/",
-        None => "",
-    });
+    let Some(example) = example else {
+        fs::write(dir.join("spago.yaml"), format!("package:\n  name: {name}\n  dependencies:\n    - console\n    - effect\n    - prelude\nworkspace:\n  packageSet:\n    registry: 77.10.1\n"))?;
+        fs::create_dir_all(dir.join("src"))?;
+        fs::create_dir_all(dir.join("test"))?;
+        fs::write(dir.join("src/Main.purs"), "module Main where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log \"Hello, world!\"\n")?;
+        fs::write(dir.join("test/Main.purs"), "module Test.Main where\n\nimport Prelude\n\nimport Effect (Effect)\nimport Effect.Console (log)\n\nmain :: Effect Unit\nmain = log \"test passed\"\n")?;
+        fs::write(dir.join(".gitignore"), "output/\nbin/\n")?;
+        eprintln!("pursc: created {name}; run `pursc run` or `pursc test`");
+        return Ok(());
+    };
+    fetch_example(example, dir)?;
+    let manifest = dir.join("spago.yaml");
+    let yaml = fs::read_to_string(&manifest).with_context(|| format!("example {example} has no spago.yaml"))?;
+    let start = yaml.find("\n  name: ").context("spago.yaml has no package.name")? + "\n  name: ".len();
+    let end = yaml[start..].find('\n').map_or(yaml.len(), |n| start + n);
+    fs::write(&manifest, format!("{}{name}{}", &yaml[..start], &yaml[end..]))?;
+    eprintln!("pursc: created {name} from {example}{}", if dir.join("README.md").is_file() { "; see its README.md" } else { "" });
     Ok(())
 }
 
-const WEB_ENTRY: &str = "  web:
-    main: Web.Main
-    dependencies:
-      - halogen
-    dev:
-      - tailwindcss -i web/index.css -o dist/index.css --watch
-    build:
-      - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js
-      - tailwindcss -i web/index.css -o dist/index.css --minify
-";
-
-const FULLSTACK_DEPS: &str = "    - aff\n    - either\n    - integers\n    - pursc-http\n";
-
-const FULLSTACK_API: &str = r#"-- | The API, typed once for the server in src/Main.purs and the browser app in web/: change an endpoint and
--- | both sides stop compiling until they agree.
-module Api where
-
-import Prelude
-
-import Data.Either (note)
-import Data.Int as Int
-import Effect.Aff (Aff)
-import Pursc.HTTP.Api (Codec, Endpoint)
-import Pursc.HTTP.Path (lit, (</>))
-
-int :: Codec Int
-int = { encode: show, decode: note "expected an integer" <<< Int.fromString }
-
--- | The count after one more click.
-click :: Endpoint (Int -> Aff Int) Int Int
-click = { method: "POST", path: lit "api" </> lit "click", request: int, response: int }
-"#;
-
-const FULLSTACK_MAIN: &str = r#"-- | The API, in front of the web app's files: from dist/ after `pursc build --web`, or from the binary itself after
--- | `pursc build --release --embed dist`. Requests are spread over worker processes, so keep state in a database
--- | (`pursc-pg`, `pursc-sqlite`), not in memory.
-module Main where
-
-import Prelude
-
-import Api (click)
-import Effect (Effect)
-import Pursc.HTTP (serveReply)
-import Pursc.HTTP.Routes (dispatch, handle, notFound)
-import Pursc.HTTP.Static (spa)
-
-main :: Effect Unit
-main = serveReply 8080 (spa "dist" (dispatch [ handle click \n -> pure (n + 1) ] notFound))
-"#;
-
-/// The `--web` app's counter, counting through the API: the imports it adds and its component, minus `render`.
-const FULLSTACK_WEB: (&str, &str) = (
-    "import Halogen.VDom.Driver (runUI)\nimport Api (click)\nimport Effect.Aff.Class (class MonadAff)\nimport Pursc.HTTP.Api (call)\n",
-    r#"data Action = Click
-
-counter :: forall q i o m. MonadAff m => H.Component q i o m
-counter = H.mkComponent
-  { initialState: const 0
-  , render
-  , eval: H.mkEval H.defaultEval { handleAction = \Click -> H.put =<< H.liftAff <<< call "" click =<< H.get }
-  }
-  where
-"#,
-);
-
-const WEB_PACKAGE: &str = r#"{
-  "private": true,
-  "devDependencies": {
-    "@tailwindcss/cli": "^4.3.5",
-    "esbuild": "^0.28.2"
-  }
+/// Copies an example into `to`: `src` is a directory path such as `./my-example` (without its build output), a GitHub
+/// `https://github.com/<owner>/<repo>/tree/<ref>/<path>` URL, or a name in this version's `examples/`, both
+/// read from GitHub's tarball of the ref, as `create-next-app --example` does.
+fn fetch_example(src: &str, to: &Path) -> Result<()> {
+    if src.contains('/') && !src.starts_with("https://") {
+        return copy_example(Path::new(src), to).with_context(|| format!("copying {src}"));
+    }
+    let (url, prefix) = match src.strip_prefix("https://github.com/") {
+        Some(rest) => match rest.trim_end_matches('/').splitn(5, '/').collect::<Vec<_>>()[..] {
+            [owner, repo, "tree", r#ref, path] => (format!("https://codeload.github.com/{owner}/{repo}/tar.gz/{ref}"), PathBuf::from(path)),
+            _ => bail!("expected https://github.com/<owner>/<repo>/tree/<ref>/<path>, got {src}"),
+        },
+        None => (format!("https://codeload.github.com/fahmiirsyadk/pursc/tar.gz/v{}", env!("CARGO_PKG_VERSION")), Path::new("examples").join(src)),
+    };
+    let gz = pkg::http::get(&url)?;
+    let mut found = false;
+    for entry in tar::Archive::new(flate2::read::GzDecoder::new(&gz[..])).entries()? {
+        let mut entry = entry?;
+        let path: PathBuf = entry.path()?.components().skip(1).collect();
+        let Ok(rel) = path.strip_prefix(&prefix) else { continue };
+        if !entry.header().entry_type().is_file() { continue }
+        ensure!(rel.components().all(|c| matches!(c, std::path::Component::Normal(_))), "unsafe path {} in {url}", path.display());
+        let out = to.join(rel);
+        fs::create_dir_all(out.parent().unwrap_or(to))?;
+        entry.unpack(&out)?;
+        found = true;
+    }
+    ensure!(found, "no example at {} in {url}", prefix.display());
+    Ok(())
 }
-"#;
 
-const WEB_GREETING: &str = r#"-- | Shared by the native program in src/ and the browser app in web/.
-module Greeting where
-
-import Prelude
-
-greeting :: Int -> String
-greeting n = "Clicked " <> show n <> (if n == 1 then " time" else " times")
-"#;
-
-const WEB_MAIN: &str = r#"module Web.Main where
-
-import Prelude
-
-import Effect (Effect)
-import Greeting (greeting)
-import Halogen as H
-import Halogen.Aff as HA
-import Halogen.HTML as HH
-import Halogen.HTML.Events as HE
-import Halogen.HTML.Properties as HP
-import Halogen.VDom.Driver (runUI)
-
-main :: Effect Unit
-main = HA.runHalogenAff (HA.awaitBody >>= runUI counter unit)
-
-data Action = Click
-
-counter :: forall q i o m. H.Component q i o m
-counter = H.mkComponent
-  { initialState: const 0
-  , render
-  , eval: H.mkEval H.defaultEval { handleAction = \Click -> H.modify_ (_ + 1) }
-  }
-  where
-  render n =
-    HH.main [ HP.class_ (HH.ClassName "grid min-h-screen place-items-center bg-slate-900") ]
-      [ HH.button
-          [ HP.class_ (HH.ClassName "rounded-xl bg-indigo-500 px-6 py-3 text-xl font-semibold text-white hover:bg-indigo-400")
-          , HE.onClick \_ -> Click
-          ]
-          [ HH.text (greeting n) ]
-      ]
-"#;
-
-const WEB_HTML: &str = r#"<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{name}</title>
-  <link rel="stylesheet" href="/index.css">
-</head>
-<body>
-  <script type="module" src="/index.js"></script>
-</body>
-</html>
-"#;
+fn copy_example(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let (entry, name) = { let e = entry?; let n = e.file_name(); (e, n) };
+        if ["output", "bin", "dist", "node_modules", ".spago"].iter().any(|b| name == *b) { continue }
+        if entry.file_type()?.is_dir() { copy_example(&entry.path(), &to.join(&name))? } else { fs::copy(entry.path(), to.join(&name))?; }
+    }
+    Ok(())
+}
 
 /// Module names of `.purs` files under `src` that define a `main`, read from their CoreFn in `out`.
 fn with_main(dir: &Path, src: &Path, out: &Path) -> Result<Vec<String>> {

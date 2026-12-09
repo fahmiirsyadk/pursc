@@ -1,0 +1,4 @@
+output/
+bin/
+dist/
+node_modules/

@@ -1,0 +1,18 @@
+package:
+  name: web
+  dependencies:
+    - console
+    - effect
+    - prelude
+  web:
+    main: Web.Main
+    dependencies:
+      - halogen
+    dev:
+      - tailwindcss -i web/index.css -o dist/index.css --watch
+    build:
+      - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js
+      - tailwindcss -i web/index.css -o dist/index.css --minify
+workspace:
+  packageSet:
+    registry: 77.10.1

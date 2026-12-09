@@ -48,10 +48,10 @@ jobs:
           )
           rm -rf /tmp/ci-proj
 
-      - name: Web smoke test (init --web and --fullstack, build --web with the template's esbuild and Tailwind, serve with the API)
+      - name: Web smoke test (init --example web and fullstack, build --web with the template's esbuild and Tailwind, serve with the API)
         run: |
           rm -rf /tmp/ci-web
-          target/release/pursc init --web /tmp/ci-web
+          target/release/pursc init --example examples/web /tmp/ci-web
           (
             cd /tmp/ci-web
             npm install --no-audit --no-fund
@@ -64,7 +64,7 @@ jobs:
             "$GITHUB_WORKSPACE/target/release/pursc" run
           )
           rm -rf /tmp/ci-full
-          target/release/pursc init --fullstack /tmp/ci-full
+          target/release/pursc init --example examples/fullstack /tmp/ci-full
           (
             cd /tmp/ci-full
             ln -s /tmp/ci-web/node_modules node_modules
