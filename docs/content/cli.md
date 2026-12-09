@@ -12,6 +12,7 @@ pursc run [-- args]
 pursc test
 pursc watch [run|test|build|check]
 pursc serve [--port n]
+pursc sources
 pursc --version
 pursc --help
 ```
@@ -22,6 +23,17 @@ pursc --help
 - **`build`** writes a binary per module with a `main`. `-o` moves the output directory; `run` and `test` build and then execute.
 - **`watch`** rebuilds on save. `watch run` restarts the program each time.
 - **`serve`** is the web loop: incremental browser builds, live reload, and the API restarted beside them.
+- **`sources`** prints the globs a compiler or an editor needs: `src/`, `test/` and `web/` where they exist, then every locked package.
+
+## Editors
+
+`purescript-language-server` shells out to `purs`, so point it at pursc and let pursc name the files:
+
+```json
+{ "purescript.buildCommand": "pursc check" }
+```
+
+`pursc sources` prints the same globs it compiles, one per line, for an editor that wants the list itself. Both need the project's packages installed once, which `pursc install` does.
 
 ## Flags
 

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-pub const COMMANDS: [&str; 9] = ["init", "add", "install", "build", "run", "test", "check", "watch", "serve"];
+pub const COMMANDS: [&str; 10] = ["init", "add", "install", "build", "run", "test", "check", "watch", "serve", "sources"];
 
 const USAGE: &str = "usage: pursc <init [--example <name|dir|url>] [dir]|add [--test] <pkg>...|install|build|check|run|test|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
@@ -33,6 +33,7 @@ commands:
   watch [mode]           watch sources and re-run check, build, test, or run (default)
   serve [--port <n>]     dev server for web/ (default port 8000): unbundled ES modules, rebuilds and live reload,
                          with the web.dev commands running beside it
+  sources                print the globs compiled: src/, test/ and web/ where they exist, then the locked packages
 
 options:
   --release, --llvm      optimize via LLVM IR (clang -O3; requires Clang 15+)
@@ -74,6 +75,17 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     }
     if cmd == "serve" {
         return serve(&dir, args);
+    }
+    if cmd == "sources" {
+        if has_help(args) {
+            println!("usage: pursc sources");
+            return Ok(());
+        }
+        let p = Project::open(&dir)?;
+        for glob in pkg::all_sources(&dir, &p.home, &p.lock) {
+            println!("{}", glob.display());
+        }
+        return Ok(());
     }
     if cmd == "watch" {
         if has_help(args) {

@@ -152,8 +152,17 @@ fn package_dir(home: &Path, name: &str, version: &str) -> PathBuf {
 
 /// Source globs for purs: the project's `src/` and `extra` directory (`test` or `web`), then every locked package's.
 pub fn sources(dir: &Path, home: &Path, lock: &Lock, extra: Option<&str>) -> Vec<PathBuf> {
+    srcs(dir, home, lock, &extra.into_iter().collect::<Vec<_>>())
+}
+
+/// Every glob a compiler or an IDE needs: `src/`, `test/` and `web/` where they exist, then the locked packages.
+pub fn all_sources(dir: &Path, home: &Path, lock: &Lock) -> Vec<PathBuf> {
+    srcs(dir, home, lock, &["test", "web"])
+}
+
+fn srcs(dir: &Path, home: &Path, lock: &Lock, extras: &[&str]) -> Vec<PathBuf> {
     let mut globs = vec![dir.join("src/**/*.purs")];
-    globs.extend(extra.map(|d| dir.join(d).join("**/*.purs")));
+    globs.extend(extras.iter().filter(|d| dir.join(d).is_dir()).map(|d| dir.join(d).join("**/*.purs")));
     globs.extend(lock.packages.iter().map(|(name, l)| package_dir(home, name, &l.version).join("src/**/*.purs")));
     globs
 }

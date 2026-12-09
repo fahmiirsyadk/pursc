@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.71: `pursc sources`
+
+- **`pursc sources`** prints the globs the project compiles, one per line: `src/`, then `test/` and `web/` where they exist, then every package in `pursc.lock` from the shared cache. It is what an editor asks for, and what a script that builds with bare `purs` used to derive by hand.
+- **`pkg::all_sources`** shares the list with `pkg::sources`, so the compiler, `pursc check` and the command cannot drift. A `test/` or `web/` directory that does not exist is no longer passed to `purs` as a glob that matches nothing.
+- **Docs:** `docs/content/cli.md` gains the command and an "Editors" section: `{ "purescript.buildCommand": "pursc check" }` for `purescript-language-server`.
+
 ## 4.70: `web.bundled`
 
 - **`package.web.bundled`:** says the page loads `out`'s own `index.js`. By default `pursc serve` answers `/index.js` with the unbundled modules, which reload fastest but only resolve relative imports; with `true`, a `dev` watcher such as `esbuild --watch` bundles the app into `out`, `out` is searched before `public`, and `/index.js` is that file, so a bare `import { marked } from "marked"` resolves in development exactly as it does in a build. Verified with a project whose `Web.Main.js` imports `marked` through esbuild's watcher: `/index.js` arrives as the 263 KB bundle, `/output/...` still serves the modules, and the shim is gone.
