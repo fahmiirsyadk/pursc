@@ -25,7 +25,7 @@ pursc test                 # build + run test/Main.purs
 pursc build --release      # optimized binaries in bin/
 ```
 
-Commands: `init [--web] [dir]`, `add [--test] <pkg>...`, `install`, `check`, `build [--web] [--release] [-o dir]`, `run`, `test`, `watch [mode]`, `serve [--port n]`, `--version`, `--help`.
+Commands: `init [--example <name|dir|url>] [dir]`, `add [--test] <pkg>...`, `install`, `check`, `build [--web] [--release] [-o dir]`, `run`, `test`, `watch [mode]`, `serve [--port n]`, `--version`, `--help`.
 
 ## Examples
 
