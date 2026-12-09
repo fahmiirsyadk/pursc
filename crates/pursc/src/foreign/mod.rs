@@ -2,6 +2,7 @@
 //! imports to primitive ops, and `EXT` lists the ones that runtime functions implement, one `Foreign` each. `lookup` chains the
 //! areas, and `shim` covers the imports that are plain functions in a curried world.
 pub mod aff;
+pub mod arraybuffer;
 pub mod array;
 pub mod bigint;
 pub mod buffer;
@@ -57,7 +58,7 @@ impl Foreign {
     pub fn runtime_arity(&self) -> usize { self.arity + usize::from(self.table) }
 }
 
-const AREAS: &[&[Foreign]] = &[aff::EXT, array::EXT, crypto::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, json::EXT, lazy::EXT, number::EXT, object::EXT, pg::EXT, record::EXT, regex::EXT, sqlite::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT, url::EXT, timer::EXT, bigint::EXT];
+const AREAS: &[&[Foreign]] = &[aff::EXT, array::EXT, crypto::EXT, date::EXT, effect::EXT, http::EXT, io::EXT, json::EXT, lazy::EXT, number::EXT, object::EXT, pg::EXT, record::EXT, regex::EXT, sqlite::EXT, string::EXT, node::EXT, buffer::EXT, nullable::EXT, fs::EXT, url::EXT, timer::EXT, bigint::EXT, arraybuffer::EXT];
 
 /// Every runtime import, in the order of the runtime's declarations. `Op::Ext` indexes this list.
 pub fn exts() -> impl Iterator<Item = &'static Foreign> { AREAS.iter().flat_map(|a| a.iter()) }

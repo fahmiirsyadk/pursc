@@ -8,7 +8,7 @@ use super::*;
 static mut POOL_SIZE: i64 = 65536;
 
 /// The BUF cell holding buffer `b`'s bytes, and the byte offset and length of `b` within it.
-unsafe fn span(b: u64) -> (u64, usize, usize) {
+pub(crate) unsafe fn span(b: u64) -> (u64, usize, usize) {
     let p = b as *mut u64;
     if tag(p) == BUFV { (*p.add(1), *p.add(2) as usize, *p.add(3) as usize) } else { (b, 0, *p.add(1) as usize) }
 }
@@ -43,7 +43,7 @@ pub(crate) unsafe fn new_buf(parts: &[&[u8]]) -> u64 {
 unsafe fn zeros(n: usize) -> u64 { new_buf(&[&vec![0u8; n]]) }
 
 /// A view of bytes `[start, end)` of buffer `b`, which holds a reference to the BUF cell it shares.
-unsafe fn view(b: u64, start: usize, end: usize) -> u64 {
+pub(crate) unsafe fn view(b: u64, start: usize, end: usize) -> u64 {
     let (cell, off, _) = span(b);
     inc(cell);
     let p = rt_alloc(BUFV, 3);

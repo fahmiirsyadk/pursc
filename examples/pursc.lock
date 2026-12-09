@@ -4,6 +4,7 @@
   "direct": [
     "aff",
     "argonaut-core",
+    "arraybuffer",
     "arrays",
     "assert",
     "console",
@@ -45,6 +46,10 @@
     "argonaut-core": {
       "version": "7.0.0",
       "sha256": "81866286d0482ad855b975e888fa61328a2449ff0ce5a1f215891c216aa5c533"
+    },
+    "arraybuffer": {
+      "version": "13.2.0",
+      "sha256": "58f61c61447e442531f8c9dc733d48ae0d6bcaf03ba44e8eaa990196aa42aa4d"
     },
     "arraybuffer-types": {
       "version": "3.0.2",
@@ -105,6 +110,10 @@
     "exists": {
       "version": "6.0.0",
       "sha256": "bed2dbad635a23ea73c7fd9fc360109c2a2fa0bb5ca2c0a52218cedba40a921f"
+    },
+    "float32": {
+      "version": "2.0.0",
+      "sha256": "94ef29b213c18f913133efd98d9f275d596d6f7ed71897513fcbda925d0b0531"
     },
     "foldable-traversable": {
       "version": "6.0.0",
@@ -301,6 +310,10 @@
     "typelevel-prelude": {
       "version": "7.0.0",
       "sha256": "fa91e2d78ff8d264e3ffe966096a8bd13ee25c85c3d7e35283f288b72ca80740"
+    },
+    "uint": {
+      "version": "7.0.0",
+      "sha256": "3024d8c833c52e834bc1e498d6812328aa34c61a821ab01b88140d76f6b5077c"
     },
     "unfoldable": {
       "version": "6.0.0",

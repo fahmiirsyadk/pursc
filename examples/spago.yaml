@@ -35,6 +35,7 @@ package:
     - partial
     - js-timers
     - js-bigints
+    - arraybuffer
 workspace:
   packageSet:
     registry: 77.10.1

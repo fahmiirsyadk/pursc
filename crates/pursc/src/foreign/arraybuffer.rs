@@ -1,0 +1,37 @@
+//! `Data.ArrayBuffer` (arraybuffer): ArrayBuffers, DataViews and typed arrays over the BUF cells and views of pursrt-ext's
+//! arraybuffer.rs. The element kind of a typed array is fixed by the function that makes it.
+use super::{rt, Foreign};
+
+pub const EXT: &[Foreign] = &[
+    rt("Data.ArrayBuffer.ArrayBuffer.emptyImpl", "rt_ab_empty", 2),
+    rt("Data.ArrayBuffer.ArrayBuffer.byteLength", "rt_ab_byte_length", 1),
+    rt("Data.ArrayBuffer.ArrayBuffer.sliceImpl", "rt_ab_slice", 3),
+    rt("Data.ArrayBuffer.DataView.whole", "rt_dv_whole", 1),
+    rt("Data.ArrayBuffer.DataView.remainderImpl", "rt_dv_remainder", 3),
+    rt("Data.ArrayBuffer.DataView.partImpl", "rt_dv_part", 4),
+    rt("Data.ArrayBuffer.DataView.buffer", "rt_view_buffer", 1),
+    rt("Data.ArrayBuffer.DataView.byteOffset", "rt_view_byte_offset", 1),
+    rt("Data.ArrayBuffer.DataView.byteLength", "rt_view_byte_length", 1),
+    rt("Data.ArrayBuffer.DataView.getterImpl", "rt_dv_getter", 4).table(),
+    rt("Data.ArrayBuffer.DataView.setterImpl", "rt_dv_setter", 5).table(),
+    rt("Data.ArrayBuffer.Typed.buffer", "rt_view_buffer", 1),
+    rt("Data.ArrayBuffer.Typed.byteOffset", "rt_view_byte_offset", 1),
+    rt("Data.ArrayBuffer.Typed.byteLength", "rt_view_byte_length", 1),
+    rt("Data.ArrayBuffer.Typed.lengthImpl", "rt_typed_length", 1),
+    rt("Data.ArrayBuffer.Typed.newInt8Array", "rt_new_int8_array", 4),
+    rt("Data.ArrayBuffer.Typed.newUint8Array", "rt_new_uint8_array", 4),
+    rt("Data.ArrayBuffer.Typed.newUint8ClampedArray", "rt_new_uint8_clamped_array", 4),
+    rt("Data.ArrayBuffer.Typed.newInt16Array", "rt_new_int16_array", 4),
+    rt("Data.ArrayBuffer.Typed.newUint16Array", "rt_new_uint16_array", 4),
+    rt("Data.ArrayBuffer.Typed.newInt32Array", "rt_new_int32_array", 4),
+    rt("Data.ArrayBuffer.Typed.newUint32Array", "rt_new_uint32_array", 4),
+    rt("Data.ArrayBuffer.Typed.newFloat32Array", "rt_new_float32_array", 4),
+    rt("Data.ArrayBuffer.Typed.newFloat64Array", "rt_new_float64_array", 4),
+    rt("Data.ArrayBuffer.Typed.unsafeAtImpl", "rt_typed_at", 3),
+    rt("Data.ArrayBuffer.Typed.setImpl", "rt_typed_set", 4),
+    rt("Data.ArrayBuffer.Typed.toArrayImpl", "rt_typed_to_array", 2),
+    rt("Data.ArrayBuffer.Typed.subArrayImpl", "rt_typed_sub_array", 3),
+    rt("Data.UInt.from", "rt_uint_from", 1),
+    rt("Data.UInt.toInt", "rt_uint_to_int", 1),
+    rt("Data.UInt.toString", "rt_uint_to_string", 1),
+];
