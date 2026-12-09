@@ -7,6 +7,14 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.85: HTTP/1 without the auto builder, idle-connection deadline, `Node.Net` destroy and errors, one TLS client
+
+- **`/work` back to its pre-HTTP/2 cost:** an A/B of the `Server` example on one machine, current compiler output linked against each runtime, put the 9% `/work` slowdown at 4 workers (511 µs of CPU per request against 468, 7.8k against 8.5k req/s) on hyper-util's `auto` connection, which the HTTP/2 commit introduced. Each connection now goes straight to hyper's `http1` or `http2` server: ALPN decides under TLS, and on plain TCP a peek for the 24-byte HTTP/2 preface, which leaves the bytes for HTTP/1. `/work` measures 465 µs per request again, and `/` is unchanged at 1 and 4 workers. The `server-auto` feature is dropped.
+- **Idle connections:** a connection that never sent a request held its slot forever, because hyper's HTTP/1 header timeout started only once `auto` had read enough bytes to pick a protocol, and HTTP/2 has no header timeout. Protocol detection and the TLS handshake now share `PURSC_HEADER_TIMEOUT_MS`, and an HTTP/2 connection whose first request hasn't begun by then is dropped. `stream-test.sh` checks that a silent connection closes.
+- **`https://` fetches share one ureq agent:** each fetch built its own agent, TLS configuration included, and never reused a connection. Ten sequential fetches of `https://example.com` went from 1.25 s to 0.5 s, and from 0.07 s to 0.01 s of user CPU.
+- **`Node.Net`:** `destroy` on a socket emitted `close` and left the reader running, which emitted `end` and `close` again; it now stops the reader, which emits one `close`. A failed connect emits `error` before `close`. A server and its sockets share one stop table and one id counter, and `fs.rs`, `child_process.rs` and `net.rs` share one `err_cell`. `NetTests` covers both.
+- **CLI:** `pursc test` with no `test/` directory says so instead of failing in a read or a link, and `pursc serve` checks its flags, so `--filter` and `--target` are refused instead of ignored.
+
 ## 4.84: multi-worker servers on macOS
 
 - **Workers outside Linux:** `PURSC_WORKERS` now forks there too. SO_REUSEPORT doesn't balance connections on macOS, so `serve` binds one listener before forking and each worker accepts on its inherited copy. With no `PR_SET_PDEATHSIG`, a worker's thread checks every second that its parent is alive and sends the worker SIGTERM when it isn't, so it drains like any other shutdown. CI's 4-worker HTTP check now runs on macOS.
@@ -25,7 +33,7 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 ## 4.79–4.81: `Effect.Timer`, `JS.BigInt`, `Data.ArrayBuffer`
 
 - **`Effect.Timer` (`js-timers`, 4.79):** `setTimeout`/`setInterval` are tasks on the program's event loop with a oneshot to cancel them, so a pending timer keeps the program alive and a cleared one doesn't; ids are distinct, and clearing an unknown or fired id does nothing. A delay under 1 ms runs as 1 ms, as in Node.
-- **`JS.BigInt` (`js-bigints`, 4.80):** `num-bigint` natively, stored as a buffer cell of two's-complement bytes, so no new cell kind; text, arithmetic (division truncates toward zero like JS), comparison and shifts print what Node prints, past 2^64. Not covered: `asIntN`/`asUintN` and the bitwise operators.
+- **`JS.BigInt` (`js-bigints`, 4.80):** `num-bigint` natively, stored as a buffer cell of two's-complement bytes, so no new cell kind; text, arithmetic (division truncates toward zero like JS), comparison and shifts print what Node prints, past 2^64, along with `asIntN`/`asUintN` and the bitwise operators.
 - **`Data.ArrayBuffer` (`arraybuffer`, 4.81):** an `ArrayBuffer` is the buffer cell it already was; `DataView` and the typed arrays from `Int8Array` to `Float64Array` are buffer views with one more word for the element kind, and `DataView` reads and writes both byte orders. `Data.UInt`'s `from`, `toInt` and `toString` come along, since typed arrays use them.
 - **Suites:** `TimerTests`, `BigIntTests` and `ArrayBufferTests` match Node in all four modes and leak 0 cells; CI runs all three. Written by a Haiku subagent and reviewed here.
 
