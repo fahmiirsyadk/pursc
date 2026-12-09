@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.66: JSON codecs (`Pursc.HTTP.Json`)
+
+- **`Pursc.HTTP.Json` (`lib/pursc-http`):** `JsonCodec a` is an encode/decode pair over `argonaut-core`'s `Json` (native in pursc, plain JS values on Node.js and browsers; no argonaut-codecs). `int`, `number`, `string`, `boolean` come from one `scalar`; `array` and `maybe` (null or a missing field) wrap codecs; `object` takes `Props r r`, an `Applicative` of `field name getter codec`s combined with `ado`, so a record (or any type) names each field once with no row-list machinery. Errors carry the path (`friends: 0: since: expected an integer`). `json` turns a codec into an `Api` endpoint `Codec`.
+- **`examples/fullstack`:** `src/Api.purs` owns `Tally { count, greeting }`, its codec and `tally :: Int -> Tally`; the server is `handle click (pure <<< tally <<< add 1)` and the page starts from `tally 0`. `Greeting.purs` and two dependencies are gone. Verified in headless Chrome from the `--embed` binary.
+- **`JsonTests` (example suite, CI):** round trips nested records, arrays, `Maybe`, Unicode and escapes, ignores extra fields, and reports decode and parse errors; output matches Node on Cranelift and LLVM, normal and `--checked`.
+
 ## 4.65: examples as templates (`pursc init --example`), full-stack example, `web.api`
 
 - **`pursc init --example <e> [dir]`** (replaces `--web`): like `create-next-app --example`, `e` is a name in this version's `examples/` or a `https://github.com/<owner>/<repo>/tree/<ref>/<path>` URL, both read from GitHub's tarball of that ref (path-checked), or a local directory path, copied without build output. The package is renamed to the new directory. The template strings left `cli.rs`; plain `pursc init` keeps its hello world. Names resolve from the next release on, since v0.1.4's tarball predates them.

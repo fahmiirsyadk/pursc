@@ -3,13 +3,14 @@
 -- |
 -- | ```purescript
 -- | greet :: Endpoint (String -> Int -> Aff String) Int String
--- | greet = { method: "POST", path: lit "api" </> lit "greet" </> str "name", request: intJson, response: stringJson }
+-- | greet = { method: "POST", path: lit "api" </> lit "greet" </> str "name", request: json int, response: json string }
 -- |
 -- | -- server: handle greet \name times -> pure (power name times)
 -- | -- browser: call "" greet "Ada" 2
 -- | ```
 -- |
--- | A `Codec` is any pair of functions, so any JSON library fits, such as argonaut-codecs:
+-- | A `Codec` is any pair of functions: `Pursc.HTTP.Json.json` makes one from a JSON codec, and any other
+-- | library fits too, such as argonaut-codecs:
 -- | `{ encode: stringify <<< encodeJson, decode: lmap printJsonDecodeError <<< (decodeJson <=< parseJson) }`.
 module Pursc.HTTP.Api
   ( Codec

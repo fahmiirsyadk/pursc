@@ -4,15 +4,22 @@ module Api where
 
 import Prelude
 
-import Data.Either (note)
-import Data.Int as Int
 import Effect.Aff (Aff)
-import Pursc.HTTP.Api (Codec, Endpoint)
+import Pursc.HTTP.Api (Endpoint)
+import Pursc.HTTP.Json (JsonCodec, field, int, json, object, string)
 import Pursc.HTTP.Path (lit, (</>))
 
-int :: Codec Int
-int = { encode: show, decode: note "expected an integer" <<< Int.fromString }
+type Tally = { count :: Int, greeting :: String }
 
--- | The count after one more click.
-click :: Endpoint (Int -> Aff Int) Int Int
-click = { method: "POST", path: lit "api" </> lit "click", request: int, response: int }
+tally :: Int -> Tally
+tally count = { count, greeting: "Clicked " <> show count <> (if count == 1 then " time" else " times") }
+
+tallyJson :: JsonCodec Tally
+tallyJson = object ado
+  count <- field "count" _.count int
+  greeting <- field "greeting" _.greeting string
+  in { count, greeting }
+
+-- | The tally after one more click.
+click :: Endpoint (Int -> Aff Tally) Int Tally
+click = { method: "POST", path: lit "api" </> lit "click", request: json int, response: json tallyJson }

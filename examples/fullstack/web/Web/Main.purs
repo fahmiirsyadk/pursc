@@ -2,10 +2,9 @@ module Web.Main where
 
 import Prelude
 
-import Api (click)
+import Api (click, tally)
 import Effect (Effect)
 import Effect.Aff.Class (class MonadAff)
-import Greeting (greeting)
 import Halogen as H
 import Halogen.Aff as HA
 import Halogen.HTML as HH
@@ -21,16 +20,16 @@ data Action = Click
 
 counter :: forall q i o m. MonadAff m => H.Component q i o m
 counter = H.mkComponent
-  { initialState: const 0
+  { initialState: const (tally 0)
   , render
-  , eval: H.mkEval H.defaultEval { handleAction = \Click -> H.put =<< H.liftAff <<< call "" click =<< H.get }
+  , eval: H.mkEval H.defaultEval { handleAction = \Click -> H.put =<< H.liftAff <<< call "" click =<< H.gets _.count }
   }
   where
-  render n =
+  render { greeting } =
     HH.main [ HP.class_ (HH.ClassName "grid min-h-screen place-items-center bg-slate-900") ]
       [ HH.button
           [ HP.class_ (HH.ClassName "rounded-xl bg-indigo-500 px-6 py-3 text-xl font-semibold text-white hover:bg-indigo-400")
           , HE.onClick \_ -> Click
           ]
-          [ HH.text (greeting n) ]
+          [ HH.text greeting ]
       ]

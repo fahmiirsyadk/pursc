@@ -5,8 +5,6 @@ package:
     - effect
     - prelude
     - aff
-    - either
-    - integers
     - pursc-http
   web:
     main: Web.Main

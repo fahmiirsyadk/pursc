@@ -2,11 +2,13 @@ package:
   name: pursc-http
   dependencies:
     - aff
+    - argonaut-core
     - arrays
     - effect
     - either
     - exceptions
     - foldable-traversable
+    - foreign-object
     - integers
     - maybe
     - prelude

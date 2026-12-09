@@ -180,10 +180,19 @@ Define an endpoint once in `src/` and both sides are typed by it: the server ser
 
 ```purescript
 greet :: Endpoint (String -> Int -> Aff String) Int String
-greet = { method: "POST", path: lit "api" </> lit "greet" </> str "name", request: intJson, response: stringJson }
+greet = { method: "POST", path: lit "api" </> lit "greet" </> str "name", request: json int, response: json string }
 
 api = [ handle greet \name times -> pure (power name times) ]  -- server
 hello = call "" greet "Ada" 2                                    -- browser: Aff String
+```
+
+`Pursc.HTTP.Json` builds the codecs, records field by field, with errors that name the path to the bad value:
+
+```purescript
+user = object ado
+  name <- field "name" _.name string
+  tags <- field "tags" _.tags (array string)
+  in { name, tags }
 ```
 
 For smaller bundles, swap the esbuild line for `purs-backend-es bundle-app --main Web.Main --minify --to dist/index.js`.

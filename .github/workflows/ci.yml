@@ -72,8 +72,8 @@ jobs:
             if grep -q '"node:' dist/index.js; then echo "the browser bundle imports Node.js modules"; exit 1; fi
             "$GITHUB_WORKSPACE/target/release/pursc" serve --port 8090 < /dev/null > serve.log 2>&1 &
             trap "kill $! 2>/dev/null || true; pkill -f /tmp/ci-full/bin/Main || true" EXIT
-            for _ in $(seq 150); do [ "$(curl -s -d 5 http://127.0.0.1:8090/api/click)" = 6 ] && break; sleep 0.2; done
-            [ "$(curl -s -d 5 http://127.0.0.1:8090/api/click)" = 6 ] || { cat serve.log; exit 1; }
+            for _ in $(seq 150); do [ "$(curl -s -d 5 http://127.0.0.1:8090/api/click)" = '{"count":6,"greeting":"Clicked 6 times"}' ] && break; sleep 0.2; done
+            [ "$(curl -s -d 5 http://127.0.0.1:8090/api/click)" = '{"count":6,"greeting":"Clicked 6 times"}' ] || { cat serve.log; exit 1; }
             grep -q "__pursc/reload" <(curl -s -H 'Accept: text/html' http://127.0.0.1:8090/some/route)
           )
           rm -rf /tmp/ci-web /tmp/ci-full
@@ -99,7 +99,7 @@ jobs:
           }
           compile_with_lock examples
           mkdir -p examples/bin examples/tmp
-          for m in Tests AffTests ParTests StringTests ThrowTests CycleTests RouteTests SqliteTests StdlibTests; do
+          for m in Tests AffTests ParTests StringTests ThrowTests CycleTests RouteTests JsonTests SqliteTests StdlibTests; do
             (ulimit -s unlimited 2>/dev/null || ulimit -s hard; node --stack-size=60000 -e "import('./examples/output/$m/index.js').then(m => m.main())") > examples/bin/expected-$m.txt
             for mode in "" "--checked" "--llvm" "--llvm --checked"; do
               target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
