@@ -97,6 +97,31 @@ count body n = readChunk body >>= case _ of
 - **Read at your own pace.** The connection is read only as chunks are asked for, so a handler that writes each chunk to disk slows the client down instead of holding the upload in memory: a 256 MiB upload counted this way peaks at 38 MB of RSS.
 - **Read before you answer.** Once the request is answered, the rest of its body is gone, and `readChunk` fails.
 
+### Forms
+
+`Pursc.HTTP.Multipart` reads a `multipart/form-data` body from the same `BodyReader`, one part at a time:
+
+```purescript
+main = serveBody 8080 \req body r -> case boundary req of
+  Nothing -> text r "expected a form"
+  Just b -> do
+    form <- multipart b body
+    runAffFx (either (text r <<< message) (text r)) (save form)
+
+save form = nextPart form >>= case _ of
+  Nothing -> pure "saved"
+  Just part -> do
+    -- part.name, part.filename, part.contentType, part.headers
+    chunk <- readPart form   -- the part's data, chunk by chunk, Nothing at its end
+    ...
+```
+
+- **`nextPart`** returns the next part's headers, or `Nothing` after the last. Data you didn't read from the current part is skipped.
+- **`readPart`** streams the current part's data. Only the few bytes that could be the start of a boundary are held back, so a file of any size passes through at the client's pace.
+- **`partBody`** collects the rest of a part in one buffer, for a text field.
+- **Errors fail the `Aff`.** A body that ends early, or a malformed boundary, fails with a `multipart:` message. A part's headers are capped at 16 KiB.
+- **Parameters.** `name` and `filename` are read from `Content-Disposition` by splitting on `;`, so a filename that contains a `;` is cut there.
+
 ## HTTP/2
 
 A native server speaks HTTP/1.1 and HTTP/2 on the same port, choosing per connection. Under TLS (`PURSC_TLS_CERT` and `PURSC_TLS_KEY`) it offers `h2` first, so a browser loads a page's files over one connection. Without TLS it still accepts a client that opens with HTTP/2 (`curl --http2-prior-knowledge`, or a proxy configured for h2c). Handlers don't change: a request looks the same either way. WebSockets stay on HTTP/1.1, and a streamed body that falls `PURSC_SEND_BUFFER` behind resets only its own stream. On Node, `Pursc.HTTP` runs on `node:http`, which is HTTP/1.1 only.

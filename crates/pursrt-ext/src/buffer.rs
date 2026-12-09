@@ -333,6 +333,25 @@ pub unsafe extern "C-unwind" fn rt_buffer_concat_to_length(arr: u64, total: u64)
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_buffer_size(b: u64) -> u64 { imm(data(b).len() as i64) }
 
+/// `Pursc.HTTP.Multipart.indexOf needle from b`: where `needle` first starts in `b` at or after `from`, or -1.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_buffer_index_of(needle: u64, from: u64, b: u64) -> u64 {
+    let (n, h) = (data(needle), data(b));
+    let from = int_of(from).clamp(0, h.len() as i64) as usize;
+    imm(find(&h[from..], n).map_or(-1, |i| (from + i) as i64))
+}
+
+fn find(h: &[u8], n: &[u8]) -> Option<usize> {
+    let Some((&first, rest)) = n.split_first() else { return Some(0) };
+    let mut i = 0;
+    while let Some(p) = h[i..].iter().position(|&c| c == first) {
+        let at = i + p;
+        if h[at + 1..].starts_with(rest) { return Some(at) }
+        i = at + 1;
+    }
+    None
+}
+
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_encoding_byte_length(s: u64, enc: u64) -> u64 { imm(byte_length(&utf8(s), &utf8(enc)) as i64) }
 
@@ -424,3 +443,17 @@ crate::effect_fn!(rt_buffer_transcode, transcode_code(b, from, to) {
 pub unsafe extern "C-unwind" fn rt_buffer_pool_size() -> u64 { effect(pool_size_code, &[]) }
 
 extern "C-unwind" fn pool_size_code(_: u64, _: u64) -> u64 { unsafe { imm(POOL_SIZE) } }
+
+#[cfg(test)]
+mod tests {
+    use super::find;
+
+    #[test]
+    fn find_matches_buffer_index_of() {
+        assert_eq!(find(b"ab\r\n--x\r\n--xy", b"\r\n--xy"), Some(7));
+        assert_eq!(find(b"\r\n--", b"\r\n--x"), None);
+        assert_eq!(find(b"aaab", b"aab"), Some(1));
+        assert_eq!(find(b"abc", b""), Some(0));
+        assert_eq!(find(b"", b"a"), None);
+    }
+}

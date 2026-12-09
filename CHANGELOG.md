@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.75: `Pursc.HTTP.Multipart`
+
+- **A streaming form parser over `readChunk`:** `boundary req`, `multipart b body`, `nextPart` (headers: `name`, `filename`, `contentType`, `headers`), `readPart` (the part's data, chunk by chunk) and `partBody`. It is PureScript, so Node and native run the same parser; the one foreign function is `indexOf`, a byte search (`Buffer.indexOf` on Node, `rt_buffer_index_of` in buffer.rs natively, with a unit test).
+- **Bounded memory:** the parser holds back only `length ("\r\n--" <> boundary) - 1` bytes between chunks, so a file part streams; buffer slices are views, and each chunk is copied once, onto that held-back tail. Part headers are capped at 16 KiB.
+- **`UploadServer /form`, in `scripts/stream-test.sh`:** a UTF-8 field, a 1.9 MB file, an 85 KB file of near-boundaries (`--------\r\n--x\r\n\r\n`), an empty file, a quoted boundary and a body cut mid-part. Sizes and a position-sensitive checksum of every file match the files sent, 0 cells leak, and the Node build prints the same output byte for byte.
+
 ## 4.74: streamed request bodies
 
 - **`serveBody` and `readChunk` (`Pursc.HTTP`):** `serveBody port \req body reply -> ...` runs the handler once the headers arrive, with `body` empty and `PURSC_MAX_BODY` not applied; `readChunk :: BodyReader -> Aff (Maybe ImmutableBuffer)` pulls the next chunk, or `Nothing` at the end. Chunks are buffers, so binary uploads are exact, and multipart parsing can build on them.

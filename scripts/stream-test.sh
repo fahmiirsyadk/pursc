@@ -73,7 +73,7 @@ trap - EXIT
 grep -q "live at exit=0 " $stats || { cat $stats; fail "stream server leaked"; }
 
 # UploadServer: serveBody hands each body over unread; readChunk takes it at the handler's pace, past PURSC_MAX_BODY.
-PURSC_WORKERS=1 PURSC_MAX_REQUESTS=6 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/upload.checked 2> $stats &
+PURSC_WORKERS=1 PURSC_MAX_REQUESTS=9 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/upload.checked 2> $stats &
 pid=$!
 trap "kill $pid 2>/dev/null || true" EXIT
 for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2> /dev/null && break; sleep 0.1; done
@@ -84,6 +84,14 @@ u=http://127.0.0.1:8080
 case "$(head -c 1048576 /dev/zero | curl -s --data-binary @- $u/first)" in "first "[1-9]*) ;; *) fail "/first did not answer from its first chunk" ;; esac
 [ "$(curl -s -X POST $u/count)" = "bytes 0" ] || fail "an empty body was not 0 bytes"
 [ "$(curl -s -d x $u/other)" = 'unread, body ""' ] || fail "serveBody filled in body"
+# Multipart: a field, a file, a file of near-boundaries, an empty file; a quoted boundary; a body cut mid-part.
+seq 1 300000 > $out.seq
+for _ in $(seq 5000); do printf -- '--------\r\n--x\r\n\r\n'; done > $out.odd
+: > $out.empty
+form=$(curl -s -F 'title=héllo' -F "file=@$out.seq;filename=seq.txt;type=text/csv" -F "odd=@$out.odd;filename=odd.bin" -F "none=@$out.empty;filename=e" $u/form)
+[ "$form" = "$(printf 'title - text/plain héllo\nfile seq.txt text/csv 1988895 60376\nodd odd.bin application/octet-stream 85000 4154\nnone e application/octet-stream 0 0')" ] || fail "/form: $form"
+[ "$(curl -s -H 'Content-Type: multipart/form-data; boundary="q b"' --data-binary $'--q b\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--q b--\r\n' $u/form)" = "a - text/plain 1" ] || fail "a quoted boundary"
+[ "$(curl -s -H 'Content-Type: multipart/form-data; boundary=zz' --data-binary $'--zz\r\nContent-Disposition: form-data; name="a"\r\n\r\ncut' $u/form)" = "multipart: the body ended inside a part" ] || fail "a body cut mid-part"
 wait $pid
 trap - EXIT
 grep -q "live at exit=0 " $stats || { cat $stats; fail "upload server leaked"; }
