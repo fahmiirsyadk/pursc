@@ -7,6 +7,13 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.79–4.81: `Effect.Timer`, `JS.BigInt`, `Data.ArrayBuffer`
+
+- **`Effect.Timer` (`js-timers`, 4.79):** `setTimeout`/`setInterval` are tasks on the program's event loop with a oneshot to cancel them, so a pending timer keeps the program alive and a cleared one doesn't; ids are distinct, and clearing an unknown or fired id does nothing. A delay under 1 ms runs as 1 ms, as in Node.
+- **`JS.BigInt` (`js-bigints`, 4.80):** `num-bigint` natively, stored as a buffer cell of two's-complement bytes, so no new cell kind; text, arithmetic (division truncates toward zero like JS), comparison and shifts print what Node prints, past 2^64. Not covered: `asIntN`/`asUintN` and the bitwise operators.
+- **`Data.ArrayBuffer` (`arraybuffer`, 4.81):** an `ArrayBuffer` is the buffer cell it already was; `DataView` and the typed arrays from `Int8Array` to `Float64Array` are buffer views with one more word for the element kind, and `DataView` reads and writes both byte orders. `Data.UInt`'s `from`, `toInt` and `toString` come along, since typed arrays use them.
+- **Suites:** `TimerTests`, `BigIntTests` and `ArrayBufferTests` match Node in all four modes and leak 0 cells; CI runs all three. Written by a Haiku subagent and reviewed here.
+
 ## 4.78: source positions in stack traces
 
 - **`at Main.inner (src/Main.purs:21:1)`:** a native trace line names the file, line and column where its top-level declaration starts, as CoreFn's `sourceSpan` gives it (a declaration with a type signature starts at the signature). `corefn.rs` keeps each module's `modulePath` and the start of every top-level binding, recursive groups included; lowering appends ` (path:line:col)` to the frame name of every function that declaration produced. The runtime and both backends are unchanged: they print the names the frame table holds, and Cranelift and LLVM print the same lines. Generated code, such as the synthetic `main` entry, keeps its bare name.
