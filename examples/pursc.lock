@@ -21,6 +21,7 @@
     "node-buffer",
     "node-child-process",
     "node-event-emitter",
+    "node-net",
     "node-os",
     "node-process",
     "node-streams",
@@ -194,6 +195,10 @@
     "node-fs": {
       "version": "9.2.0",
       "sha256": "7f18a84d29bdcb8ed6b98b3d17fee7c4287f4550c29772abdc783befd2784890"
+    },
+    "node-net": {
+      "version": "5.1.0",
+      "sha256": "7b69311d7a253b3603fce9197a462554fc0297f6f85aac8b3a8740e905fb1502"
     },
     "node-os": {
       "version": "5.1.0",

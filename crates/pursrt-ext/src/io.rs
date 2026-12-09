@@ -39,6 +39,21 @@ unsafe fn next_id() -> i64 {
     NEXT_ID
 }
 
+/// Keeps `s` as a socket and returns its id, for the io operations and for Node.Net.
+pub(crate) unsafe fn add_socket(s: TcpStream) -> i64 {
+    let (r, w) = s.into_split();
+    let id = next_id();
+    SOCKETS.insert(id, Sock { r: Rc::new(Mutex::new(r)), w: Rc::new(Mutex::new(w)) });
+    id
+}
+
+/// The read and write halves of socket `id`, or none once it is dropped.
+pub(crate) unsafe fn socket_halves(id: i64) -> Option<(Rc<Mutex<OwnedReadHalf>>, Rc<Mutex<OwnedWriteHalf>>)> {
+    SOCKETS.get(&id).map(|s| (s.r.clone(), s.w.clone()))
+}
+
+pub(crate) unsafe fn drop_socket(id: i64) { SOCKETS.remove(&id); }
+
 unsafe fn text_of(v: u64) -> String { String::from_utf8_lossy(&utf8(v)).into_owned() }
 
 /// Runs a file or pipe operation on a blocking task, so the event loop is free while it waits for the disk.
@@ -201,12 +216,7 @@ io_fn!(rt_io_connect, connect_code(host, port) {
     let addr = format!("{}:{}", text_of(host), int_of(port));
     async move {
         match TcpStream::connect(&addr).await {
-            Ok(s) => {
-                let (r, w) = s.into_split();
-                let id = next_id();
-                SOCKETS.insert(id, Sock { r: Rc::new(Mutex::new(r)), w: Rc::new(Mutex::new(w)) });
-                Ok(Out::Int(id))
-            }
+            Ok(s) => Ok(Out::Int(add_socket(s))),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -271,12 +281,7 @@ io_fn!(rt_io_accept, accept_code(listener) {
         match l {
             None => Err("listener is closed".to_string()),
             Some(l) => match l.accept().await {
-                Ok((s, _)) => {
-                    let (r, w) = s.into_split();
-                    let id = next_id();
-                    SOCKETS.insert(id, Sock { r: Rc::new(Mutex::new(r)), w: Rc::new(Mutex::new(w)) });
-                    Ok(Out::Int(id))
-                }
+                Ok((s, _)) => Ok(Out::Int(add_socket(s))),
                 Err(e) => Err(e.to_string()),
             },
         }

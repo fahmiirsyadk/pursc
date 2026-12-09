@@ -36,6 +36,7 @@ package:
     - js-timers
     - js-bigints
     - arraybuffer
+    - node-net
 workspace:
   packageSet:
     registry: 77.10.1

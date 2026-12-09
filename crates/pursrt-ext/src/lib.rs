@@ -14,6 +14,7 @@ mod crypto;
 mod fs;
 mod http;
 mod io;
+mod net;
 mod node;
 mod path;
 mod pg;

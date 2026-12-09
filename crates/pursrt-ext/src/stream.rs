@@ -19,6 +19,9 @@ unsafe fn put(v: u64, i: usize, x: u64) {
 
 pub(crate) unsafe fn stream_id(e: u64) -> i64 { int_of(field(e, 3)) }
 
+/// The kind of a Node.Net socket: its `close` comes from its reader, after its `end`.
+pub(crate) const SOCKET: i64 = 6;
+
 pub(crate) unsafe fn stream(kind: i64, path: &[u8], fd: i64) -> u64 {
     let p = rt_alloc(EMIT, 4);
     let l = rt_alloc(ARR, 1);
@@ -192,7 +195,7 @@ crate::effect_fn!(rt_stream_write_string, stream_write_string_code(w, s, enc) {
 crate::effect_fn!(rt_stream_end, stream_end_code(w) {
     close_pipe_writer(stream_id(w));
     emit(w, b"finish");
-    emit(w, b"close");
+    if int_of(field(w, 1)) != SOCKET { emit(w, b"close") }
     UNIT
 });
 
