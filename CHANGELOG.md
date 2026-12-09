@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.70: `web.bundled`
+
+- **`package.web.bundled`:** says the page loads `out`'s own `index.js`. By default `pursc serve` answers `/index.js` with the unbundled modules, which reload fastest but only resolve relative imports; with `true`, a `dev` watcher such as `esbuild --watch` bundles the app into `out`, `out` is searched before `public`, and `/index.js` is that file, so a bare `import { marked } from "marked"` resolves in development exactly as it does in a build. Verified with a project whose `Web.Main.js` imports `marked` through esbuild's watcher: `/index.js` arrives as the 263 KB bundle, `/output/...` still serves the modules, and the shim is gone.
+- **Docs:** `docs/content/web.md` documents the flag, and why a watcher needs `--watch=forever` there: pursc gives its watchers no terminal, and esbuild exits a watching process once stdin closes.
+- **CI:** the web smoke test asserts the shim in the unbundled case and, in a `bundled: true` copy of the example, that `/index.js` is byte for byte `dist/index.js`.
+
 ## 4.69: static hosting (`staticWith`, `HEAD`, gzip)
 
 - **`staticWith` and `spaWith`:** `Pursc.HTTP.Static` takes `{ headers }` of your own, which reach each file and its `304`, so HSTS, CSP, `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` can come from the program instead of a reverse proxy. A header sharing a name with one the server sets itself, such as `cache-control`, replaces it rather than doubling it. `securityHeaders` is a starting point for a site behind HTTPS. `static` and `spa` are these with no extra headers, unchanged.

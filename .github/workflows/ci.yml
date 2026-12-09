@@ -61,6 +61,7 @@ jobs:
             trap "kill $! 2>/dev/null || true" EXIT
             for _ in $(seq 100); do curl -sf http://127.0.0.1:8090/ > page.html && break; sleep 0.2; done
             grep -q "__pursc/reload" page.html && curl -sf http://127.0.0.1:8090/output/Web.Main/index.js > /dev/null
+            grep -q 'import "/output/pursc-web.js"' <(curl -s http://127.0.0.1:8090/index.js)
             "$GITHUB_WORKSPACE/target/release/pursc" run
           )
           rm -rf /tmp/ci-full
@@ -76,7 +77,22 @@ jobs:
             [ "$(curl -s -d 5 http://127.0.0.1:8090/api/click)" = '{"count":6,"greeting":"Clicked 6 times"}' ] || { cat serve.log; exit 1; }
             grep -q "__pursc/reload" <(curl -s -H 'Accept: text/html' http://127.0.0.1:8090/some/route)
           )
-          rm -rf /tmp/ci-web /tmp/ci-full
+          # web.bundled: the page loads out's index.js (built here by the example's esbuild) instead of the
+          # unbundled modules, so a bare npm import resolves in development as it does in a build.
+          rm -rf /tmp/ci-bundled
+          target/release/pursc init --example examples/web /tmp/ci-bundled
+          (
+            cd /tmp/ci-bundled
+            ln -s /tmp/ci-web/node_modules node_modules
+            sed -i 's/^    main: Web.Main$/    main: Web.Main\n    bundled: true/' spago.yaml
+            "$GITHUB_WORKSPACE/target/release/pursc" build --web
+            "$GITHUB_WORKSPACE/target/release/pursc" serve --port 8090 < /dev/null > serve.log 2>&1 &
+            trap "kill $! 2>/dev/null || true" EXIT
+            for _ in $(seq 150); do curl -sf http://127.0.0.1:8090/ > page.html && break; sleep 0.2; done
+            for _ in $(seq 100); do cmp -s <(curl -s http://127.0.0.1:8090/index.js) dist/index.js && break; sleep 0.2; done
+            cmp -s <(curl -s http://127.0.0.1:8090/index.js) dist/index.js || { echo "bundled: /index.js is not the bundle"; cat serve.log; exit 1; }
+          )
+          rm -rf /tmp/ci-web /tmp/ci-full /tmp/ci-bundled
 
       - name: Docs site
         run: |

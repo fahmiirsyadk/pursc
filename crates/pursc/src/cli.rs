@@ -199,7 +199,8 @@ fn serve(dir: &Path, args: &[String]) -> Result<()> {
     rebuild();
     let mut dev = web.dev.iter().map(|c| crate::web::shell(dir, c).spawn().map(|k| (c, Some(k))).with_context(|| format!("running {c}"))).collect::<Result<Vec<_>>>()?;
     let port = opts.port.unwrap_or(8000);
-    let server = crate::web::listen(port, vec![dir.join(&web.public), out.clone()], dir.join("output"), web.api.clone())?;
+    let roots = if web.bundled { vec![out.clone(), dir.join(&web.public)] } else { vec![dir.join(&web.public), out.clone()] };
+    let server = crate::web::listen(port, roots, dir.join("output"), web.api.clone(), web.bundled)?;
     eprintln!("pursc: serving {} on http://127.0.0.1:{port}... Ctrl-C to stop", web.main);
     let assets = || {
         let mut m = BTreeMap::new();

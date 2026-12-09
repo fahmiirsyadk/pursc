@@ -67,23 +67,23 @@ impl Reloader {
 }
 
 /// Serves `roots` (first match wins, and a page request for an extensionless path gets `index.html` for
-/// client-side routes), `/output/` from `output`, and `/index.js` as the unbundled entry, forwarding other
-/// requests to `api` when given. HTML pages get the live-reload script.
-pub fn listen(port: u16, roots: Vec<PathBuf>, output: PathBuf, api: Option<String>) -> Result<Reloader> {
+/// client-side routes), `/output/` from `output`, and `/index.js` as the unbundled entry unless the page brings a
+/// bundle of its own, forwarding other requests to `api` when given. HTML pages get the live-reload script.
+pub fn listen(port: u16, roots: Vec<PathBuf>, output: PathBuf, api: Option<String>, bundled: bool) -> Result<Reloader> {
     let listener = TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("listening on port {port}"))?;
     let clients = Arc::new(Mutex::new(vec![]));
     let reloader = Reloader(clients.clone());
-    let site = Arc::new((roots, output, api));
+    let site = Arc::new((roots, output, api, bundled));
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (site, clients) = (site.clone(), clients.clone());
-            thread::spawn(move || respond(stream, &site.0, &site.1, site.2.as_deref(), &clients));
+            thread::spawn(move || respond(stream, &site.0, &site.1, site.2.as_deref(), site.3, &clients));
         }
     });
     Ok(reloader)
 }
 
-fn respond(mut s: TcpStream, roots: &[PathBuf], output: &Path, api: Option<&str>, clients: &Mutex<Vec<TcpStream>>) -> io::Result<()> {
+fn respond(mut s: TcpStream, roots: &[PathBuf], output: &Path, api: Option<&str>, bundled: bool, clients: &Mutex<Vec<TcpStream>>) -> io::Result<()> {
     let mut reader = BufReader::new(s.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -106,7 +106,7 @@ fn respond(mut s: TcpStream, roots: &[PathBuf], output: &Path, api: Option<&str>
     let file = |p: PathBuf| if p.is_dir() { p.join("index.html") } else { p };
     let found = if rel.split('/').any(|p| p == "..") {
         None
-    } else if path == "/index.js" {
+    } else if path == "/index.js" && !bundled {
         Some((PathBuf::from(ENTRY), format!("import \"/output/{ENTRY}\";\n").into_bytes()))
     } else {
         let spa = page && !rel.rsplit('/').next().unwrap_or("").contains('.');
