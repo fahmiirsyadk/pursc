@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.82: `Node.Net` (partial) and the compatibility page
+
+- **`Node.Net` (`node-net`):** a server and its sockets run on the event loop over `io.rs`'s TCP halves (`add_socket` now opens every socket, `Pursc.IO`'s included): the server emits `listening` and `connection`, a socket emits `data`, `end` and `close`, and its writes queue to a writer task. `NetTests`, where a program echoes through its own server, prints what Node prints in all four modes.
+- **Known leak, so not in CI:** the `--checked` builds end with 21 live cells. A socket's handlers capture the socket, and `listening`'s handler captures the server, through `EventEmitter` listener lists the cycle collector doesn't track. Buffering those stores for it brought the count to 3 but broke `StdlibTests`, so it was left out.
+- **`docs/content/compat.md`:** which `Node.*` modules and registry packages with foreign code run natively, and their gaps, linked from the site's pages list.
+
 ## 4.79–4.81: `Effect.Timer`, `JS.BigInt`, `Data.ArrayBuffer`
 
 - **`Effect.Timer` (`js-timers`, 4.79):** `setTimeout`/`setInterval` are tasks on the program's event loop with a oneshot to cancel them, so a pending timer keeps the program alive and a cleared one doesn't; ids are distinct, and clearing an unknown or fired id does nothing. A delay under 1 ms runs as 1 ms, as in Node.
