@@ -123,6 +123,7 @@ fn has_help(args: &[String]) -> bool {
 fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<Option<Child>> {
     ensure!(matches!(action, "check" | "build" | "run" | "test"), USAGE);
     check_flags(action, opts)?;
+    ensure!(action != "test" || dir.join("test").is_dir(), "pursc test runs the programs under test/, and there is no test/ directory");
     ensure!(!opts.web || (action == "build" && !opts.llvm && opts.target.is_none()), "--web only applies to build, without --release/--llvm or --target: web.build commands optimize");
     let p = Project::open(dir)?;
     let out_dir = p.compile(extra_dir(action, opts))?;
@@ -216,6 +217,7 @@ fn watch(dir: &Path, args: &[String]) -> Result<()> {
 /// source changes and reloads the page after a rebuild or when `web.public` or the output directory changes.
 fn serve(dir: &Path, args: &[String]) -> Result<()> {
     let opts = parse(args)?;
+    check_flags("serve", &opts)?;
     let p = Project::open(dir)?;
     let web = &p.manifest.web;
     let out = opts.out.clone().unwrap_or_else(|| dir.join(&web.out));
