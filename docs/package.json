@@ -1,5 +1,6 @@
 {
   "private": true,
+  "type": "module",
   "devDependencies": {
     "@tailwindcss/cli": "^4.3.5",
     "esbuild": "^0.28.2",

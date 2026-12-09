@@ -10,16 +10,18 @@ import Pursc.HTTP.Path (lit, (</>))
 
 type NavPage = { slug :: String, title :: String, icon :: String, summary :: String }
 type Link = { icon :: String, label :: String, url :: String }
-type Shot = { code :: String, caption :: String }
+type Snippet = { label :: String, title :: String, lang :: String, code :: String, caption :: String }
+type Spec = { value :: String, label :: String }
+type Point = { step :: String, title :: String, body :: String, detail :: String }
+type HowItWorks = { label :: String, points :: Array Point }
+type Feature = { icon :: String, title :: String, body :: String, snippet :: Snippet }
 type Card = { icon :: String, title :: String, body :: String }
-type Band = { card :: Card, shot :: Shot }
-type Item = { lead :: String, text :: String }
-type News = { title :: String, summary :: String, items :: Array Item, changelog :: Link }
-type Hero = { title :: String, lede :: String, download :: Link, guide :: Link, terminal :: String, install :: String, facts :: Array Link }
+type Release = { version :: String, summary :: String, link :: Link }
+type Hero = { title :: String, lede :: String, download :: Link, guide :: Link, install :: String, specs :: Array Spec, tabs :: Array Snippet }
 type Column = { label :: String, links :: Array Link }
 type Missing = { title :: String, lede :: String, back :: Link }
-type Site = { brand :: String, nav :: Array Link, star :: Link, download :: Link, about :: String, version :: String, columns :: Array Column, fine :: String, missing :: Missing }
-type Home = { site :: Site, release :: Link, hero :: Hero, showcase :: Shot, bands :: Array Band, more :: String, cards :: Array Card, news :: News }
+type Site = { brand :: String, version :: String, nav :: Array Link, download :: Link, about :: String, columns :: Array Column, fine :: String, missing :: Missing }
+type Home = { site :: Site, hero :: Hero, how :: HowItWorks, features :: Array Feature, stackLabel :: String, stack :: Array Card, release :: Release }
 
 navPage :: JsonCodec NavPage
 navPage = object ado
@@ -36,11 +38,42 @@ link = object ado
   url <- field "url" _.url string
   in { icon, label, url }
 
-shot :: JsonCodec Shot
-shot = object ado
+snippet :: JsonCodec Snippet
+snippet = object ado
+  label <- field "label" _.label string
+  title <- field "title" _.title string
+  lang <- field "lang" _.lang string
   code <- field "code" _.code string
   caption <- field "caption" _.caption string
-  in { code, caption }
+  in { label, title, lang, code, caption }
+
+spec :: JsonCodec Spec
+spec = object ado
+  value <- field "value" _.value string
+  label <- field "label" _.label string
+  in { value, label }
+
+point :: JsonCodec Point
+point = object ado
+  step <- field "step" _.step string
+  title <- field "title" _.title string
+  body <- field "body" _.body string
+  detail <- field "detail" _.detail string
+  in { step, title, body, detail }
+
+howItWorks :: JsonCodec HowItWorks
+howItWorks = object ado
+  label <- field "label" _.label string
+  points <- field "points" _.points (array point)
+  in { label, points }
+
+feature :: JsonCodec Feature
+feature = object ado
+  icon <- field "icon" _.icon string
+  title <- field "title" _.title string
+  body <- field "body" _.body string
+  sn <- field "snippet" _.snippet snippet
+  in { icon, title, body, snippet: sn }
 
 card :: JsonCodec Card
 card = object ado
@@ -49,25 +82,12 @@ card = object ado
   body <- field "body" _.body string
   in { icon, title, body }
 
-band :: JsonCodec Band
-band = object ado
-  c <- field "card" _.card card
-  s <- field "shot" _.shot shot
-  in { card: c, shot: s }
-
-item :: JsonCodec Item
-item = object ado
-  lead <- field "lead" _.lead string
-  text <- field "text" _.text string
-  in { lead, text }
-
-news :: JsonCodec News
-news = object ado
-  title <- field "title" _.title string
+release :: JsonCodec Release
+release = object ado
+  version <- field "version" _.version string
   summary <- field "summary" _.summary string
-  items <- field "items" _.items (array item)
-  changelog <- field "changelog" _.changelog link
-  in { title, summary, items, changelog }
+  lnk <- field "link" _.link link
+  in { version, summary, link: lnk }
 
 hero :: JsonCodec Hero
 hero = object ado
@@ -75,10 +95,10 @@ hero = object ado
   lede <- field "lede" _.lede string
   download <- field "download" _.download link
   guide <- field "guide" _.guide link
-  terminal <- field "terminal" _.terminal string
   install <- field "install" _.install string
-  facts <- field "facts" _.facts (array link)
-  in { title, lede, download, guide, terminal, install, facts }
+  specs <- field "specs" _.specs (array spec)
+  tabs <- field "tabs" _.tabs (array snippet)
+  in { title, lede, download, guide, install, specs, tabs }
 
 column :: JsonCodec Column
 column = object ado
@@ -96,27 +116,25 @@ missing = object ado
 site :: JsonCodec Site
 site = object ado
   brand <- field "brand" _.brand string
+  version <- field "version" _.version string
   nav <- field "nav" _.nav (array link)
-  star <- field "star" _.star link
   download <- field "download" _.download link
   about <- field "about" _.about string
-  version <- field "version" _.version string
   columns <- field "columns" _.columns (array column)
   fine <- field "fine" _.fine string
   m <- field "missing" _.missing missing
-  in { brand, nav, star, download, about, version, columns, fine, missing: m }
+  in { brand, version, nav, download, about, columns, fine, missing: m }
 
 home :: JsonCodec Home
 home = object ado
   s <- field "site" _.site site
-  release <- field "release" _.release link
   h <- field "hero" _.hero hero
-  showcase <- field "showcase" _.showcase shot
-  bands <- field "bands" _.bands (array band)
-  more <- field "more" _.more string
-  cards <- field "cards" _.cards (array card)
-  n <- field "news" _.news news
-  in { site: s, release, hero: h, showcase, bands, more, cards, news: n }
+  hw <- field "how" _.how howItWorks
+  features <- field "features" _.features (array feature)
+  stackLabel <- field "stackLabel" _.stackLabel string
+  stack <- field "stack" _.stack (array card)
+  r <- field "release" _.release release
+  in { site: s, hero: h, how: hw, features, stackLabel, stack, release: r }
 
 -- | A JSON file under content/, served as a static file.
 content :: forall a. String -> JsonCodec a -> Endpoint (Unit -> Aff a) Unit a

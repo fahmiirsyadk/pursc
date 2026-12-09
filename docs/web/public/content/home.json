@@ -1,16 +1,17 @@
 {
   "site": {
     "brand": "pursc",
+    "version": "v0.1.4",
     "nav": [
-      {
-        "icon": "download",
-        "label": "Download",
-        "url": "https://github.com/fahmiirsyadk/pursc/releases/latest"
-      },
       {
         "icon": "book",
         "label": "Guide",
         "url": "./docs"
+      },
+      {
+        "icon": "layers",
+        "label": "Examples",
+        "url": "https://github.com/fahmiirsyadk/pursc/tree/main/examples"
       },
       {
         "icon": "history",
@@ -18,56 +19,50 @@
         "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md"
       },
       {
-        "icon": "layers",
-        "label": "Examples",
-        "url": "https://github.com/fahmiirsyadk/pursc/tree/main/examples"
+        "icon": "code",
+        "label": "GitHub",
+        "url": "https://github.com/fahmiirsyadk/pursc"
       }
     ],
-    "star": {
-      "icon": "star",
-      "label": "Star",
-      "url": "https://github.com/fahmiirsyadk/pursc"
-    },
     "download": {
       "icon": "download",
       "label": "Download",
       "url": "https://github.com/fahmiirsyadk/pursc/releases/latest"
     },
-    "about": "PureScript in, native out. pursc is a compiler and a set of libraries for one program that serves an API and the page that calls it.",
-    "version": "0.1.4 · Linux x86_64, aarch64 · macOS arm64",
+    "about": "Native PureScript compiler, Perceus memory runtime, and single-binary CLI.",
     "columns": [
       {
-        "label": "Product",
+        "label": "Guide",
         "links": [
-          {
-            "icon": "download",
-            "label": "Download",
-            "url": "https://github.com/fahmiirsyadk/pursc/releases/latest"
-          },
           {
             "icon": "play",
             "label": "Getting started",
             "url": "./docs/getting-started"
           },
           {
-            "icon": "book",
-            "label": "Guide",
-            "url": "./docs"
+            "icon": "terminal",
+            "label": "Command line",
+            "url": "./docs/cli"
           },
           {
-            "icon": "history",
-            "label": "Changelog",
-            "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md"
+            "icon": "server",
+            "label": "HTTP server",
+            "url": "./docs/http"
+          },
+          {
+            "icon": "monitor",
+            "label": "Browser apps",
+            "url": "./docs/web"
           }
         ]
       },
       {
-        "label": "Resources",
+        "label": "Project",
         "links": [
           {
-            "icon": "code",
-            "label": "Source on GitHub",
-            "url": "https://github.com/fahmiirsyadk/pursc"
+            "icon": "download",
+            "label": "Releases",
+            "url": "https://github.com/fahmiirsyadk/pursc/releases"
           },
           {
             "icon": "layers",
@@ -80,35 +75,30 @@
             "url": "https://github.com/fahmiirsyadk/pursc/blob/main/docs/BENCHMARKS.md"
           },
           {
-            "icon": "package",
-            "label": "Releases",
-            "url": "https://github.com/fahmiirsyadk/pursc/releases"
+            "icon": "code",
+            "label": "Source on GitHub",
+            "url": "https://github.com/fahmiirsyadk/pursc"
           }
         ]
       }
     ],
-    "fine": "pursc · PureScript, straight to native code · built in the open on GitHub",
+    "fine": "pursc 0.1.4 · Linux x86_64, aarch64 · macOS arm64",
     "missing": {
       "title": "Page not found",
-      "lede": "That page is not here. The guide picks up from the start.",
+      "lede": "That page does not exist. Start from the beginning of the guide.",
       "back": {
         "icon": "arrow",
-        "label": "Back to the start",
+        "label": "Back home",
         "url": "./"
       }
     }
   },
-  "release": {
-    "label": "What's new: JSON codecs that compose",
-    "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md",
-    "icon": "spark"
-  },
   "hero": {
-    "title": "PureScript, straight to native code",
-    "lede": "pursc turns PureScript into native executables for Linux and macOS. Write the way you're used to, run one command, and get a program that needs no Node.js beside it and has no garbage collector to pause it. It fetches the compiler and your packages for you.",
+    "title": "PureScript without Node or GC.",
+    "lede": "Compile PureScript and its Node.* packages straight to ~1.4 MB native binaries — zero VM, zero GC pauses.",
     "download": {
       "icon": "download",
-      "label": "Download for Linux",
+      "label": "Download",
       "url": "https://github.com/fahmiirsyadk/pursc/releases/latest"
     },
     "guide": {
@@ -116,170 +106,137 @@
       "label": "Read the guide",
       "url": "./docs"
     },
-    "terminal": "Or install from a terminal",
     "install": "curl -fsSL https://github.com/fahmiirsyadk/pursc/releases/latest/download/install.sh | sh",
-    "facts": [
+    "specs": [
       {
-        "icon": "monitor",
-        "label": "Linux · macOS",
-        "url": ""
+        "value": "No GC",
+        "label": "Perceus compile-time RC"
       },
       {
-        "icon": "package",
-        "label": "1.4 MB binaries",
-        "url": ""
+        "value": "1.4 MB",
+        "label": "stripped HTTP binary"
       },
       {
-        "icon": "code",
-        "label": "Source on GitHub",
-        "url": "https://github.com/fahmiirsyadk/pursc"
+        "value": "69,939 req/s",
+        "label": "4 workers · 1.78 ms p99"
+      },
+      {
+        "value": "Node.* native",
+        "label": "node-fs, buffer, process"
+      }
+    ],
+    "tabs": [
+      {
+        "label": "HTTP Server",
+        "title": "src/Main.purs",
+        "lang": "purescript",
+        "code": "module Main where\n\nimport Prelude\nimport Effect (Effect)\nimport Pursc.HTTP (serveReply, text)\nimport Pursc.HTTP.Routes (Path, dispatch, get, int, lit, notFound, (</>))\n\nuserRoute :: forall r. Path (Int -> r) r\nuserRoute = lit \"users\" </> int \"id\"\n\nmain :: Effect Unit\nmain = serveReply 8080 $ dispatch\n  [ get (lit \"health\") \\_ r -> text r \"ok\"\n  , get userRoute \\id _ r -> text r (\"user \" <> show id)\n  ] notFound",
+        "caption": "Typed routes compiled to a 1.4 MB native binary — 69,939 req/s on 4 workers."
+      },
+      {
+        "label": "Node Packages",
+        "title": "src/Cli.purs",
+        "lang": "purescript",
+        "code": "module Cli where\n\nimport Prelude\nimport Data.Array (length)\nimport Effect (Effect)\nimport Effect.Console (log)\nimport Node.Buffer as Buffer\nimport Node.FS.Sync (copyFile, readFile)\nimport Node.Process (argv)\n\nmain :: Effect Unit\nmain = argv >>= case _ of\n  [ _, _, \"copy\", src, dst ] -> copyFile src dst\n  [ _, _, file ] -> readFile file >>= Buffer.toArray <#> (show <<< length) >>= log\n  _ -> log \"usage: cli <file> | cli copy <src> <dst>\"",
+        "caption": "Existing PureScript Node.* registry packages (node-fs, node-buffer, node-process, node-child-process) run natively with zero Node.js."
+      },
+      {
+        "label": "Full-stack",
+        "title": "src/Api.purs",
+        "lang": "purescript",
+        "code": "click :: Endpoint (Int -> Aff Tally) Int Tally\nclick =\n  { method: \"POST\"\n  , path: lit \"api\" </> lit \"click\"\n  , request: json int\n  , response: json tallyJson\n  }\n\n-- Native server\nhandle click (pure <<< tally <<< add 1)\n\n-- Browser Halogen app\nH.put =<< H.liftAff <<< call \"\" click =<< H.gets _.count",
+        "caption": "Share one Endpoint module across native server and browser bundle, then ship one file with --embed dist."
       }
     ]
   },
-  "showcase": {
-    "code": "$ pursc init --example fullstack my-app && cd my-app\n$ npm install\n$ pursc serve\npursc: built bin/Main\npursc: serving Web.Main on http://127.0.0.1:8000... Ctrl-C to stop\n\n$ pursc build --web && pursc build --release --embed dist\npursc: built bin/Main\n$ ./bin/Main    # the API and the pages, from one file",
-    "caption": "From a new project to one binary that serves a typed API and the page that calls it"
+  "how": {
+    "label": "Compile time vs. runtime",
+    "points": [
+      {
+        "step": "01 · Compile time",
+        "title": "pursc build",
+        "body": "purs typechecks; pursc inserts static frees (Perceus RC) and emits native code via Cranelift or LLVM -O3.",
+        "detail": ".purs → CoreFn → native"
+      },
+      {
+        "step": "02 · Shipped binary",
+        "title": "./bin/Main",
+        "body": "One ~1.4 MB static binary for Linux or macOS. No Node.js, no VM, nothing else to install.",
+        "detail": "ELF / Mach-O · --embed dist"
+      },
+      {
+        "step": "03 · Runtime · No GC",
+        "title": "Direct on OS",
+        "body": "Unboxed Ints in registers, instant drop at last use, and in-place reuse when rc = 1.",
+        "detail": "Perceus RC · 0 ms GC pauses"
+      }
+    ]
   },
-  "bands": [
+  "features": [
     {
-      "card": {
-        "icon": "zap",
-        "title": "One command, one program",
-        "body": "Run pursc build --release and each module with a main becomes an executable in bin/. There is nothing to install beside it, and memory is freed the moment a value is no longer used, so there are no pauses to tune. An HTTP server comes out at about 1.4 MB."
-      },
-      "shot": {
-        "code": "$ pursc build --release\npursc: built bin/Main\n$ ls -lh bin/Main\n-rwxr-xr-x  1.4M  bin/Main\n$ ./bin/Main",
-        "caption": "A release build: LLVM -O3, stripped and ready to copy"
-      }
-    },
-    {
-      "card": {
-        "icon": "server",
-        "title": "A server is a list of routes",
-        "body": "A route is a value, built from lit, int and str and joined with </>. The path that matches a request also builds the link to it, so links can't drift from the routes that answer them. Middleware is a function from one handler to another."
-      },
-      "shot": {
-        "code": "userRoute = lit \"users\" </> int \"id\"\n\napp =\n  [ get (lit \"health\") \\_ r -> text r \"ok\"\n  , get userRoute \\id _ r -> text r (\"user \" <> show id)\n  ]\n\nmain = serveReply 8080 (withLogging (dispatch app notFound))\n\nlink userRoute 7  -- \"/users/7\"",
-        "caption": "Routes, their links and the server, in one file"
-      }
-    },
-    {
-      "card": {
-        "icon": "code",
-        "title": "One API, checked on both sides",
-        "body": "Write an endpoint once, in a module the server and the page both import. The server answers it with handle, the page calls it with call, and a JSON codec carries the values both ways. Change the endpoint, and whichever side no longer fits stops compiling."
-      },
-      "shot": {
-        "code": "click :: Endpoint (Int -> Aff Tally) Int Tally\nclick = { method: \"POST\", path: lit \"api\" </> lit \"click\"\n        , request: json int, response: json tallyJson }\n\n-- server\nhandle click (pure <<< tally <<< add 1)\n\n-- page\nH.put =<< H.liftAff <<< call \"\" click =<< H.gets _.count",
-        "caption": "From examples/fullstack: the endpoint, the server and the page"
-      }
-    },
-    {
-      "card": {
-        "icon": "lines",
-        "title": "Your web tools, not ours",
-        "body": "pursc compiles your browser code and serves it while you work. Bundling and CSS stay with the tools you already use, such as esbuild, Vite or Tailwind, run from your own node_modules. pursc serve reloads the page on save and restarts your API beside it."
-      },
-      "shot": {
+      "icon": "layers",
+      "title": "Frontend tools, native API",
+      "body": "pursc compiles web/ modules and proxies API routes to your native server in dev. Keep esbuild, Vite, or Tailwind in node_modules.",
+      "snippet": {
+        "label": "spago.yaml",
+        "title": "spago.yaml",
+        "lang": "yaml",
         "code": "web:\n  main: Web.Main\n  api: 127.0.0.1:8080\n  dev:\n    - tailwindcss -i web/index.css -o dist/index.css --watch\n  build:\n    - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js",
-        "caption": "The web section of spago.yaml"
+        "caption": "Configure dev and build hooks under package.web in spago.yaml."
       }
     },
     {
-      "card": {
-        "icon": "box",
-        "title": "Ship one file",
-        "body": "pursc build --embed dist puts the built site inside the binary. Copy that one file to a server and run it: it answers the API and serves the pages, with ETags, and long caching for files with a hash in their name."
-      },
-      "shot": {
-        "code": "main = serveReply 8080 (spa \"dist\" (dispatch api notFound))\n\n$ pursc build --release --embed dist\n$ scp bin/Main server:\n$ ssh server ./Main",
-        "caption": "The API and the site it serves, deployed by copying one file"
+      "icon": "box",
+      "title": "Single-binary deploys",
+      "body": "Embed dist/ into your executable with --embed for ETag and immutable caching. Cross-compile static musl binaries with --target.",
+      "snippet": {
+        "label": "deploy",
+        "title": "shell",
+        "lang": "bash",
+        "code": "$ pursc build --release --embed dist\n$ CC=aarch64-linux-gnu-gcc pursc build --release \\\n    --target aarch64-unknown-linux-musl\n$ scp bin/Main prod:/usr/local/bin/app\n$ ssh prod /usr/local/bin/app",
+        "caption": "Target runtimes are downloaded and SHA-256 verified on demand."
       }
     }
   ],
-  "more": "And also",
-  "cards": [
+  "stackLabel": "Standard runtime & libraries",
+  "stack": [
     {
-      "icon": "globe",
-      "title": "HTTP",
-      "body": "Routes, middleware, HTTPS and WebSockets, with typed paths."
+      "icon": "package",
+      "title": "Node.* packages",
+      "body": "First-class native support for node-fs, node-buffer, node-process, node-streams, node-os, and async node-child-process."
     },
     {
-      "icon": "folder",
-      "title": "Files and sockets",
-      "body": "Async file and TCP I/O on Aff."
+      "icon": "globe",
+      "title": "pursc-http",
+      "body": "Typed Path routing, middleware, TLS, SSE streams, and backpressure-aware WebSockets."
     },
     {
       "icon": "database",
-      "title": "PostgreSQL",
-      "body": "TLS, a pool that replaces dropped connections, and cached prepared statements."
-    },
-    {
-      "icon": "disk",
-      "title": "SQLite",
-      "body": "Bundled into the binary, with nothing to install."
-    },
-    {
-      "icon": "lock",
-      "title": "Crypto",
-      "body": "SHA-256, HMAC, AES-256-GCM, scrypt, secure random bytes and JWT."
+      "title": "pursc-pg & pursc-sqlite",
+      "body": "Async PostgreSQL with TLS pooling and prepared statements, plus statically linked SQLite."
     },
     {
       "icon": "braces",
-      "title": "JSON",
-      "body": "Codecs built field by field, with errors that name the path to the bad value."
+      "title": "Pursc.HTTP.Json",
+      "body": "Composable record and primitive codecs reporting decode errors with exact field paths."
     },
     {
-      "icon": "cpu",
-      "title": "Cross-compiling",
-      "body": "Build for another Linux or macOS target with --target, or fully static with musl."
+      "icon": "lock",
+      "title": "pursc-crypto",
+      "body": "Native SHA-256, HMAC, AES-256-GCM, scrypt, CSPRNG, and HS256 JWT primitives."
     },
     {
       "icon": "plug",
-      "title": "C FFI",
-      "body": "Call your own C functions. pursc compiles and links them for you."
-    },
-    {
-      "icon": "alert",
-      "title": "Stack traces",
-      "body": "A crash shows the PureScript functions it came through."
-    },
-    {
-      "icon": "refresh",
-      "title": "Live reload",
-      "body": "pursc serve recompiles on save and reloads the page."
-    },
-    {
-      "icon": "copy",
-      "title": "Examples",
-      "body": "Start from one with pursc init --example fullstack."
-    },
-    {
-      "icon": "package",
-      "title": "Packages",
-      "body": "Registry package sets, locked in pursc.lock. No spago needed."
+      "title": "C FFI & Pursc.IO",
+      "body": "Link C sources via spago.yaml and pursc.h alongside Aff-based file, TCP, and socket I/O."
     }
   ],
-  "news": {
-    "title": "What's new in 4.66",
-    "summary": "JSON codecs that compose, and a full-stack example that uses them.",
-    "items": [
-      {
-        "lead": "Pursc.HTTP.Json",
-        "text": "int, number, string, boolean, array and maybe, and object with field for records. A decode error names the path, such as friends: 0: since: expected an integer."
-      },
-      {
-        "lead": "One tally, both sides",
-        "text": "examples/fullstack returns a JSON record built by one shared function, used by the server and the page."
-      },
-      {
-        "lead": "Checked against Node",
-        "text": "JsonTests round-trips records, ignores extra fields and reports errors the same way on every backend."
-      }
-    ],
-    "changelog": {
+  "release": {
+    "version": "v0.1.4",
+    "summary": "Adds Pursc.HTTP.Json codecs, embedded static SPA builds, and pre-linked runtime objects.",
+    "link": {
       "icon": "history",
-      "label": "Full changelog",
+      "label": "Changelog",
       "url": "https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md"
     }
   }

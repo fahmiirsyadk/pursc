@@ -6,7 +6,7 @@ import Data.Either (hush)
 import Data.Foldable (for_)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Effect (Effect)
-import Effect.Aff (Aff, attempt)
+import Effect.Aff (Aff, Milliseconds(..), attempt, delay)
 import Effect.Aff.Class (class MonadAff)
 import Effect.Class (liftEffect)
 import Foreign (unsafeToForeign)
@@ -38,7 +38,16 @@ main = do
 
 app :: forall q m. MonadAff m => H.Component q (Maybe Page) Void m
 app = H.mkComponent
-  { initialState: \route -> { route, pages: [], home: Nothing, html: Nothing }
+  { initialState: \route ->
+      { route
+      , pages: []
+      , home: Nothing
+      , html: Nothing
+      , activeTab: 0
+      , copied: false
+      , menuOpen: false
+      , chaptersOpen: false
+      }
   , render
   , eval: H.mkEval H.defaultEval { handleAction = handleAction, initialize = Just Init }
   }
@@ -60,7 +69,15 @@ handleAction = case _ of
         pushPath href
       showCurrent
   Popped -> showCurrent
-  Copy text -> liftEffect (copyText text)
+  Copy text -> do
+    liftEffect (copyText text)
+    H.modify_ _ { copied = true }
+    void $ H.fork do
+      H.liftAff (delay (Milliseconds 1600.0))
+      H.modify_ _ { copied = false }
+  SelectTab i -> H.modify_ _ { activeTab = i }
+  ToggleMenu -> H.modify_ \s -> s { menuOpen = not s.menuOpen }
+  ToggleChapters -> H.modify_ \s -> s { chaptersOpen = not s.chaptersOpen }
 
 showCurrent :: forall m. MonadAff m => H.HalogenM State Action () Void m Unit
 showCurrent = liftEffect currentPath >>= loadRoute <<< routeOf
@@ -68,7 +85,7 @@ showCurrent = liftEffect currentPath >>= loadRoute <<< routeOf
 loadRoute :: forall m. MonadAff m => Maybe Page -> H.HalogenM State Action () Void m Unit
 loadRoute route = do
   pages <- H.gets _.pages
-  H.modify_ _ { route = route, html = Nothing }
+  H.modify_ _ { route = route, html = Nothing, menuOpen = false, chaptersOpen = false }
   for_ (route >>= docSlug (map _.slug pages)) \slug -> do
     html <- H.liftAff (fetchOr (fetchText ("content/" <> slug <> ".html")))
     H.modify_ _ { html = html }
