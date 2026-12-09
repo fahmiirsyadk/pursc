@@ -7,6 +7,15 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.84: multi-worker servers on macOS
+
+- **Workers outside Linux:** `PURSC_WORKERS` now forks there too. SO_REUSEPORT doesn't balance connections on macOS, so `serve` binds one listener before forking and each worker accepts on its inherited copy. With no `PR_SET_PDEATHSIG`, a worker's thread checks every second that its parent is alive and sends the worker SIGTERM when it isn't, so it drains like any other shutdown. CI's 4-worker HTTP check now runs on macOS.
+
+## 4.83: emitter cycles are collected; `NetTests` in CI
+
+- **Root cause of the `Node.Net` leak:** a listener that captures its own emitter (a socket's `data` handler writing to the socket, `listening` closing the server) makes a cycle through the emitter's listener list. `EE.on` and friends now buffer the emitter for the cycle collector. The collector buffered a cell once per store, and a cell in its buffer twice kept one of those references when its cycle was freed, which is why the earlier attempt leaked in `StdlibTests`. Emitters are now buffered at most once, like `Ref`s, with a unit test.
+- `NetTests --checked` ends with 0 live cells (21 before) and joins the CI suites.
+
 ## 4.82: `Node.Net` (partial) and the compatibility page
 
 - **`Node.Net` (`node-net`):** a server and its sockets run on the event loop over `io.rs`'s TCP halves (`add_socket` now opens every socket, `Pursc.IO`'s included): the server emits `listening` and `connection`, a socket emits `data`, `end` and `close`, and its writes queue to a writer task. `NetTests`, where a program echoes through its own server, prints what Node prints in all four modes.
