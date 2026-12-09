@@ -14,7 +14,7 @@ use hyper::header::{CONNECTION, HOST};
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use hyper_util::server::conn::auto;
+use hyper::server::conn::{http1, http2};
 use socket2::{Domain, Socket, Type};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -402,30 +402,76 @@ impl<F: std::future::Future + 'static> hyper::rt::Executor<F> for LocalExec {
     fn execute(&self, fut: F) { spawn_local(fut); }
 }
 
-/// One connection, HTTP/1 or HTTP/2 by its first bytes (ALPN `h2` under TLS, the prior-knowledge preface without).
+/// One connection, served as HTTP/2 when `h2` (ALPN `h2` under TLS, the prior-knowledge preface without), else HTTP/1.
 /// `abort` drops it at once. HTTP/1 closes with `Connection: close`, which HTTP/2 has no use for: a request that ends
 /// an HTTP/2 connection notifies `done`, which sends GOAWAY and lets the other streams finish. A stream that falls
-/// `PURSC_SEND_BUFFER` behind is reset alone instead of aborting the connection.
-async fn serve_io<I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(io: I, server: Rc<Server>) {
-    let (abort, done) = (Rc::new(Notify::new()), Rc::new(Notify::new()));
-    let mut builder = auto::Builder::new(LocalExec);
-    if let Some(d) = server.header_timeout {
-        builder.http1().timer(TokioTimer::new()).header_read_timeout(d);
+/// `PURSC_SEND_BUFFER` behind is reset alone instead of aborting the connection. An HTTP/2 connection whose first
+/// request has not begun within the header timeout is dropped, as hyper's HTTP/1 header timeout does for HTTP/1.
+async fn serve_io<I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(io: I, h2: bool, server: Rc<Server>) {
+    let (abort, done, started) = (Rc::new(Notify::new()), Rc::new(Notify::new()), Cell::new(false));
+    let svc = service_fn(|req| {
+        started.set(true);
+        request(server.clone(), abort.clone(), done.clone(), req)
+    });
+    let io = TokioIo::new(io);
+    if h2 {
+        let first = async {
+            if let Some(d) = server.header_timeout {
+                tokio::time::sleep(d).await;
+                if !started.get() { return }
+            }
+            std::future::pending().await
+        };
+        drive(http2::Builder::new(LocalExec).serve_connection(io, svc), |c| c.graceful_shutdown(), first, &server, &abort, &done).await;
+    } else {
+        let mut builder = http1::Builder::new();
+        if let Some(d) = server.header_timeout {
+            builder.timer(TokioTimer::new()).header_read_timeout(d);
+        }
+        drive(builder.serve_connection(io, svc).with_upgrades(), |c| c.graceful_shutdown(), std::future::pending::<()>(), &server, &abort, &done).await;
     }
-    let conn = builder.serve_connection_with_upgrades(TokioIo::new(io), service_fn(|req| request(server.clone(), abort.clone(), done.clone(), req)));
+    server.close_one();
+}
+
+/// Runs `conn` until it ends, `abort` or `stop` drops it, or a drain or `done` shuts it down gracefully.
+async fn drive<C: std::future::Future>(conn: C, shutdown: impl FnOnce(Pin<&mut C>), stop: impl std::future::Future, server: &Server, abort: &Notify, done: &Notify) {
     tokio::pin!(conn);
     tokio::select! {
         _ = &mut conn => {}
         _ = abort.notified() => {}
+        _ = stop => {}
         _ = async { tokio::select! { _ = server.drain.notified() => {}, _ = done.notified() => {} } } => {
-            conn.as_mut().graceful_shutdown();
+            shutdown(conn.as_mut());
             tokio::select! {
                 _ = &mut conn => {}
                 _ = abort.notified() => {}
             }
         }
     }
-    server.close_one();
+}
+
+/// The HTTP/2 connection preface that a prior-knowledge (h2c) client opens with.
+const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// Whether a plain-TCP client opens with the HTTP/2 preface, peeked so HTTP/1 reads the bytes as if untouched. A
+/// preface that arrives in pieces is peeked again a millisecond later.
+async fn h2c(s: &TcpStream) -> bool {
+    let mut buf = [0u8; 24];
+    loop {
+        match s.peek(&mut buf).await {
+            Ok(n) if n > 0 && buf[..n] == PREFACE[..n] => if n == PREFACE.len() { return true },
+            _ => return false,
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// `f`, cut off after `d` when there is one.
+async fn within<F: std::future::Future>(d: Option<Duration>, f: F) -> Option<F::Output> {
+    match d {
+        Some(d) => tokio::time::timeout(d, f).await.ok(),
+        None => Some(f.await),
+    }
 }
 
 async fn wait_sig(sig: &mut Option<tokio::signal::unix::Signal>) {
@@ -449,18 +495,19 @@ async fn accept(listener: StdListener, server: Rc<Server>, tls: Option<TlsAccept
                 let tls = tls.clone();
                 server.open.set(server.open.get() + 1);
                 spawn_local(async move {
-                    if let Some(acc) = tls {
-                        let hs = acc.accept(stream);
-                        let res = match server.header_timeout {
-                            Some(d) => match tokio::time::timeout(d, hs).await { Ok(r) => r, Err(_) => { server.close_one(); return } },
-                            None => hs.await,
-                        };
-                        match res {
-                            Ok(tls_stream) => serve_io(tls_stream, server).await,
-                            Err(_) => server.close_one(),
-                        }
-                    } else {
-                        serve_io(stream, server).await;
+                    let d = server.header_timeout;
+                    match tls {
+                        Some(acc) => match within(d, acc.accept(stream)).await {
+                            Some(Ok(s)) => {
+                                let h2 = s.get_ref().1.alpn_protocol() == Some(b"h2");
+                                serve_io(s, h2, server).await
+                            }
+                            _ => server.close_one(),
+                        },
+                        None => match within(d, h2c(&stream)).await {
+                            Some(h2) => serve_io(stream, h2, server).await,
+                            None => server.close_one(),
+                        },
                     }
                 });
             }
@@ -1061,25 +1108,25 @@ async fn do_fetch(method: String, url: String, headers: Vec<(String, String)>, b
     read(&addr, sender, res).await
 }
 
+/// The `https://` client: one agent, so its TLS setup and keep-alive connections are shared by every request.
+static TLS_AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| ureq::Agent::config_builder().http_status_as_error(false).build().into());
+
+fn send_tls(req: ureq::http::Request<impl ureq::AsSendBody>, timeout: Duration) -> Result<ureq::http::Response<ureq::Body>, String> {
+    TLS_AGENT.run(TLS_AGENT.configure_request(req).timeout_global(Some(timeout)).build()).map_err(|e| e.to_string())
+}
+
 async fn fetch_tls(method: String, url: String, headers: Vec<(String, String)>, body: Vec<u8>, timeout_ms: u64) -> Result<Fetched, String> {
-    let timeout = std::time::Duration::from_millis(timeout_ms);
+    let timeout = Duration::from_millis(timeout_ms);
     tokio::task::spawn_blocking(move || {
         use std::io::Read;
-        let cfg = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .build();
-        let agent: ureq::Agent = cfg.into();
         let mut builder = ureq::http::Request::builder().method(method.as_str()).uri(&url);
         for (k, v) in headers {
             builder = builder.header(k.as_str(), v.as_str());
         }
         let mut resp = if body.is_empty() && matches!(method.as_str(), "GET" | "HEAD" | "DELETE" | "OPTIONS") {
-            let req = builder.body(()).map_err(|e| e.to_string())?;
-            agent.run(req).map_err(|e| e.to_string())?
+            send_tls(builder.body(()).map_err(|e| e.to_string())?, timeout)?
         } else {
-            let req = builder.body(body).map_err(|e| e.to_string())?;
-            agent.run(req).map_err(|e| e.to_string())?
+            send_tls(builder.body(body).map_err(|e| e.to_string())?, timeout)?
         };
         let status = resp.status().as_u16();
         let out_headers: Vec<(String, String)> = resp

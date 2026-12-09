@@ -195,7 +195,7 @@ type Response = { status :: Int, headers :: Array { name :: String, value :: Str
 foreign import serve :: Int -> (Request -> Effect Response) -> Effect Unit
 ```
 
-`serve` is a foreign op. Each worker runs hyper's HTTP/1.1 and HTTP/2 server (hyper-util's `auto`, which tells them apart by the connection's first bytes) on its own single-threaded event loop. HTTP/2 streams are tasks spawned by `LocalExec` with `spawn_local`, so they stay on that thread too, on the program's own thread. Reference counts and the allocator aren't thread-safe, so PureScript values only ever exist on that thread of one process. A value may be held across an `await`, because Aff tasks run on that same thread.
+`serve` is a foreign op. Each worker runs hyper's HTTP/1.1 or HTTP/2 server on its own single-threaded event loop, chosen per connection by ALPN under TLS and, on plain TCP, by peeking for the HTTP/2 preface. HTTP/2 streams are tasks spawned by `LocalExec` with `spawn_local`, so they stay on that thread too, on the program's own thread. Reference counts and the allocator aren't thread-safe, so PureScript values only ever exist on that thread of one process. A value may be held across an `await`, because Aff tasks run on that same thread.
 
 `serveReply` is the same server for a handler that may answer later. The runtime passes the handler the request's
 `Reply`, an immediate id, and waits on a oneshot only when the answer comes after the handler has returned; an answer

@@ -81,7 +81,7 @@ Async handlers, `AsyncServer.purs` with `serveAff`, measured in the 2.4 session.
 
 The synchronous `serve` rows from that session are `/`, 50 at 67,767 req/s with one worker and 69,685 with four, and `/work`, 50 at 2,402 and 6,751. The Aff `/` costs 1.2 times the synchronous `/` in instructions (14.9k against 12.2k per request, callgrind). Pooled keep-alive connections are what make `/proxy` fast: at four workers it is 12 times the Node cluster on the same route.
 
-These HTTP numbers predate HTTP/2 (4.73), which put every connection through hyper's protocol detection.
+These HTTP numbers predate HTTP/2 (4.73). An A/B against the build just before it, on the same loaded machine, measured the same `/` throughput and CPU per request at 1 and 4 workers, and the same `/work` CPU per request once 4.85 stopped serving connections through hyper-util's `auto` builder.
 
 ## Reproducing
 

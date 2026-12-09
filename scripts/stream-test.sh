@@ -10,7 +10,7 @@ target/release/pursc examples/server/output/StreamServer/corefn.json -o examples
 target/release/pursc examples/server/output/UploadServer/corefn.json -o examples/server/bin/upload.checked --checked
 stats=examples/server/bin/stats-stream.txt
 out=examples/server/bin/stream-out
-PURSC_WORKERS=1 PURSC_MAX_REQUESTS=15 PURSC_SEND_BUFFER=262144 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/stream.checked 2> $stats &
+PURSC_WORKERS=1 PURSC_MAX_REQUESTS=15 PURSC_HEADER_TIMEOUT_MS=1000 PURSC_SEND_BUFFER=262144 PURSC_MAX_BODY=1048576 PURSC_STATS=1 examples/server/bin/stream.checked 2> $stats &
 pid=$!
 trap "kill $pid 2>/dev/null || true" EXIT
 for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2> /dev/null && break; sleep 0.1; done
@@ -43,6 +43,10 @@ upgrade /ws
 printf '\x81\x82\0\0\0\0hi\x81\x83\0\0\0\0bye' >&3
 read_all
 [ "$(tail -c 19 $out | od -An -tx1)" = "$(printf '\x81\x05hello\x81\x08echo: hi\x88\x00' | od -An -tx1)" ] || fail "/ws echo differs"
+
+exec 3<>/dev/tcp/127.0.0.1/8080
+read_all
+[ ! -e $out.timeout ] && [ "$(size)" = 0 ] || fail "a connection that never sends a request outlived PURSC_HEADER_TIMEOUT_MS"
 
 [ "$(curl -s --limit-rate 4M http://127.0.0.1:8080/download | wc -c | tr -d ' ')" = 16777216 ] || fail "/download was cut off"
 [ "$(curl -s http://127.0.0.1:8080/flood | wc -c | tr -d ' ')" -lt 67108864 ] || fail "/flood was not cut off"
