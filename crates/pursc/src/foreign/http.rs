@@ -19,6 +19,7 @@ pub const EXT: &[Foreign] = &[
     rt("Pursc.HTTP.onSocketDrain", "rt_ws_on_drain", 2),
     rt("Pursc.HTTP.Client.fetchTextFx", "rt_fetch_text", 3),
     rt("Pursc.HTTP.Client.fetchFx", "rt_fetch", 6),
+    rt("Pursc.HTTP.Client.fetchBytesFx", "rt_fetch_bytes", 6),
     rt("Pursc.HTTP.runAffFx", "rt_run_aff", 2),
     rt("Pursc.HTTP.Client.percentDecodeImpl", "rt_percent_decode", 3),
     rt("Pursc.HTTP.Client.percentEncode", "rt_percent_encode", 1),

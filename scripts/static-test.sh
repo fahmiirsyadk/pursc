@@ -9,6 +9,7 @@ cd examples/server
 $pursc check > /dev/null
 $pursc output/StaticServer/corefn.json -o bin/static
 $pursc output/StaticServer/corefn.json -o bin/static-embed --embed public
+$pursc output/FetchClient/corefn.json -o bin/fetch --checked
 check() { # binary cwd
   (cd "$2" && PURSC_WORKERS=1 exec "$1") &
   local pid=$! u=http://127.0.0.1:8080 tag
@@ -35,6 +36,11 @@ check() { # binary cwd
   [ "$(curl -s -o /dev/null -w '%{http_code}' -d x $u/api/greet/Bo)" = 400 ] || { echo "$1: bad body was not 400"; exit 1; }
   [ "$(curl -s $u/api/self)" = AdaAda ] || { echo "$1: call as a client"; exit 1; }
   [ "$(curl -s --path-as-is -o /dev/null -w '%{http_code}' $u/../src/StaticServer.purs)" = 404 ] || { echo "$1: left public/"; exit 1; }
+  python3 -c 'import socket, time; s = socket.socket(); s.bind(("127.0.0.1", 8099)); s.listen(); time.sleep(30)' & local mute=$!
+  sleep 0.3
+  [ "$(PURSC_STATS=1 bin/fetch 2> bin/stats-fetch.txt)" = "$(printf '200 70 [137,80,78,71,13,10,26,10]\ntimed out after 300.0 ms\n200')" ] || { echo "$1: fetchBytes or timeout"; exit 1; }
+  grep -q "live at exit=0 " bin/stats-fetch.txt || { cat bin/stats-fetch.txt; echo "$1: the client leaked"; exit 1; }
+  kill $mute
   kill $pid && wait $pid 2> /dev/null || true
   echo "ok: $1"
 }

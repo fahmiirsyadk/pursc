@@ -6,7 +6,7 @@
 //! servers, one per process, each with its own heap.
 use super::*;
 use futures_util::{SinkExt, StreamExt};
-use http_body_util::{BodyExt, Empty, Full};
+use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::upgrade::OnUpgrade;
 use hyper::client::conn::http1 as client;
@@ -933,12 +933,12 @@ extern "C-unwind" fn fetch_code(f: u64, _: u64) -> u64 {
         let (ok, err) = (Own::share(cap(f, 1)), Own::share(cap(f, 2)));
         let timeout_ms = env_u64("PURSC_FETCH_TIMEOUT_MS", 30_000);
         spawn(async move {
-            let res = match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), fetch_text(&url, timeout_ms)).await {
+            let res = match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), do_fetch("GET".into(), url, vec![], vec![], timeout_ms)).await {
                 Ok(r) => r,
                 Err(_) => Err("request timed out".to_string()),
             };
             let (k, text) = match res {
-                Ok(body) => (ok, body),
+                Ok((_, _, body)) => (ok, body),
                 Err(msg) => (err, msg.into_bytes()),
             };
             let s = Own(new_str(&[&text]));
@@ -962,7 +962,13 @@ pub unsafe extern "C-unwind" fn rt_fetch(
     ok: u64,
     err: u64,
 ) -> u64 {
-    effect(fetch_req_code, &[method, url, headers, body, ok, err])
+    effect(fetch_req_code, &[method, url, headers, body, ok, err, FALSE])
+}
+
+/// `fetchBytes`: `rt_fetch` with the response body as an `ArrayBuffer`, the bytes as they arrived.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_fetch_bytes(method: u64, url: u64, headers: u64, body: u64, ok: u64, err: u64) -> u64 {
+    effect(fetch_req_code, &[method, url, headers, body, ok, err, TRUE])
 }
 
 extern "C-unwind" fn cancel_fetch_code(f: u64, _: u64) -> u64 {
@@ -984,6 +990,7 @@ extern "C-unwind" fn fetch_req_code(f: u64, _: u64) -> u64 {
             .collect();
         let req_body = utf8(cap(f, 3)).to_vec();
         let (ok, err) = (Own::share(cap(f, 4)), Own::share(cap(f, 5)));
+        let bytes = cap(f, 6) == TRUE;
         let timeout_ms = env_u64("PURSC_FETCH_TIMEOUT_MS", 30_000);
         FETCH_NEXT_ID += 1;
         let cid = FETCH_NEXT_ID;
@@ -1003,7 +1010,7 @@ extern "C-unwind" fn fetch_req_code(f: u64, _: u64) -> u64 {
                     };
                     match res {
                         Ok((status, out_headers, out_body)) => {
-                            let resp = build_response(status, &out_headers, &out_body);
+                            let resp = build_response(status, &out_headers, &out_body, bytes);
                             dec(rt_apply(rt_apply(ok.into_raw(), resp), UNIT));
                         }
                         Err(msg) => {
@@ -1018,16 +1025,37 @@ extern "C-unwind" fn fetch_req_code(f: u64, _: u64) -> u64 {
     }
 }
 
-async fn do_fetch(
-    method: String,
-    url: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-    timeout_ms: u64,
-) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("only http:// and https:// URLs are supported".to_string());
+/// Status, headers and body of a fetched response.
+type Fetched = (u16, Vec<(String, String)>, Vec<u8>);
+
+/// Bodies past this are cut off, over either transport.
+const FETCH_MAX: usize = 64 * 1024 * 1024;
+
+/// One request of `fetch`, `fetchBytes` or `fetchText`: `http://` over the pooled keep-alive connections, on the
+/// loop; `https://` through ureq on a blocking thread.
+async fn do_fetch(method: String, url: String, headers: Vec<(String, String)>, body: Vec<u8>, timeout_ms: u64) -> Result<Fetched, String> {
+    if url.starts_with("https://") { return fetch_tls(method, url, headers, body, timeout_ms).await }
+    let (host, addr, path) = parse_http_url(&url)?;
+    let mut req = Request::builder().method(method.as_str()).uri(path);
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) { req = req.header(HOST, host) }
+    for (k, v) in headers { req = req.header(k, v) }
+    let mut req = req.body(Full::new(Bytes::from(body))).map_err(|e| e.to_string())?;
+    if let Some(mut sender) = idle(&addr) {
+        match sender.try_send_request(req).await {
+            Ok(res) => return read(&addr, sender, res).await,
+            Err(mut e) => match e.take_message() {
+                Some(unsent) => req = unsent,
+                None => return Err(e.into_error().to_string()),
+            },
+        }
     }
+    let mut sender = connect(&addr).await?;
+    sender.ready().await.map_err(|e| e.to_string())?;
+    let res = sender.send_request(req).await.map_err(|e| e.to_string())?;
+    read(&addr, sender, res).await
+}
+
+async fn fetch_tls(method: String, url: String, headers: Vec<(String, String)>, body: Vec<u8>, timeout_ms: u64) -> Result<Fetched, String> {
     let timeout = std::time::Duration::from_millis(timeout_ms);
     tokio::task::spawn_blocking(move || {
         use std::io::Read;
@@ -1054,14 +1082,15 @@ async fn do_fetch(
             .filter_map(|(k, v)| v.to_str().ok().map(|vs| (k.as_str().to_string(), vs.to_string())))
             .collect();
         let mut out_body = Vec::new();
-        resp.body_mut().as_reader().take(64 * 1024 * 1024).read_to_end(&mut out_body).map_err(|e| e.to_string())?;
+        resp.body_mut().as_reader().take(FETCH_MAX as u64 + 1).read_to_end(&mut out_body).map_err(|e| e.to_string())?;
+        if out_body.len() > FETCH_MAX { return Err("length limit exceeded".to_string()) }
         Ok((status, out_headers, out_body))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-unsafe fn build_response(status: u16, headers: &[(String, String)], body: &[u8]) -> u64 {
+unsafe fn build_response(status: u16, headers: &[(String, String)], body: &[u8], bytes: bool) -> u64 {
     let [l_body, l_status, l_headers, l_name, l_value] = [label::BODY, label::STATUS, label::HEADERS, label::NAME, label::VALUE];
     let arr = rt_alloc(ARR, 1 + headers.len() as u64);
     *arr.add(1) = headers.len() as u64;
@@ -1079,13 +1108,13 @@ unsafe fn build_response(status: u16, headers: &[(String, String)], body: &[u8])
     *res.add(3) = l_headers;
     *res.add(4) = arr as u64;
     *res.add(5) = l_body;
-    *res.add(6) = new_str(&[body]);
+    *res.add(6) = if bytes { crate::buffer::new_buf(&[body]) } else { new_str(&[body]) };
     res as u64
 }
 
-type Sender = client::SendRequest<Empty<Bytes>>;
+type Sender = client::SendRequest<Full<Bytes>>;
 
-/// Keep-alive connections of this process's `fetchText`, by address. Idle ones only: a connection in use is taken out.
+/// Keep-alive `http://` connections of this process's client, by address. Idle ones only: a connection in use is taken out.
 static mut POOL: BTreeMap<String, Vec<Sender>> = BTreeMap::new();
 /// Set once this worker has answered its last request: its pool is closed, so its connections to peers can close.
 static mut DRAINING: bool = false;
@@ -1125,31 +1154,6 @@ fn parse_http_url(url: &str) -> Result<(String, String, String), String> {
 }
 
 /// GET of an `http://` or `https://` URL. `http://` connections are pooled and reused; `https://` uses rustls via ureq.
-async fn fetch_text(url: &str, timeout_ms: u64) -> Result<Vec<u8>, String> {
-    if url.starts_with("https://") {
-        let url = url.to_string();
-        let timeout = std::time::Duration::from_millis(timeout_ms);
-        return tokio::task::spawn_blocking(move || {
-            use std::io::Read;
-            let cfg = ureq::Agent::config_builder().timeout_global(Some(timeout)).build();
-            let agent: ureq::Agent = cfg.into();
-            let mut body = agent.get(&url).call().map_err(|e| e.to_string())?.into_body();
-            let mut out = Vec::new();
-            body.as_reader().take(64 * 1024 * 1024).read_to_end(&mut out).map_err(|e| e.to_string())?;
-            Ok(out)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-    let (host, addr, path) = parse_http_url(url)?;
-    if let Some(mut sender) = idle(&addr) {
-        if let Ok(res) = get(&mut sender, &host, &path).await { return body(&addr, sender, res).await }
-    }
-    let mut sender = connect(&addr).await?;
-    let res = get(&mut sender, &host, &path).await?;
-    body(&addr, sender, res).await
-}
-
 async fn connect(addr: &str) -> Result<Sender, String> {
     let stream = TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
     let _ = stream.set_nodelay(true);
@@ -1158,16 +1162,12 @@ async fn connect(addr: &str) -> Result<Sender, String> {
     Ok(sender)
 }
 
-async fn get(sender: &mut Sender, host: &str, path: &str) -> Result<Response<Incoming>, String> {
-    let req = Request::get(path).header(HOST, host).body(Empty::<Bytes>::new()).map_err(|e| e.to_string())?;
-    sender.ready().await.map_err(|e| e.to_string())?;
-    sender.send_request(req).await.map_err(|e| e.to_string())
-}
-
-async fn body(addr: &str, sender: Sender, res: Response<Incoming>) -> Result<Vec<u8>, String> {
-    let body = res.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
+async fn read(addr: &str, sender: Sender, res: Response<Incoming>) -> Result<Fetched, String> {
+    let status = res.status().as_u16();
+    let headers = res.headers().iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string()))).collect();
+    let body = http_body_util::Limited::new(res.into_body(), FETCH_MAX).collect().await.map_err(|e| e.to_string())?.to_bytes();
     release(addr, sender);
-    Ok(body.to_vec())
+    Ok((status, headers, body.to_vec()))
 }
 
 #[cfg(test)]

@@ -7,6 +7,14 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.76: `fetchBytes`, `timeout`, and one pooled client
+
+- **`fetchBytes` (`Pursc.HTTP.Client`):** `fetch` with `body :: ArrayBuffer`. That type rather than a Node buffer keeps the module usable in the browser, and natively an `ArrayBuffer` is the same cell as a buffer. `rt_fetch_bytes` is `rt_fetch` with a flag that builds the body with `new_buf`; on Node it is `r.arrayBuffer()`.
+- **`timeout :: Milliseconds -> Aff a -> Aff a`:** forks the work and a timer, and kills the loser, which runs `fetch`'s canceler. It is an `Aff` combinator, not a new request field, so it bounds any async work.
+- **One client natively:** `fetch` built a ureq agent and a blocking thread per call, so it never reused a connection, while `fetchText` kept its own pooled hyper path for `http://` and a second ureq copy for `https://`. Now all three go through `do_fetch`: `http://` on the pool, `https://` through ureq (`fetch_tls`). 1000 sequential local `fetch` GETs went from 0.84 s and 19 MB RSS to 0.18 s and 11 MB, level with `fetchText`. A reused connection is retried only when hyper returns the request unsent, so a POST is never sent twice. Response bodies over 64 MiB now fail on both transports; ureq used to cut them off silently.
+- **Fixed on the way:** native `fetchText` of an `https://` URL failed on an error status, because ureq's `http_status_as_error` was left on there, against its documentation and its `http://` path. `docs/ARCHITECTURE.md` said `fetchText` was `http://` only.
+- **`FetchClient` (`examples/server`), in `scripts/static-test.sh`:** `fetchBytes` of a PNG compared byte for byte, and `timeout` against a listener that never answers, with 0 leaked cells. The same program on Node prints the same output. Node keeps running about 10 s after an aborted connect, which is Node's own fetch and not this code.
+
 ## 4.75: `Pursc.HTTP.Multipart`
 
 - **A streaming form parser over `readChunk`:** `boundary req`, `multipart b body`, `nextPart` (headers: `name`, `filename`, `contentType`, `headers`), `readPart` (the part's data, chunk by chunk) and `partBody`. It is PureScript, so Node and native run the same parser; the one foreign function is `indexOf`, a byte search (`Buffer.indexOf` on Node, `rt_buffer_index_of` in buffer.rs natively, with a unit test).

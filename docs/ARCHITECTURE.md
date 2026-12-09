@@ -217,9 +217,11 @@ client, so a client that stops reading costs bounded memory. A producer that sen
 with `onDrain` (`onSocketDrain` for a WebSocket), whose callback runs on a later loop turn once the outbox has emptied into the connection. Incoming
 WebSocket messages and frames are capped at `PURSC_MAX_BODY`.
 
-`fetchText` is a GET of an `http://` URL on the same loop, over keep-alive connections pooled per worker: at most 8
-idle connections per address, TCP_NODELAY, and one retry on a new connection when a reused one fails before it
-answers. The pool is created on first use, after the fork. When the worker answers its last request
+`fetch`, `fetchBytes` and `fetchText` share one client (`do_fetch`). An `http://` request runs on the same loop, over
+keep-alive connections pooled per worker: at most 8 idle connections per address, TCP_NODELAY, and a retry on a new
+connection only when hyper hands the request back unsent from a reused one (`try_send_request`), so a POST is never
+sent twice. An `https://` request goes through ureq on a blocking thread, without a pool. Either way the body is capped
+at 64 MiB and `PURSC_FETCH_TIMEOUT_MS` bounds the request. The pool is created on first use, after the fork. When the worker answers its last request
 (`PURSC_MAX_REQUESTS`), the pool closes, so an idle connection to a peer cannot keep a worker that is waiting to exit alive.
 
 For each request, the runtime:

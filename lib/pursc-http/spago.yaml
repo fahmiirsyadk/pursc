@@ -3,7 +3,9 @@ package:
   dependencies:
     - aff
     - argonaut-core
+    - arraybuffer-types
     - arrays
+    - datetime
     - effect
     - either
     - exceptions

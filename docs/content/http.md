@@ -80,6 +80,17 @@ case parse "https://user:pw@example.com:8443/a?b=c#d" of
 
 `eventStream` sends server-sent events, and `acceptWebSocket` upgrades a request to a WebSocket. Streamed bodies and WebSockets apply backpressure, so a slow reader slows the producer instead of filling memory.
 
+## A client
+
+`Pursc.HTTP.Client` works in native programs, on Node and in the browser:
+
+- **`fetch req`** sends `{ method, url, headers, body }` and gives `{ status, headers, body }`. An error status is still a response; only a network failure fails the `Aff`.
+- **`fetchBytes req`** gives the body as an `ArrayBuffer`, for an image or an archive. `Node.Buffer.Immutable.fromArrayBuffer` turns it into a buffer.
+- **`fetchText url`** is a GET that returns the body.
+- **`timeout (Milliseconds 2000.0) (fetch req)`** fails with `timed out after 2000.0 ms`, and cancels the request. It works on any `Aff`. Natively, `PURSC_FETCH_TIMEOUT_MS` (30 s by default) still bounds every request, so raise it for a longer timeout.
+
+Natively, `http://` requests reuse pooled keep-alive connections, and `https://` requests go through rustls.
+
 ## Uploads
 
 `serve` and `serveReply` read a request's whole body, up to `PURSC_MAX_BODY`, before the handler runs. `serveBody` calls the handler as soon as the headers arrive and hands it the body unread, for an upload of any size:
