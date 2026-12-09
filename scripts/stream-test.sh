@@ -36,7 +36,7 @@ events=$(curl -s http://127.0.0.1:8080/events)
 [ "$(curl -s http://127.0.0.1:8080/chunks)" = abc ] || fail "/chunks differs"
 [ "$(curl -s http://127.0.0.1:8080/users/7)" = "user 7" ] || fail "/users/7 differs"
 [ "$(curl -s http://127.0.0.1:8080/users/x)" = "Hello, World!" ] || fail "/users/x did not fall back"
-big=$(head -c 2097152 /dev/zero | curl -s -o /dev/null -w '%{http_code}' --data-binary @- http://127.0.0.1:8080/users/7)
+big=$(head -c 2097152 /dev/zero | curl -s -o /dev/null -w '%{http_code}' --data-binary @- http://127.0.0.1:8080/users/7) || true
 [ "$big" = 413 ] || fail "a body over PURSC_MAX_BODY got $big, not 413"
 
 upgrade /ws
