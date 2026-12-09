@@ -72,7 +72,7 @@
           {
             "icon": "scale",
             "label": "Benchmarks",
-            "url": "https://github.com/fahmiirsyadk/pursc/blob/main/docs/BENCHMARKS.md"
+            "url": "./docs/benchmarks"
           },
           {
             "icon": "code",

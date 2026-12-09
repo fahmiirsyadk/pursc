@@ -46,5 +46,11 @@
     "icon": "layers",
     "title": "Node and packages",
     "summary": "Which Node.* modules and registry packages run natively, and where they are partial."
+  },
+  {
+    "slug": "benchmarks",
+    "icon": "scale",
+    "title": "Benchmarks",
+    "summary": "Compute, CLI and HTTP measured against Rust, Go, Haskell and Node."
   }
 ]

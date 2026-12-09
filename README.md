@@ -142,7 +142,7 @@ main = withDB ":memory:" \db -> do
 | Go (`net/http`) | 61,178 req/s | 4.16 ms | 623 req/s | 347.72 ms | 13–14 MB | 5.7 MB |
 | Node.js (`cluster`) | 39,414 req/s | 12.41 ms | 1,277 req/s | 221.66 ms | 219–448 MB | — |
 
-See [Benchmarks](docs/BENCHMARKS.md) for compute, CLI, and async HTTP comparisons against Rust, Go, Haskell, and Node.js.
+See [Benchmarks](docs/content/benchmarks.md) for compute, CLI, and async HTTP comparisons against Rust, Go, Haskell, and Node.js.
 
 ## Browser Apps
 
@@ -230,7 +230,7 @@ uint64_t ps_c_add(uint64_t a, uint64_t b) {
 
 ## Docs
 
-- [Benchmarks](docs/BENCHMARKS.md) — compute, CLI, and async HTTP results
+- [Benchmarks](docs/content/benchmarks.md) — compute, CLI, and async HTTP results
 - [Toolchain](docs/TOOLCHAIN.md) — package sets, `pursc.lock`, and distribution
 - [Architecture](docs/ARCHITECTURE.md) — compiler pipeline and runtime internals
 - [Website](docs/) — the pursc introduction and documentation, a browser app built and served with pursc itself

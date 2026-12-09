@@ -1,12 +1,10 @@
-# Benchmarks
+Every number here was measured on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM; Node.js v24.22.0, Clang 22.1.8). Because the machine is shared and load varies, wall times are approximate. Performance work is judged by callgrind instruction counts, which are recorded per milestone in [CHANGELOG.md](https://github.com/fahmiirsyadk/pursc/blob/main/CHANGELOG.md). Node runs the `purs` JavaScript output of the same program. Each section names the pursc version it was measured at, and the scripts that reproduce it are at the end of the page.
 
-Every number here was measured on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM; Node.js v24.22.0, Clang 22.1.8). Because the machine is shared and load varies, wall times are approximate. Performance work is judged by callgrind instruction counts, which are recorded per milestone in [CHANGELOG.md](../CHANGELOG.md). Node runs the `purs` JavaScript output of the same program.
-
-## Cross-Language Comparison
+## Against other languages
 
 Measured against **Rust 1.97.1** (`-C opt-level=3` / `hyper` + `tokio`), **Go 1.27.3**, **Haskell GHC 9.10.3** (`-O2`), and **Node.js v24.22.0**.
 
-### Compute & CLI (`scripts/compare-bench.sh`)
+### Compute and CLI (4.59)
 
 Five workloads covering persistent functional data structures (`RBTree`, `RBTreeCk` with shared snapshots), symbolic AST rewriting (`Deriv`, `CFold`), and a real file-reading CLI (`LogStats` parsing 200,000 log lines via `Pursc.IO` + `Data.Map`). Each entry is the median wall time and peak RSS of 3 runs; all outputs match byte-for-byte (`ok`) and exit with `0` leaked cells under `--checked`.
 
@@ -18,7 +16,7 @@ Five workloads covering persistent functional data structures (`RBTree`, `RBTree
 | `CFold` | 0.24 (46) | 0.33 (66) | 0.35 (97) | **0.15** (11) | 0.88 (268) | 3.7x | ok | none |
 | `LogStats` | 0.16 (35) | **0.10** (9) | 0.12 (24) | 0.25 (35) | 0.88 (120) | 5.5x | ok | none |
 
-### HTTP Server (`scripts/compare-http.sh`)
+### HTTP server (4.46)
 
 4 workers/threads pinned to cores `0–3`; `wrk -t2 -c50 -d10s --latency` on cores `6–7`. All four servers implement the exact same `/` (`Hello, World!`) and `/work` (persistent 2,000-node BST per request) routes. Binary sizes: `pursc` **1.4 MB**, Rust (`hyper`/`tokio`) **0.9 MB**, Go (`net/http`) **5.7 MB**.
 
@@ -33,20 +31,11 @@ Five workloads covering persistent functional data structures (`RBTree`, `RBTree
 | Node.js (4 workers) | `/work` | 1,276.88 | 34.91ms | 221.66ms | 448 MB | 650 MB | none |
 | Go (`net/http`) | `/work` | 623.19 | 76.42ms | 347.72ms | 14 MB | 17 MB | none |
 
-Reproduce both tables from the repo root:
-
-```bash
-bash scripts/compare-bench.sh
-bash scripts/compare-http.sh
-```
-
-## Compute (Dev vs LLVM vs Node)
+## Default build against `--release` (4.33)
 
 `scripts/bench-suite.sh` (pass `--llvm` for the LLVM backend) builds the eight programs in `examples/bench`, runs each 3 times on `pursc` and on Node, reports the median wall time and peak RSS, diffs the outputs and checks that a `--checked` build leaks no cells.
 
-### Current Compute Snapshot (Milestone 4.33, median of 3 runs)
-
-Measured with `--llvm` (`clang -O3`), Cranelift default, `mimalloc`, and `trim_heaps`: all 8 programs match Node output and exit with `0` live cells under `--checked`.
+The default build uses Cranelift and `--release` uses LLVM (`clang -O3`). All 8 programs match Node output and exit with `0` live cells under `--checked`.
 
 | program | Cranelift s | Cranelift MB | LLVM s | LLVM MB | Node s | Node MB | output | leaks |
 |---|---:|---:|---:|---:|---:|---:|:---:|:---:|
@@ -59,7 +48,7 @@ Measured with `--llvm` (`clang -O3`), Cranelift default, `mimalloc`, and `trim_h
 | NumBench | 0.11 | 7 | 0.05 | 6 | 0.26 | 56 | ok | none |
 | EffBench | 0.02 | 7 | 0.01 | 7 | 1.36 | 60 | ok | none |
 
-## HTTP
+## Workers and memory (2.3 and 2.4)
 
 The HTTP server is one `Server.purs` program. Each server is pinned to cores 0–3 and wrk runs `-t2` on cores 6–7, 15 s per run. "pursc, 4 workers" is `PURSC_WORKERS=4`. "Node, 4 workers" is the same program through `node:cluster`, and node-es is purust's reference server.
 
@@ -90,21 +79,16 @@ Async handlers, `AsyncServer.purs` with `serveAff`, measured in the 2.4 session.
 | `/sleep`, 200 | 14,188 req/s, p99 18 ms | 16,897 req/s, p99 13 ms | 15,917 req/s, p99 21 ms | 16,700 req/s, p99 58 ms |
 | `/proxy`, 50 | 11,863 req/s, p99 6.8 ms | 38,475 req/s, p99 5.7 ms | 3,387 req/s, p99 168 ms | 3,151 req/s, p99 134 ms |
 
-The synchronous `serve` rows from that session are `/`, 50 at 67,767 req/s with one worker and 69,685 with four, and `/work`, 50 at 2,402 and 6,751. The Aff `/` is 6% behind the synchronous `/` at one worker, and its instruction count is 1.2 times the synchronous one (14.9k against 12.2k per request, callgrind). The 2.3 table's 10,943 req/s for this route does not reproduce here: the 2.3 build measured 54k to 63k req/s in spot checks this session with the same wrk settings, so the earlier gap was not the current Aff cost. Pooling is what moved `/proxy`: at four workers it went from 15.5k req/s (a connection per fetch, A/B in this session) to 31.9k in the A/B run and 38.5k in the table, which is 12 times the Node cluster on the same route.
+The synchronous `serve` rows from that session are `/`, 50 at 67,767 req/s with one worker and 69,685 with four, and `/work`, 50 at 2,402 and 6,751. The Aff `/` costs 1.2 times the synchronous `/` in instructions (14.9k against 12.2k per request, callgrind). Pooled keep-alive connections are what make `/proxy` fast: at four workers it is 12 times the Node cluster on the same route.
 
-### Keep-Alive HTTP Snapshot (Milestone 4.30, `--llvm`, `mimalloc`, 50 conns, 5 s)
-
-| Route | 1 worker | 4 workers | errors |
-|---|---|---|---|
-| `Server` `/` | `55,720 req/s`, p50 `823 us`, p99 `2.09 ms` | `116,132 req/s`, p50 `339 us`, p99 `2.34 ms` | 0 |
-| `Server` `/work` | — | `14,370 req/s`, p50 `2.89 ms`, p99 `6.07 ms` | 0 |
-| `AsyncServer` `/` | — | `113,823 req/s`, p50 `318 us`, p99 `2.37 ms` | 0 |
-| `AsyncServer` `/sleep` (10 ms) | — | `4,264 req/s`, p50 `11.79 ms`, p99 `12.67 ms` | 0 |
+These HTTP numbers predate HTTP/2 (4.73), which put every connection through hyper's protocol detection.
 
 ## Reproducing
 
 ```bash
-scripts/bench-suite.sh [--llvm]  # compute programs
+scripts/compare-bench.sh         # compute and CLI against Rust, Go, Haskell and Node
+scripts/compare-http.sh          # HTTP against Rust, Go and Node (needs wrk)
+scripts/bench-suite.sh [--llvm]  # compute programs, default build or --release
 scripts/server-test.sh           # correctness of the sync and async servers at 1 and 4 workers
 scripts/load-bench.sh            # the wrk tables above; set NODE_ES for the node-es column
 ```

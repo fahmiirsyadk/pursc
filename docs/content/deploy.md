@@ -28,4 +28,4 @@ pursc build --release --embed dist
 
 ## Benchmark
 
-In the README benchmark (4 workers, `wrk -t2 -c50 -d10s`, Intel i3-1315U), `GET /` ran at 69,939 req/s with a 1.78 ms p99 and a 1.4 MB binary. Full results are in `docs/BENCHMARKS.md` in the repository.
+In the README benchmark (4 workers, `wrk -t2 -c50 -d10s`, Intel i3-1315U), `GET /` ran at 69,939 req/s with a 1.78 ms p99 and a 1.4 MB binary. The full results are on the Benchmarks page.
