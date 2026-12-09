@@ -18,6 +18,7 @@ mod pg;
 mod sqlite;
 mod stream;
 mod sys;
+mod timer;
 mod url;
 
 #[allow(dead_code)]

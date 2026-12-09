@@ -13,6 +13,7 @@
     "exceptions",
     "foldable-traversable",
     "foreign-object",
+    "js-timers",
     "lists",
     "maybe",
     "node-buffer",
@@ -143,6 +144,10 @@
     "js-date": {
       "version": "8.0.0",
       "sha256": "0cd42ba78c5873ca3cd23b71a3468e9147971a2ea1d1789d924d9943c6389796"
+    },
+    "js-timers": {
+      "version": "6.1.0",
+      "sha256": "99810be338c53b3ac37950a747d1e0de9719681662941eb33c6699e1fcd19b38"
     },
     "lazy": {
       "version": "6.0.0",

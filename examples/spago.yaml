@@ -33,6 +33,7 @@ package:
     - foldable-traversable
     - parallel
     - partial
+    - js-timers
 workspace:
   packageSet:
     registry: 77.10.1
