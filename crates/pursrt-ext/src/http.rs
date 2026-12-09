@@ -277,8 +277,9 @@ extern "C-unwind" fn serve_body_code(f: u64, _: u64) -> u64 {
 /// Serves on 127.0.0.1 until this worker has answered `PURSC_MAX_REQUESTS` requests (forever when unset), and no
 /// connection of it is still open.
 ///
-/// With N workers, all N listeners are bound with SO_REUSEPORT before the first fork, so the port never closes
-/// and the kernel spreads new connections over the live listeners by hash. Forking is safe here because the
+/// With N workers on Linux, all N listeners are bound with SO_REUSEPORT before the first fork, so the port never
+/// closes and the kernel spreads new connections over the live listeners by hash. Elsewhere SO_REUSEPORT does not
+/// balance, so one listener is bound and every worker accepts on its own copy of it. Forking is safe here because the
 /// program thread is the only thread that allocates or prints, and the main thread only waits in join, so no
 /// lock is held by a thread the child lacks. The event loop must not exist yet, since its epoll instance would be
 /// shared with the children. Each child keeps its own listener, serves, reports its stats and exits, so it never
@@ -292,7 +293,8 @@ unsafe fn serve(f: u64, mode: Mode) {
         eprintln!("[pursc] start async work after serve, not before: workers fork from the program's thread");
         std::process::exit(1)
     }
-    let mut listeners = match (0..n).map(|_| listener(host, port, n > 1)).collect::<io::Result<Vec<_>>>() {
+    let reuseport = n > 1 && cfg!(target_os = "linux");
+    let mut listeners = match (0..if reuseport { n } else { 1 }).map(|_| listener(host, port, reuseport)).collect::<io::Result<Vec<_>>>() {
         Ok(l) => l,
         Err(e) => crate::throw(&format!("serve: cannot listen on {host}:{port}: {e}")),
     };
@@ -306,7 +308,7 @@ unsafe fn serve(f: u64, mode: Mode) {
             pid => KIDS[i - 1].store(pid, Ordering::SeqCst),
         }
     }
-    let mine = listeners.swap_remove(me);
+    let mine = listeners.swap_remove(if reuseport { me } else { 0 });
     listeners.clear();
     if me > 0 { become_worker(parent) }
     if n > 1 { rt_trace_after_fork(me as u64); }
@@ -331,16 +333,14 @@ unsafe fn serve(f: u64, mode: Mode) {
     if let Some(w) = watcher { let _ = w.join(); }
 }
 
-/// Workers to run: `PURSC_WORKERS`, else one per core, within 1..=MAX_WORKERS. Only Linux forks: elsewhere the
-/// server stays a single process.
+/// Workers to run: `PURSC_WORKERS`, else one per core, within 1..=MAX_WORKERS.
 fn workers() -> usize {
-    if !cfg!(target_os = "linux") { return 1 }
     let cores = thread::available_parallelism().map_or(1, |n| n.get());
     std::env::var("PURSC_WORKERS").ok().and_then(|n| n.parse().ok()).unwrap_or(cores).clamp(1, MAX_WORKERS)
 }
 
-/// A listener on `host:port`. SO_REUSEPORT is set only with several workers, so a single server still refuses
-/// to share its port with another process.
+/// A listener on `host:port`. SO_REUSEPORT is set only for Linux workers, so a server still refuses to share its
+/// port with another process.
 fn listener(host: std::net::IpAddr, port: u16, reuseport: bool) -> io::Result<StdListener> {
     let domain = if host.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
     let s = Socket::new(domain, Type::STREAM, None)?;
@@ -353,10 +353,16 @@ fn listener(host: std::net::IpAddr, port: u16, reuseport: bool) -> io::Result<St
 }
 
 /// First step in a forked worker: it dies with the parent's thread, and it counts its own cells from here on.
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+/// Without PR_SET_PDEATHSIG, a thread checks every second that the parent is still there.
 unsafe fn become_worker(parent: i32) {
     #[cfg(target_os = "linux")]
-    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) != 0 || libc::getppid() != parent { std::process::exit(1) }
+    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) != 0 { std::process::exit(1) }
+    #[cfg(not(target_os = "linux"))]
+    thread::spawn(move || {
+        while libc::getppid() == parent { thread::sleep(Duration::from_secs(1)) }
+        libc::kill(libc::getpid(), libc::SIGTERM);
+    });
+    if libc::getppid() != parent { std::process::exit(1) }
     rt_stats_from_here();
 }
 
