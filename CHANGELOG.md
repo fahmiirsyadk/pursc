@@ -7,6 +7,12 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.88: worker 0 is the hub
+
+- **Root cause:** a remote `call` cost 31 µs of CPU over a plain request at 4 workers (64 against 33 µs). strace showed the frames already batched (0.5 frame writes per request), so the cost was the hops: worker → hub thread → worker 0 → hub thread → worker, four cross-thread wakeups, although the hub thread lives in worker 0's own process.
+- **Fix (`workers.rs`):** each worker's socket now goes straight to worker 0, whose event loop answers calls in place and forwards publishes. The hub thread, its second tokio runtime and the frame's `peer` field are gone.
+- **Effect:** a remote call costs 55–57 µs per request instead of 63–67 (its overhead over `/` drops from about 31 to 24 µs), and throughput rises up to 19%. Publish and `/` are unchanged, and the binary is 49 KB smaller. A local call (one worker) costs about 8 µs over `/`, nearly all of it Aff and the two JSON round trips.
+
 ## 4.87: messages between workers (`Pursc.HTTP.Workers`)
 
 - **Need:** with `PURSC_WORKERS` > 1 each worker is a process with its own heap, so a counter, a rate limit or a chat broadcast kept in memory was per worker. Making the heap shared would cost an atomic per reference-count change in every program, so workers share by message instead, as Erlang processes do.

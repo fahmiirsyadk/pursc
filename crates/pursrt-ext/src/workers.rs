@@ -1,14 +1,13 @@
-//! `Pursc.HTTP.Workers`: messages between the workers of a server. With N > 1 workers, each worker holds one end of
-//! a socket pair whose other end is the hub, a thread of the parent that only forwards frames: a publish goes to
-//! every other worker, a call to worker 0, which owns the services, and a reply back to the caller. No PureScript
-//! value crosses a process: a frame carries the encoded string, and the receiver builds its own. With one worker,
-//! or before `serve`, there is no hub, and everything stays in the process.
+//! `Pursc.HTTP.Workers`: messages between the workers of a server. With N > 1 workers, every other worker holds one
+//! end of a socket pair whose other end is in worker 0, the parent, whose event loop is the hub: it answers the calls
+//! to its services itself, and forwards a publish it receives to the other workers. A call is one round trip and a
+//! publish two hops. No PureScript value crosses a process: a frame carries the encoded string, and the receiver
+//! builds its own. With one worker, or before `serve`, there are no sockets, and everything stays in the process.
 //!
-//! A frame is `[len u32][kind u8][peer u16][body]`, where `len` counts what follows it. A name in a body is
-//! prefixed with its u32 length. `peer` is the caller of a CALL as the hub forwards it, and the worker a REPLY goes to.
+//! A frame is `[len u32][kind u8][body]`, where `len` counts what follows it. A name in a body is prefixed with its
+//! u32 length.
 use super::*;
 use crate::http::run_callback;
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream as StdUnix;
 use std::rc::Rc;
@@ -16,11 +15,13 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 const PUB: u8 = 0;
 const CALL: u8 = 1;
 const REPLY: u8 = 2;
+
+type Frame = Rc<Vec<u8>>;
 
 static mut SUBS: BTreeMap<Vec<u8>, Vec<(i64, Own)>> = BTreeMap::new();
 static mut SERVICES: BTreeMap<Vec<u8>, Own> = BTreeMap::new();
@@ -28,25 +29,24 @@ static mut SERVICES: BTreeMap<Vec<u8>, Own> = BTreeMap::new();
 static mut LEADERS: Vec<Own> = Vec::new();
 /// The `err` and `ok` callbacks of the calls sent to worker 0, by call id.
 static mut PENDING: BTreeMap<u64, (Own, Own)> = BTreeMap::new();
-static mut HUB: Option<UnboundedSender<Vec<u8>>> = None;
-static mut STOP: Option<oneshot::Sender<()>> = None;
+/// The writers to the other end of each link: every other worker in worker 0, worker 0 in the others.
+static mut PEERS: Vec<Option<UnboundedSender<Frame>>> = Vec::new();
+/// Dropped when the parent's server stops, which ends its readers.
+static mut STOP: Option<watch::Sender<()>> = None;
 static mut NEXT: i64 = 0;
 /// This process's worker index, once it serves.
 static mut ME: Option<usize> = None;
 
-fn frame(kind: u8, peer: u16, parts: &[&[u8]]) -> Vec<u8> {
-    let len = 3 + parts.iter().map(|p| p.len()).sum::<usize>();
+fn frame(kind: u8, parts: &[&[u8]]) -> Frame {
+    let len = 1 + parts.iter().map(|p| p.len()).sum::<usize>();
     let mut f = Vec::with_capacity(4 + len);
     f.extend_from_slice(&(len as u32).to_le_bytes());
     f.push(kind);
-    f.extend_from_slice(&peer.to_le_bytes());
     for p in parts { f.extend_from_slice(p) }
-    f
+    Rc::new(f)
 }
 
 fn u32_at(b: &[u8]) -> usize { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize }
-
-fn peer(f: &[u8]) -> usize { u16::from_le_bytes([f[5], f[6]]) as usize }
 
 /// A length-prefixed name and the rest of the body.
 fn named(b: &[u8]) -> (&[u8], &[u8]) {
@@ -64,135 +64,92 @@ async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> Option<Vec<u8>> {
 }
 
 /// Writes the queued frames, all that are waiting in one write.
-async fn write_frames<T: AsRef<[u8]>>(mut w: OwnedWriteHalf, mut rx: UnboundedReceiver<T>) {
+async fn write_frames(mut w: OwnedWriteHalf, mut rx: UnboundedReceiver<Frame>) {
     let mut buf = Vec::new();
     while let Some(f) = rx.recv().await {
         buf.clear();
-        buf.extend_from_slice(f.as_ref());
-        while let Ok(g) = rx.try_recv() { buf.extend_from_slice(g.as_ref()) }
+        buf.extend_from_slice(&f);
+        while let Ok(g) = rx.try_recv() { buf.extend_from_slice(&g) }
         if w.write_all(&buf).await.is_err() { break }
     }
 }
 
-fn split(end: StdUnix) -> Option<(BufReader<tokio::net::unix::OwnedReadHalf>, OwnedWriteHalf)> {
-    end.set_nonblocking(true).ok()?;
-    let (r, w) = UnixStream::from_std(end).ok()?.into_split();
-    Some((BufReader::new(r), w))
-}
-
-/// The socket pairs of `n` workers, none for one: the hub's end and the worker's end of each. Made before the fork.
+/// The socket pairs between worker 0 and each other worker, none for one worker. Made before the fork.
 pub(crate) fn links(n: usize) -> Vec<(StdUnix, StdUnix)> {
-    if n < 2 { return vec![] }
-    (0..n).map(|_| StdUnix::pair().unwrap_or_else(|e| throw(&format!("serve: {e}")))).collect()
+    (1..n).map(|_| StdUnix::pair().unwrap_or_else(|e| throw(&format!("serve: {e}")))).collect()
 }
 
-/// After the fork: worker `me`'s own end. The parent also starts the hub on the hub's ends; every other end closes.
-pub(crate) fn link(me: usize, links: Vec<(StdUnix, StdUnix)>) -> Option<StdUnix> {
-    let mut mine = None;
-    let mut hub = vec![];
-    for (i, (h, w)) in links.into_iter().enumerate() {
-        if i == me { mine = Some(w) }
-        if me == 0 { hub.push(h) }
-    }
-    if !hub.is_empty() { std::thread::spawn(move || run_hub(hub)); }
-    mine
+/// After the fork, worker `me`'s ends: all the first ends in worker 0, its own pair's second end in another
+/// worker. Every other end closes.
+pub(crate) fn link(me: usize, links: Vec<(StdUnix, StdUnix)>) -> Vec<StdUnix> {
+    links.into_iter().enumerate().filter_map(|(i, (a, b))| if me == 0 { Some(a) } else if i + 1 == me { Some(b) } else { None }).collect()
 }
 
-type Outs = Rc<RefCell<Vec<Option<UnboundedSender<Rc<[u8]>>>>>>;
-
-/// Forwards frames between the workers until every worker is gone.
-fn run_hub(ends: Vec<StdUnix>) {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_io().build() else { return };
-    let _rt = rt.enter();
-    let local = tokio::task::LocalSet::new();
-    let outs: Outs = Rc::new(RefCell::new(vec![]));
-    for (i, end) in ends.into_iter().enumerate() {
-        let Some((r, w)) = split(end) else { return };
-        let (tx, rx) = unbounded_channel();
-        outs.borrow_mut().push(Some(tx));
-        local.spawn_local(write_frames(w, rx));
-        local.spawn_local(route(i, r, outs.clone()));
-    }
-    rt.block_on(local);
-}
-
-async fn route(me: usize, mut r: impl AsyncRead + Unpin, outs: Outs) {
-    let send = |to: usize, f: Rc<[u8]>| outs.borrow().get(to).and_then(|o| o.as_ref()).is_some_and(|o| o.send(f).is_ok());
-    while let Some(mut f) = read_frame(&mut r).await {
-        match f[4] {
-            PUB => {
-                let f: Rc<[u8]> = f.into();
-                for to in (0..outs.borrow().len()).filter(|&to| to != me) { send(to, f.clone()); }
-            }
-            CALL => {
-                f[5..7].copy_from_slice(&(me as u16).to_le_bytes());
-                let id = f[7..15].to_vec();
-                if !send(0, f.into()) { send(me, frame(REPLY, 0, &[&id, &[0], b"call: worker 0, which runs the services, has stopped"]).into()); }
-            }
-            _ => { send(peer(&f), f.into()); }
-        }
-    }
-    outs.borrow_mut()[me] = None;
-}
-
-/// Starts worker `me`: its end of the hub, if there are several workers, and, in worker 0, the `leader` effects.
-pub(crate) unsafe fn start(me: usize, link: Option<StdUnix>) {
+/// Starts worker `me` on its links, and, in worker 0, the `leader` effects.
+pub(crate) unsafe fn start(me: usize, links: Vec<StdUnix>) {
     ME = Some(me);
-    if let Some(end) = link {
+    let (stop, _) = watch::channel(());
+    for (i, end) in links.into_iter().enumerate() {
         let (tx, rx) = unbounded_channel();
-        HUB = Some(tx);
-        let (stop, mut stopped) = oneshot::channel();
-        STOP = Some(stop);
+        PEERS.push(Some(tx));
+        let mut stopped = stop.subscribe();
         spawn(async move {
-            let Some((mut r, w)) = split(end) else { return unsafe { lost() } };
+            let Ok((r, w)) = end.set_nonblocking(true).and_then(|_| UnixStream::from_std(end)).map(UnixStream::into_split) else { return unsafe { lost(i) } };
             spawn(write_frames(w, rx));
+            let mut r = BufReader::new(r);
             loop {
                 tokio::select! {
                     f = read_frame(&mut r) => match f {
-                        Some(f) => unsafe { receive(&f) },
+                        Some(f) => unsafe { receive(i, f) },
                         None => break,
                     },
-                    _ = &mut stopped => break,
+                    _ = stopped.changed() => break,
                 }
             }
-            unsafe { lost() }
+            unsafe { lost(i) }
         });
     }
+    STOP = Some(stop);
     if me == 0 && !LEADERS.is_empty() {
         let ks = std::mem::take(&mut LEADERS);
         spawn(async move { for k in ks { unsafe { run_callback(k.raw(), &[]) } } });
     }
 }
 
-/// The parent's server has stopped: its subscriptions and services end with it.
+/// The parent's server has stopped: its links close, and its subscriptions and services end with it.
 pub(crate) unsafe fn stop() {
-    if let Some(s) = STOP.take() { let _ = s.send(()); }
+    STOP = None;
     SUBS.clear();
     SERVICES.clear();
 }
 
-/// The hub is gone: calls still waiting fail.
-unsafe fn lost() {
-    HUB = None;
+/// Link `i` is gone. In a worker other than 0, that is its only link, and the calls still waiting fail.
+unsafe fn lost(i: usize) {
+    PEERS[i] = None;
     for (_, (err, _)) in std::mem::take(&mut PENDING) {
         run_callback(err.raw(), &[new_str(&[b"call: the server has stopped"])]);
     }
 }
 
-unsafe fn receive(f: &[u8]) {
-    let body = &f[7..];
+/// A frame from link `from`. Worker 0 forwards a publish to its other links before delivering it here.
+unsafe fn receive(from: usize, f: Vec<u8>) {
+    let f = Rc::new(f);
+    let body = &f[5..];
     match f[4] {
         PUB => {
+            if ME == Some(0) {
+                for to in (0..PEERS.len()).filter(|&to| to != from) { send(to, f.clone()); }
+            }
             let (ch, data) = named(body);
             deliver(ch, Own(new_str(&[data])));
         }
         CALL => {
             let (svc, data) = named(&body[8..]);
-            let out = match answer(svc, new_str(&[data])) {
-                Ok(s) => frame(REPLY, peer(f) as u16, &[&body[..8], &[1], &utf8(s.raw())]),
-                Err(e) => frame(REPLY, peer(f) as u16, &[&body[..8], &[0], e.as_bytes()]),
+            let reply = match answer(svc, new_str(&[data])) {
+                Ok(s) => frame(REPLY, &[&body[..8], &[1], &utf8(s.raw())]),
+                Err(e) => frame(REPLY, &[&body[..8], &[0], e.as_bytes()]),
             };
-            send(out);
+            send(from, reply);
         }
         _ => {
             let id = u64::from_le_bytes(body[..8].try_into().expect("call id"));
@@ -203,7 +160,7 @@ unsafe fn receive(f: &[u8]) {
     }
 }
 
-unsafe fn send(f: Vec<u8>) -> bool { HUB.as_ref().is_some_and(|tx| tx.send(f).is_ok()) }
+unsafe fn send(to: usize, f: Frame) -> bool { PEERS.get(to).and_then(|p| p.as_ref()).is_some_and(|tx| tx.send(f).is_ok()) }
 
 /// Runs this process's subscribers of `ch` on `s`. A subscriber that subscribes or unsubscribes meanwhile changes
 /// the next message's subscribers, not this one's.
@@ -232,7 +189,10 @@ fn len_of(b: &[u8]) -> [u8; 4] { (b.len() as u32).to_le_bytes() }
 
 crate::effect_fn!(rt_workers_publish, publish_code(ch, data) {
     let ch = utf8(ch);
-    if HUB.is_some() { send(frame(PUB, 0, &[&len_of(&ch), &ch, &utf8(data)])); }
+    if !PEERS.is_empty() {
+        let f = frame(PUB, &[&len_of(&ch), &ch, &utf8(data)]);
+        for to in 0..PEERS.len() { send(to, f.clone()); }
+    }
     deliver(&ch, Own::share(data));
     UNIT
 });
@@ -271,7 +231,7 @@ crate::effect_fn!(rt_workers_call, call_code(name, req, err, ok) {
     }
     NEXT += 1;
     let id = NEXT as u64;
-    if send(frame(CALL, 0, &[&id.to_le_bytes(), &len_of(&name), &name, &utf8(req)])) {
+    if send(0, frame(CALL, &[&id.to_le_bytes(), &len_of(&name), &name, &utf8(req)])) {
         PENDING.insert(id, (Own::share(err), Own::share(ok)));
     } else {
         run_callback(err, &[new_str(&[b"call: the server has stopped"])]);
