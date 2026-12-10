@@ -140,3 +140,29 @@ A native server speaks HTTP/1.1 and HTTP/2 on the same port, choosing per connec
 ## Workers
 
 Requests are spread over worker processes, so keep state in a database such as `pursc-pg` or `pursc-sqlite`, not in memory. `PURSC_WORKERS` sets the number of workers.
+
+Each worker has its own memory, so `Pursc.HTTP.Workers` lets workers share by sending messages. A message is encoded with a `Codec`, such as `json`, and each worker decodes its own copy.
+
+```purescript
+chat :: Channel String
+chat = { name: "chat", codec: json string }
+
+counter :: Service Int Int
+counter = { name: "counter", request: json int, response: json int }
+
+main = do
+  provide counter 0 \total n -> Tuple (total + n) (total + n)
+  leader (log "runs once, in one worker")
+  serveReply 8080 app
+
+-- in a handler
+publish chat "hello"                                -- every worker's subscribers get it
+unsubscribe <- subscribe chat \msg -> sendText ws msg
+total <- call counter 1                             -- in an Aff
+```
+
+- **`publish` and `subscribe`** broadcast to the channel's subscribers in every worker, such as one chat message to the WebSocket clients of all workers. A worker's own subscribers get the message at once.
+- **`provide` and `call`** run a service as a fold over its requests, `state -> request -> Tuple state answer`, in worker 0 only. A call from any worker is answered one at a time from that one state, so a counter or a rate limit is global. A call fails when no service has the name, its step throws, or worker 0 has stopped.
+- **`leader`** runs an effect once per server, in worker 0, for work that must not run in every worker.
+- **Register services and `leader` before `serve`,** so every worker starts with them. With one worker, or on Node without `PURSC_WORKERS`, all of it runs in the one process. Subscriptions and services end when the server stops.
+- **One machine only.** Messages go through the server's parent process. Across several machines, use a database, such as PostgreSQL's `LISTEN`/`NOTIFY` through `pursc-pg`.

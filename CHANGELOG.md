@@ -7,6 +7,13 @@ All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.87: messages between workers (`Pursc.HTTP.Workers`)
+
+- **Need:** with `PURSC_WORKERS` > 1 each worker is a process with its own heap, so a counter, a rate limit or a chat broadcast kept in memory was per worker. Making the heap shared would cost an atomic per reference-count change in every program, so workers share by message instead, as Erlang processes do.
+- **API:** `publish` and `subscribe` on a `Channel a` broadcast to the subscribers of every worker; `provide` runs a `Service q r` as a pure fold `s -> q -> Tuple s r` in worker 0, and `call` asks it from any worker in `Aff`; `leader` runs an effect once per server, in worker 0. Messages are encoded with the `Codec` that `Pursc.HTTP.Api` already uses, so `json` codecs fit.
+- **Runtime (`workers.rs`):** `serve` makes one Unix socket pair per worker before the fork, and the parent runs a hub thread that forwards length-prefixed frames of encoded strings: no PureScript value leaves its process, and the hub runs none. Worker 0 answers its own calls in place, and a worker writes all its queued frames in one write. One worker makes no socket or thread. A crash already stops the server, so worker 0 owning the services needs no failover. On Node the same API runs over `node:cluster` IPC.
+- **Checked:** `scripts/workers-test.sh`, in CI, runs `WorkersServer` at 1 and 4 workers: 8 SSE listeners spread over all 4 workers each get both messages, 40 parallel calls of a counter service answer exactly 1..40, an unknown service fails with its name, `leader` runs once, and every worker exits with 0 live cells. Node passes the same checks. An A/B of `Server` on `/` against 4.85 is within noise (about 30 µs of CPU per request at 4 workers, 19 at 1), and the binary grows by 115 KB.
+
 ## 4.86: higher-order specialization through pattern-match aliases
 
 - **Root cause:** `purs` compiles a multi-clause function such as `foldl f z (x : xs) = foldl f (f z x) xs` to `\v v1 v2 -> case v, v1, v2 of f, z, (x : xs) -> ...`, so its body calls the case binder `f`, never the parameter `v`. `param_called` looked only for calls of `v`, so `ho_spec` never specialized these functions for a known function argument, and every step applied the lambda one argument at a time, allocating a closure per element.

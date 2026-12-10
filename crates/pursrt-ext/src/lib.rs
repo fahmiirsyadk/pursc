@@ -23,6 +23,7 @@ mod stream;
 mod sys;
 mod timer;
 mod url;
+mod workers;
 
 #[allow(dead_code)]
 mod registry {

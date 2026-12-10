@@ -298,6 +298,7 @@ unsafe fn serve(f: u64, mode: Mode) {
         Ok(l) => l,
         Err(e) => crate::throw(&format!("serve: cannot listen on {host}:{port}: {e}")),
     };
+    let links = crate::workers::links(n);
     let parent = std::process::id() as i32;
     let mut me = 0;
     if n > 1 { rt_trace_before_fork(); }
@@ -312,6 +313,7 @@ unsafe fn serve(f: u64, mode: Mode) {
     listeners.clear();
     if me > 0 { become_worker(parent) }
     if n > 1 { rt_trace_after_fork(me as u64); }
+    crate::workers::start(me, crate::workers::link(me, links));
     let watcher = (me == 0 && n > 1).then(|| thread::spawn(move || watch(n - 1)));
     let server = Rc::new(Server {
         handler: cap(f, 1),
@@ -330,6 +332,7 @@ unsafe fn serve(f: u64, mode: Mode) {
     });
     run(server, mine, tls);
     if me > 0 { rt_report_stats(); std::process::exit(0) }
+    crate::workers::stop();
     if let Some(w) = watcher { let _ = w.join(); }
 }
 
@@ -933,7 +936,7 @@ async fn websocket(on: OnUpgrade, [open, message, close]: [Own; 3], max_message:
 }
 
 /// A throw is dropped, so a failing callback doesn't end the worker.
-unsafe fn run_callback(f: u64, args: &[u64]) {
+pub(crate) unsafe fn run_callback(f: u64, args: &[u64]) {
     inc(f);
     let mut v = f;
     for (i, &a) in args.iter().enumerate() {

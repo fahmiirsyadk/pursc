@@ -210,6 +210,9 @@ jobs:
       - name: Static files and --embed
         run: scripts/static-test.sh
 
+      - name: Messages between workers
+        run: scripts/workers-test.sh
+
   postgres:
     name: pursc-pg and ProdApi (PostgreSQL 16 over TLS)
     runs-on: ubuntu-latest
