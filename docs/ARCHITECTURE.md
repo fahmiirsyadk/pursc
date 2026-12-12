@@ -119,7 +119,9 @@ There is no garbage collector. `rc.rs` places every `dup` and `drop` at compile 
 - Scalar variables get no `dup` or `drop`, and a drop specialization skips the scalar fields of a matched cell, so `T color left key right` in a red-black tree only refcounts `left` and `right`.
 - **Borrowed parameters.** A parameter is borrowed unless the body consumes it, matches it as a constructor (so its cell can be reused), or a tail call passes to it. Callers keep their reference and release it after the call; the callee neither dups nor drops a borrowed parameter. The inference is a fixpoint over the call graph.
 
-`--checked` builds count every cell, and every test script requires 0 live cells at exit. This is how each milestone proved it leaks nothing.
+`--checked` builds count every cell, and every test script requires 0 live cells at exit. This is how each milestone proved it leaks nothing. They also count each reuse that happens (`rt_count_reuse`, `reused=` under `PURSC_STATS`).
+
+`--reuse-report` (`reuse.rs`) reads the IR after `rc.rs`, so it reports what the generated code does: per declaration, each `DropSpec` that yields a token and the `AllocAt` sites that take it, each `DropSpec` with no token (freed), and each plain `Alloc`. Tags count from 0 within a type, so lowering records names beside the IR (`Program::names`): the constructor each matched variable was tested against, and the constructors each declaration names.
 
 ## Aff
 

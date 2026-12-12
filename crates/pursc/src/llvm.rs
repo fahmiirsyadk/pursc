@@ -2,7 +2,7 @@
 use crate::codegen::{
     collect_allocs, collect_const_imms, collect_const_ints, find_int_const_cmp, find_range_cmp,
     header, is_cold_tail, known_rec_offset, static_str_bytes, APPLY, ARR_BIND, ARR_CONCAT,
-    ARR_EQ, ARR_MAP, ARR_ORD, ALLOC, BIND_E, CANDIDATE, COPY, FOR_E, FREE, FREE_RAW, HINTS,
+    ARR_EQ, ARR_MAP, ARR_ORD, ALLOC, BIND_E, CANDIDATE, COPY, COUNT_REUSE, FOR_E, FREE, FREE_RAW, HINTS,
     IMMORTAL, IMMORTAL_RC, LOG_E, PATTERN_FAIL, PRINT, PURE_E, RUNTIME, SERVE, SHOW_ARR,
     SHOW_INT, SHOW_STR, STR_APPEND, STR_APPEND3, STR_CMP, STR_EQ, STR_SPLIT_MASK, UNTIL_E, WHILE_E,
 };
@@ -39,7 +39,7 @@ fn rt_decl_attrs(sym_name: &str, inline_alloc: bool) -> &'static str {
         "rt_pattern_fail" => " cold noreturn",
         "rt_free" | "rt_free_raw" | "rt_copy" => " cold nounwind",
         "rt_alloc" => if inline_alloc { " cold nounwind" } else { " nounwind" },
-        "rt_immortal" | "rt_cycle_store" => " nounwind",
+        "rt_immortal" | "rt_cycle_store" | "rt_count_reuse" => " nounwind",
         "rt_throw_exception" => " cold",
         _ => "",
     }
@@ -1545,6 +1545,7 @@ impl LlvmCg<'_> {
                 self.brif(&has_tok, &reuse, &fresh, Prof::Likely);
 
                 self.label(&reuse);
+                if !self.inline_alloc { self.rt(COUNT_REUSE, &[]); }
                 if origin.is_none_or(|(_, orig_tag)| orig_tag != *tag) {
                     let hdr = (1u64 | (*tag as u64) << 32 | (a.len() as u64) << 48) as i64;
                     self.store_at(&tv, 0, "i64", &hdr.to_string());
@@ -2080,7 +2081,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
@@ -2135,7 +2136,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
@@ -2175,7 +2176,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
@@ -2221,7 +2222,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);

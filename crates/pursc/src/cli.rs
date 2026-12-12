@@ -13,7 +13,7 @@ use std::{
 
 pub const COMMANDS: [&str; 10] = ["init", "add", "install", "build", "run", "test", "check", "watch", "serve", "sources"];
 
-const USAGE: &str = "usage: pursc <init [--example <name|dir|url>] [dir]|add [--test] <pkg>...|install|build|check|run|test [--filter <text>]|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
+const USAGE: &str = "usage: pursc <init [--example <name|dir|url>] [dir]|add [--test] <pkg>...|install|build|check|run|test [--filter <text>]|watch [run|test|build|check]|serve [--port <n>]> [--web] [--embed <dir>] [--release] [--debug] [--reuse-report] [--llvm] [--target <triple>] [-o <dir>] [-- args]";
 
 pub const HELP: &str = "\
 usage: pursc <command> [options] [-- args]
@@ -40,6 +40,8 @@ commands:
 options:
   --release, --llvm      optimize via LLVM IR (clang -O3; requires Clang 15+)
   --debug                keep debug symbols in output binaries
+  --reuse-report         write bin/<Module>.reuse.txt: per declaration of yours, the matched cells reused in place,
+                         the ones freed, and the cells built in fresh memory
   --target <triple>      cross-compile target (pursc build only)
   --embed <dir>          link <dir> (such as dist) into the binaries, where Pursc.HTTP.Static serves it
   -o <dir>               output directory for binaries
@@ -380,6 +382,7 @@ struct Opts {
     embed: Option<String>,
     filter: Option<String>,
     rest: Vec<String>,
+    reuse: bool,
     /// Set by watch and serve: link against the shared runtime (`--dev`), since the binary only runs here.
     dev: bool,
 }
@@ -390,6 +393,7 @@ fn parse(args: &[String]) -> Result<Opts> {
         match arg.as_str() {
             "--release" | "--llvm" => o.llvm = true,
             "--debug" => o.debug = true,
+            "--reuse-report" => o.reuse = true,
             "--web" => o.web = true,
             "--embed" => o.embed = Some(it.next().context(USAGE)?.clone()),
             "--port" => o.port = Some(it.next().context(USAGE)?.parse().context("--port takes a number")?),
@@ -449,6 +453,7 @@ fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>, opts: &O
         let mut args = vec![out.join(&m).join("corefn.json").display().to_string(), "-o".into(), bin.join(&m).display().to_string()];
         if let Some(f) = ffi { args.extend(["--ffi".into(), f.display().to_string()]); }
         if opts.debug { args.push("--debug".into()); }
+        if opts.reuse { args.push("--reuse-report".into()); }
         if opts.dev && !opts.llvm { args.push("--dev".into()); }
         if opts.llvm { args.push("--llvm".into()); }
         if let Some(t) = &opts.target { args.extend(["--target".into(), t.clone()]); }

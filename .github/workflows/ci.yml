@@ -163,6 +163,12 @@ jobs:
             done
           done
 
+          # The reuse report shows RBTree.ins rebuilding its node in place, and a checked run counts those reuses.
+          target/release/pursc examples/output/RBTree/corefn.json -o examples/bin/RBTree --checked --reuse-report
+          grep -A1 '^RBTree.ins ' examples/bin/RBTree.reuse.txt | grep -q 'reuses  T as T' || { cat examples/bin/RBTree.reuse.txt; echo "RBTree.ins: no reuse reported"; exit 1; }
+          PURSC_STATS=1 examples/bin/RBTree > /dev/null 2> examples/bin/stats-RBTree.txt
+          grep -q ' reused=[1-9][0-9]\{6\}' examples/bin/stats-RBTree.txt || { cat examples/bin/stats-RBTree.txt; echo "RBTree: fewer than a million reuses"; exit 1; }
+
       - name: HTTP server suites (1 and 4 workers, --checked)
         run: |
           (cd examples/server && "$GITHUB_WORKSPACE/target/release/pursc" install && "$GITHUB_WORKSPACE/target/release/pursc" check)

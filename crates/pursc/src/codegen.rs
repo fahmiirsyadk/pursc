@@ -58,6 +58,7 @@ runtime! {
     SERVE = "rt_serve", 2;
     PATTERN_FAIL = "rt_pattern_fail", 0;
     CANDIDATE = "rt_cycle_store", 2;
+    COUNT_REUSE = "rt_count_reuse", 0;
 }
 pub(crate) const HINTS: usize = 4096;
 pub(crate) const IMMORTAL_RC: u64 = 1 << 30;
@@ -1102,6 +1103,7 @@ impl Cg<'_, '_> {
                 self.b.append_block_param(done, I64);
                 self.b.ins().brif(tv, reuse, &[], fresh, &[]);
                 self.b.switch_to_block(reuse);
+                if self.free.is_none() { self.rt(COUNT_REUSE, &[]); }
                 if origin.is_none_or(|(_, orig_tag)| orig_tag != *tag) {
                     let hdr = self.b.ins().iconst(I64, 1 | (*tag as i64) << 32 | (a.len() as i64) << 48);
                     self.b.ins().store(F, hdr, tv, 0);

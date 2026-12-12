@@ -934,7 +934,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         }
     }
 
@@ -1095,7 +1095,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         });
         let s = format!("{:?}", out.funcs[0].body);
         assert!(!s.contains("Block("), "Block ending in Tail(Call) should flatten: {s}");
@@ -1128,7 +1128,7 @@ mod tests {
                 user_exts: vec![],
                 user_libs: vec![],
                 box_label: None,
-                origins: Default::default(),
+                origins: Default::default(), names: Default::default(),
             })
         };
         let out = opt_with_x(body);

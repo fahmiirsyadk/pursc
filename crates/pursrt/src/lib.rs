@@ -42,12 +42,13 @@ pub static mut FREE: [*mut u64; CLASSES] = [std::ptr::null_mut(); CLASSES];
 #[no_mangle]
 pub static mut HINTS: [u64; 4096] = [0; 4096];
 static mut PENDING: Vec<*mut u64> = Vec::new();
-static mut STATS: [u64; 3] = [0; 3];
+/// Cells taken from system memory, allocated, freed, and reused in place (`rt_count_reuse`).
+static mut STATS: [u64; 4] = [0; 4];
 #[cfg(test)]
 thread_local! { static FREED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) } }
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static mut BASE: ([u64; 3], usize) = ([0; 3], 0);
+static mut BASE: ([u64; 4], usize) = ([0; 4], 0);
 static mut ROOTS: Vec<*mut u64> = Vec::new();
 static mut LIVE: Option<HashSet<*mut u64>> = None;
 
@@ -387,6 +388,13 @@ unsafe fn immortal_cells() -> HashSet<*mut u64> {
     seen
 }
 
+/// A `--checked` build calls this each time a dying cell becomes a new one in place, for `PURSC_STATS`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_count_reuse() -> u64 {
+    STATS[3] += 1;
+    0
+}
+
 pub unsafe fn stats_from_here() {
     BASE = (STATS, immortal_cells().len());
 }
@@ -403,11 +411,11 @@ pub unsafe fn report_stats() {
     }
     cycle::finish();
     let (base, imm0) = BASE;
-    let s = [STATS[0] - base[0], STATS[1] - base[1], STATS[2] - base[2]];
+    let s = [STATS[0] - base[0], STATS[1] - base[1], STATS[2] - base[2], STATS[3] - base[3]];
     let shared = immortal_cells();
     let imm = shared.len() as i64 - imm0 as i64;
     let live = s[1] as i64 - s[2] as i64 - imm;
-    let mut out = format!("[pursc] pid={} cells allocated={} freed={} live at exit={live} (immortal {imm}, system allocations {}, caught throws {})\n", std::process::id(), s[1], s[2], s[0], effect::CAUGHT);
+    let mut out = format!("[pursc] pid={} cells allocated={} freed={} reused={} live at exit={live} (immortal {imm}, system allocations {}, caught throws {})\n", std::process::id(), s[1], s[2], s[3], s[0], effect::CAUGHT);
     if mode == "2" { out += &live_cells(&shared) }
     let _ = std::io::stderr().write_all(out.as_bytes());
 }

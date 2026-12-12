@@ -150,7 +150,13 @@ struct Lw {
     origins: HashMap<usize, String>,
     /// `path:line:col` of each top-level declaration, by key.
     sources: HashMap<String, String>,
+    names: Names,
+    /// The constructors named by the declaration being lowered, for `names.decls`.
+    used: BTreeSet<String>,
 }
+
+/// A constructor's name without its module.
+fn short(k: &str) -> &str { &k[k.rfind('.').map_or(0, |i| i + 1)..] }
 
 fn declaration(k: &str) -> &str { &k[..k.find(['$', '<']).unwrap_or(k.len())] }
 
@@ -197,7 +203,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         specs: HashSet::new(), ho_cache: HashMap::new(), ho_count: HashMap::new(), inlining: vec![], inline_depth: 0, caller_inlined: 0, acyclic: HashMap::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
         funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(),
-        user_ffi, used_user_libs: BTreeSet::new(), binds: HashMap::new(), origins: HashMap::new(), sources: HashMap::new(),
+        user_ffi, used_user_libs: BTreeSet::new(), binds: HashMap::new(), origins: HashMap::new(), sources: HashMap::new(), names: Names::default(), used: BTreeSet::new(),
     };
     for (mi, m) in mods.iter().enumerate() {
         let mut tags: HashMap<String, u16> = HashMap::new();
@@ -248,6 +254,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     }
     let mut b = vec![];
     lw.caller_inlined = 0;
+    lw.used.clear();
     let start = lw.funcs.len();
     lw.run(&Ex::Global(main.clone()), &Env::new(), &mut b).map_err(|err| anyhow!("in main: {err}"))?;
     lw.attribute(start, &main);
@@ -259,6 +266,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
         let mut cb = vec![];
         lw.cur_caf = Some(inits.len());
         lw.caller_inlined = 0;
+        lw.used.clear();
         let start = lw.funcs.len();
         let v = lw.val(&e, &Env::new(), &mut cb).map_err(|err| anyhow!("in {k}: {err}"))?;
         lw.attribute(start, &k);
@@ -308,7 +316,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     let user_libs = lw.used_user_libs.iter().map(|&li| user_libs_all[li].clone()).collect();
     let box_label = lw.labels.get(BOX).copied();
     let origins = lw.origins.iter().map(|(&i, k)| (lw.funcs[i].name.clone(), k.clone())).collect();
-    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, user_exts, user_libs, box_label, origins })
+    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, user_exts, user_libs, box_label, origins, names: lw.names })
 }
 
 impl Lw {
@@ -335,8 +343,10 @@ impl Lw {
     }
 
     fn attribute(&mut self, start: usize, k: &str) {
+        let used = std::mem::take(&mut self.used);
         if declaration(k).is_empty() { return }
         let k = self.origin(k);
+        self.names.decls.entry(k.clone()).or_default().extend(used);
         for i in start..self.funcs.len() { self.origins.entry(i).or_insert_with(|| k.clone()); }
     }
 
@@ -349,6 +359,7 @@ impl Lw {
     fn drain(&mut self) -> Result<()> {
         while let Some((k, i)) = self.work.pop() {
             self.caller_inlined = 0;
+            self.used.clear();
             let e = self.decls[&k].clone();
             let (mut env, mut params, mut b) = (Env::new(), vec![], &e);
             while let Ex::Abs(a, x) = b { let v = self.fresh(); env.insert(a.clone(), Local::Val(v)); params.push(v); b = x; }
@@ -374,12 +385,17 @@ impl Lw {
     /// Classifies a global on first use. A function is queued for lowering; a value becomes an alias
     /// (inlined at each use), static data, or a constant evaluated once before `main`.
     fn global(&mut self, k: &str) -> Result<G> {
+        if self.tags.get(k).is_some_and(|t| t.1 > 0) { self.used.insert(short(k).to_string()); }
         if let Some(g) = self.g.get(k) {
             if matches!(g, G::Busy) { bail!("the value of {k} depends on itself") }
             return Ok(g.clone());
         }
         let g = match self.kind(k) {
-            Kind::Ctor(_) => { let (t, nf) = self.tags[k]; G::Ctor(t, nf) }
+            Kind::Ctor(_) => {
+                let (t, nf) = self.tags[k];
+                if nf > 0 { self.names.shapes.entry((t, nf)).or_default().insert(short(k).to_string()); }
+                G::Ctor(t, nf)
+            }
             Kind::Fn(ar) => { let i = self.reserve(); self.work.push((k.to_string(), i)); G::Fn(i, ar) }
             Kind::Fx(Some(fx)) => G::Fx(fx),
             Kind::Fx(None) if self.foreigns.contains(k) && self.collect => { self.missing.insert(k.to_string()); G::Fx(Fx::Imm(UNIT)) }

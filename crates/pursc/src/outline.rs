@@ -316,7 +316,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         (prog, rc)
     }

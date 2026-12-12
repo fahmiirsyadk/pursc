@@ -16,6 +16,7 @@ mod trmc;
 mod rc;
 mod repr;
 mod unbox;
+mod reuse;
 mod cli;
 mod dev;
 mod pkg;
@@ -28,7 +29,7 @@ mod mime {
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
-const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--embed <dir>] [--checked] [--debug] [--dev] [--release] [--llvm] [--target <triple>] [--dump-ir] [--time] [--list-missing]";
+const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--embed <dir>] [--checked] [--debug] [--dev] [--release] [--llvm] [--target <triple>] [--dump-ir] [--reuse-report] [--time] [--list-missing]";
 
 fn include_dirs() -> Result<Vec<PathBuf>> {
     let mut dirs = vec![];
@@ -139,7 +140,7 @@ fn main() -> Result<()> {
 /// per binary; `pursc watch` runs it in its own process, where `corefn::load` keeps the modules it parsed.
 pub fn backend(args: &[String]) -> Result<()> {
     let (mut out, mut input, mut ffi_paths, mut checked, mut dump_ir, mut time, mut list, mut debug, mut use_llvm) = (None, None, vec![], false, false, false, false, false, false);
-    let (mut target, mut embed, mut dev) = (None, None, false);
+    let (mut target, mut embed, mut dev, mut reuse_report) = (None, None, false, false);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -152,6 +153,7 @@ pub fn backend(args: &[String]) -> Result<()> {
             "--dev" => dev = true,
             "--release" | "--llvm" => use_llvm = true,
             "--dump-ir" => dump_ir = true,
+            "--reuse-report" => reuse_report = true,
             "--time" => time = true,
             "--list-missing" => list = true,
             s if s.ends_with(".json") && input.is_none() => input = Some(s.to_string()),
@@ -183,6 +185,12 @@ pub fn backend(args: &[String]) -> Result<()> {
     outline::run(&mut prog, &mut rc);
     if dump_ir {
         for f in &prog.funcs { eprintln!("fn {}({:?}) =\n{:#?}\n", f.name, f.params, f.body); }
+    }
+    if reuse_report {
+        let module = Path::new(&input).parent().and_then(|d| d.file_name()).map_or("Main".into(), |m| m.to_string_lossy().into_owned());
+        let path = format!("{out}.reuse.txt");
+        std::fs::write(&path, reuse::report(&prog, &rc, &module))?;
+        eprintln!("pursc: reuse report in {path}");
     }
     let t1 = Instant::now();
     let obj_path = PathBuf::from(format!("{out}.o"));

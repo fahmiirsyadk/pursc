@@ -722,7 +722,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         let r = analyze(&prog);
         assert!(r.ref_scalar.contains(&3) && r.ref_scalar.contains(&10));
@@ -782,7 +782,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         let r = analyze(&prog);
         assert!(!r.ref_scalar.contains(&3) && !r.ref_scalar.contains(&10));
@@ -846,7 +846,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         let r = analyze(&prog);
         assert!(r.field_raw.contains(&(2, 2, 0)));
@@ -913,7 +913,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         let r = analyze(&prog);
         assert!(r.rec_raw.contains(&l_count));
@@ -931,7 +931,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(),
+            origins: Default::default(), names: Default::default(),
         };
         let r_opaque = analyze(&prog_opaque);
         assert!(!r_opaque.rec_raw.contains(&l_count));

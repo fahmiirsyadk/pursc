@@ -217,6 +217,7 @@ impl Lw {
     pub(super) fn ctor_node(&mut self, rows: &[MRow], cols: &[V], c: usize, excl: &Excl, cx: &mut Mx, name: &str) -> Result<T> {
         let (tag, nf, fam) = self.ctor(name)?;
         let x = cols[c];
+        if nf > 0 { self.names.cells.insert((x, tag), super::short(name).to_string()); }
         if (nf, fam) == (1, 1) {
             let tags = &self.tags;
             let (yes, _) = split(rows, c, 1, |p| match p {
@@ -412,6 +413,7 @@ impl Lw {
             }
             Binder::Ctor(c, args) => {
                 let G::Ctor(tag, nf) = self.global(&c)? else { bail!("{c} is not a constructor") };
+                if nf > 0 { self.names.cells.insert((x, tag), super::short(&c).to_string()); }
                 let sole = self.sole.contains(&c);
                 let (mut loads, mut sub) = (vec![], vec![]);
                 for (i, a) in args.into_iter().enumerate() {

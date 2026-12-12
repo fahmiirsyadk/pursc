@@ -141,6 +141,19 @@ pub struct Program {
     pub box_label: Option<i64>,
     /// For stack traces. Derived functions (`f$cold0`, `f$unboxed`) share their source's entry.
     pub origins: HashMap<String, String>,
+    /// Constructor names, for the reuse report.
+    pub names: Names,
+}
+
+/// The source names of constructor cells. Tags count from 0 within each type, so a tag alone names nothing.
+#[derive(Default)]
+pub struct Names {
+    /// A variable matched against a constructor, by (variable, tag): the constructor's name.
+    pub cells: HashMap<(V, u16), String>,
+    /// Every constructor the program builds or matches, by (tag, field count).
+    pub shapes: HashMap<(u16, u16), BTreeSet<String>>,
+    /// The constructors each declaration's code names, by its origin (as in `Program::origins`).
+    pub decls: HashMap<String, BTreeSet<String>>,
 }
 
 impl Program {
