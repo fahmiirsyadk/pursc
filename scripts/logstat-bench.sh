@@ -18,7 +18,7 @@ mkdir -p $bin
   $pursc install > /dev/null
   $pursc check > /dev/null # fetches the managed purs if needed
   purs=${PURSC_PURS:-$(ls "${PURSC_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/pursc}"/purs/*/purs 2> /dev/null | head -1)}
-  mapfile -t globs < <($pursc sources)
+  globs=(); while IFS= read -r g; do globs+=("$g"); done < <($pursc sources)  # bash 3.2 on macOS has no mapfile
   "${purs:-purs}" compile --codegen js,corefn --output output "${globs[@]}" > /dev/null
 )
 $pursc $dir/output/Main/corefn.json -o $bin/logstat
