@@ -16,13 +16,15 @@ import Pursc.HTTP.Api (noBody)
 import Pursc.HTTP.Json (int, json, string)
 import Pursc.HTTP.Routes (Handler, Route, dispatch, get, lit, str, (</>))
 import Pursc.HTTP.Routes as Routes
+import Pursc.HTTP.Wire (wire)
+import Pursc.HTTP.Wire as W
 import Pursc.HTTP.Workers (Channel, Service, call, leader, provide, publish, subscribe)
 
 chat :: Channel String
 chat = { name: "chat", codec: json string }
 
 counter :: Service Int Int
-counter = { name: "counter", request: json int, response: json int }
+counter = { name: "counter", request: wire W.int, response: wire W.int }
 
 missing :: Service Unit Int
 missing = { name: "missing", request: noBody, response: json int }

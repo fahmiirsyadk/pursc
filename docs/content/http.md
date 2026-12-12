@@ -141,14 +141,17 @@ A native server speaks HTTP/1.1 and HTTP/2 on the same port, choosing per connec
 
 Requests are spread over worker processes, so keep state in a database such as `pursc-pg` or `pursc-sqlite`, not in memory. `PURSC_WORKERS` sets the number of workers.
 
-Each worker has its own memory, so `Pursc.HTTP.Workers` lets workers share by sending messages. A message is encoded with a `Codec`, such as `json`, and each worker decodes its own copy.
+Each worker has its own memory, so `Pursc.HTTP.Workers` lets workers share by sending messages. A message is encoded with a `Codec`, and each worker decodes its own copy. `Pursc.HTTP.Wire` builds codecs for these messages the way `Pursc.HTTP.Json` builds JSON ones, with `int`, `number`, `string`, `boolean`, `array`, `maybe`, `object` and `field`, but writes only the values in order, with no field names, escapes or JSON tree, so a message costs about half as much CPU as its JSON (a quarter for an `Int`). Its text is only for the same codec in the same program, so keep `json` for anything that leaves the server.
 
 ```purescript
+import Pursc.HTTP.Wire (wire)
+import Pursc.HTTP.Wire as W
+
 chat :: Channel String
 chat = { name: "chat", codec: json string }
 
 counter :: Service Int Int
-counter = { name: "counter", request: json int, response: json int }
+counter = { name: "counter", request: wire W.int, response: wire W.int }
 
 main = do
   provide counter 0 \total n -> Tuple (total + n) (total + n)

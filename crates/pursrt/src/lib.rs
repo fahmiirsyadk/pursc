@@ -27,6 +27,7 @@ mod regex;
 mod string;
 mod trace;
 mod unwind;
+mod wire;
 
 #[allow(dead_code)]
 mod registry {

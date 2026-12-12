@@ -1,6 +1,7 @@
 -- | Messages between the workers of a server. With `PURSC_WORKERS` > 1, each worker is its own process with its own
 -- | heap, so a value in one worker's memory is invisible to the others. Workers share state by sending messages
--- | instead: a message is encoded with a `Codec`, and each receiver decodes its own copy.
+-- | instead: a message is encoded with a `Codec`, and each receiver decodes its own copy. `Pursc.HTTP.Wire`'s codecs
+-- | cost about half as much as `Pursc.HTTP.Json`'s for these messages.
 -- |
 -- | ```purescript
 -- | chat :: Channel String

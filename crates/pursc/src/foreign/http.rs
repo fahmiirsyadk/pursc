@@ -29,6 +29,12 @@ pub const EXT: &[Foreign] = &[
     rt("Pursc.HTTP.Workers.provideFx", "rt_workers_provide", 2),
     rt("Pursc.HTTP.Workers.callFx", "rt_workers_call", 4),
     rt("Pursc.HTTP.Workers.leader", "rt_workers_leader", 1),
+    rt("Pursc.HTTP.Wire.putInt", "rt_wire_put_int", 2).consumes(1),
+    rt("Pursc.HTTP.Wire.putNumber", "rt_wire_put_number", 2).consumes(1),
+    rt("Pursc.HTTP.Wire.putString", "rt_wire_put_string", 2).consumes(1),
+    rt("Pursc.HTTP.Wire.getIntImpl", "rt_wire_get_int", 4),
+    rt("Pursc.HTTP.Wire.getNumberImpl", "rt_wire_get_number", 4),
+    rt("Pursc.HTTP.Wire.getStringImpl", "rt_wire_get_string", 4),
 ];
 
 pub fn foreign(k: &str) -> Option<Fx> {

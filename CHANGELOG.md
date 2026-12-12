@@ -7,6 +7,23 @@ Entries are numbered by milestone (4.68, 4.69, ...), one per commit; the number 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.95: `Pursc.HTTP.Wire`, compact codecs for messages between workers
+
+- **Need:** a call between workers encodes and decodes its request and its answer, and with `Pursc.HTTP.Json` each of those four steps builds a JSON tree, and an object map for a record, around the native `stringify` and parse. `examples/server/src/WorkersBench.purs` sends 200,000 messages in one process, where a call is answered in place, so what it measures is the codec, the Aff and the bookkeeping: a call with an `Int` cost 1.61 µs of CPU against 0.66 µs for the same call carrying ready-made text, and a call with a four-field record (two strings, an `Int`, two tags) cost 9.1 µs.
+- **`Pursc.HTTP.Wire`:** the same combinators as `Pursc.HTTP.Json` (`int`, `number`, `string`, `boolean`, `array`, `maybe`, `object` with `field`, and `convert` for sum types), and `wire` makes a `Codec`. A value is written as its parts in order: an `Int` or a `Number` as its text and a comma, a `String` as its length in UTF-16 units, a colon and its units, so nothing is escaped and no names are sent. Field names only label errors (`friends: 1: since: expected an integer`). `wire.rs` in pursrt appends each scalar onto the text in place when it is unique and reads it straight into the decoder's result; Node's side (`Wire.js`) writes the same text, `Number`s included.
+- **Effect (native, CPU per message, median of 5 runs of 200,000):**
+
+  | message | `json` | `wire` |
+  |---|---:|---:|
+  | call with an `Int` | 1.61 µs | 0.94 µs |
+  | call with the record | 9.07 µs | 4.29 µs |
+  | publish of a `String` | 0.59 µs | 0.39 µs |
+  | publish of the record | 4.31 µs | 2.06 µs |
+
+  On Node, `wire` costs about what `json` does (2.6 against 2.7 µs for an `Int` call, 9.9 against 8.8 µs for the record), since V8's JSON is native code there; Node needs it only to run the same program.
+- **What is left:** a callgrind profile of the record call puts 40% of its instructions in freeing cells, nearly all of them the partial applications that every call of an unknown two-argument function allocates, such as a codec's `put value text`. Calling a known-arity closure with all its arguments at once would remove those for every program, not only this codec, and is a compiler change of its own.
+- **Checked:** `WireTests` (in CI) round-trips every combinator, nested records, a sum type through `convert`, the `Number` edge cases (`-0`, `5e-324`, `NaN`, the infinities) and a 2,000-element array, prints the text of a record, and decodes 16 malformed inputs to the same errors; it matches Node in all four modes and leaks 0 cells. `WorkersServer`'s counter service now uses `wire`, so `workers-test.sh` sends its 40 parallel calls over the sockets with it at 1 and 4 workers; the same program answered them on Node with 4 workers. Forwarding a publish stays on worker 0's loop, and every worker still receives every publish: the benchmark gives no reason to change either.
+
 ## 4.94: random programs against Node, and a server that stops with its timers
 
 - **Need:** the optimizer and reference counting were checked by hand-written examples and the 44-package corpus, which exercise what their authors thought of. The architecture notes said that cycles closed through ST writes or by forcing a Lazy were not collected, and that nobody knew whether a repeating timer that `leader` starts lets the server exit.
@@ -51,6 +68,8 @@ Entries are numbered by milestone (4.68, 4.69, ...), one per commit; the number 
   | pursc `--release` | 5.58 | 39 | 5.79 | 39 |
 
   Native output matches Node byte for byte in both formats, and the `--checked` build frees all 112.9 million cells it allocates. The Cranelift build is 2.9 times as fast as Node with a fifth of its memory; LLVM adds 4–8%. CI runs the same script on a 20,000-line log on all three platforms.
+
+- **CI fixes:** `logstat-bench.sh` reads `pursc sources` without `mapfile`, which macOS's bash 3.2 lacks. A request whose `Content-Length` is over `PURSC_MAX_BODY` gets its 413 before the body is read: curl sends `Expect: 100-continue`, and when the server read past the limit first, macOS reported the closed upload as a reset and curl saw only the 100, which failed `stream-test.sh` on macOS.
 
 ## 4.90: the corpus runs in CI
 

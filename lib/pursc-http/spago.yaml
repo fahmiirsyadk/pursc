@@ -17,6 +17,7 @@ package:
     - nullable
     - prelude
     - refs
+    - st
     - strings
     - tuples
 workspace:

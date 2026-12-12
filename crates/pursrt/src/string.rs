@@ -105,7 +105,7 @@ pub(crate) unsafe fn new_str(parts: &[&[u8]]) -> u64 {
 }
 
 /// A substring; `to` is at least `from`, both within the string.
-unsafe fn sub(s: u64, from: usize, to: usize) -> u64 {
+pub(crate) unsafe fn sub(s: u64, from: usize, to: usize) -> u64 {
     let to = to.max(from);
     match units(s) {
         Units::Narrow(b) => from_bytes(&b[from..to]),
@@ -147,7 +147,7 @@ fn find(h: &Units, n: &Units, from: usize) -> Option<usize> { (from..=h.len()).f
 
 fn rfind(h: &Units, n: &Units, from: usize) -> Option<usize> { (0..=from.min(h.len())).rev().find(|&i| unsafe { same(h, i, n) }) }
 
-unsafe fn append_slices(a: u64, rest_vals: &[u64], rest: &[Units]) -> u64 {
+pub(crate) unsafe fn append_slices(a: u64, rest_vals: &[u64], rest: &[Units]) -> u64 {
     let ua = units(a);
     let n = ua.len() + rest.iter().map(Units::len).sum::<usize>();
     let wide = ua.is_wide() || rest.iter().any(Units::is_wide);
