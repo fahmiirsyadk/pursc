@@ -215,6 +215,11 @@ jobs:
       - name: Messages between workers
         run: scripts/workers-test.sh
 
+      # The full benchmark uses 1,000,000 lines; here a small log checks that the native report and JSON match
+      # Node's and that the --checked build leaks nothing.
+      - name: Real program (examples/logstat) vs Node
+        run: scripts/logstat-bench.sh 20000
+
   postgres:
     name: pursc-pg and ProdApi (PostgreSQL 16 over TLS)
     runs-on: ubuntu-latest

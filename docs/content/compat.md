@@ -20,6 +20,7 @@ A missing foreign is a compile error when the program reaches it (`foreign impor
 | `Node.Process` | native | `argv`, `cwd`, `chdir`, `exit`, the environment, `pid`, `platform`. |
 | `Node.OS` | native | |
 | `Node.ChildProcess`, `Node.UnsafeChildProcess` | partial | `exec`, `execFile`, `spawn` with piped stdio, their `Sync` forms, and the stdio, pid, exit-code, signal and kill accessors. `connected`, `disconnect`, `ref` and `unref` are in the table but no test covers them. |
+| `Node.ReadLine` | partial | `createInterface` with an `input` stream (a file read stream, a pipe, child-process stdout or a socket), the `line` and `close` events, and `close`. Lines split on `\n`, `\r\n` or a lone `\r`, and a last line with no newline is still emitted. Missing: `output`, prompts, `question`, history, `pause`/`resume` and the rest of the interface. |
 | `Node.Stream` | partial | Streams that are files, pipes, child-process stdio or Node.Net sockets. Generic object-mode streams and transforms are not implemented. |
 | `Node.Net.Server`, `Node.Net.Socket` | partial | TCP only: `createTcpServer`, `listenTcp`, `close`, `createConnectionTCP`, `destroy` on a socket, and the `connection`, `listening`, `connect`, `data`, `end`, `error` and `close` events. A socket's `close` passes no `hadError`, so listen with `Node.Stream.closeH`, not `Socket.closeH`. Missing: IPC, `connectTcp` on an existing socket, `addressTcp`, `getConnections`, `ref`/`unref`, `destroySoon`, `resetAndDestroy`, timeouts and keep-alive. |
 | `Node.Net` (`isIP`, `isIPv4`, `isIPv6`), `Node.Net.BlockList`, `Node.Net.SocketAddress` | missing | Not implemented. |
@@ -36,6 +37,7 @@ A missing foreign is a compile error when the program reaches it (`foreign impor
 | `node-path` | native | |
 | `node-process` | native | |
 | `node-streams` | partial | See `Node.Stream`. |
+| `node-readline` | partial | See `Node.ReadLine`. |
 | `node-net` | partial | See `Node.Net`. |
 | `js-timers` (`Effect.Timer`) | native | `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` run on the event loop. A pending timer keeps the program alive, as in Node. |
 | `js-bigints` (`JS.BigInt`) | native | Arbitrary precision, with arithmetic, comparison, shifts, bitwise operations, `asIntN`, `asUintN` and radix conversion. Gaps: `fromStringAs` accepts only exact digit strings, where JavaScript's `parseInt` accepts a prefix; a shift by a count too large for the host reports `Maximum BigInt size exceeded` instead of Node's `RangeError`; `degree` returns a BigInt, as the package's JavaScript does, though its PureScript type is `Int`. |

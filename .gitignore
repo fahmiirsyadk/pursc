@@ -9,6 +9,9 @@ examples/bench/bin/
 examples/server/output/
 examples/server/.spago/
 examples/server/bin/
+examples/logstat/output/
+examples/logstat/.spago/
+examples/logstat/bin/
 corpus/src/
 corpus/bin/
 corpus/results.md

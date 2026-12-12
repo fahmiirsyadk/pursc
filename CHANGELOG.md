@@ -7,6 +7,21 @@ Entries are numbered by milestone (4.68, 4.69, ...), one per commit; the number 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
 
+## 4.91: a real program, `examples/logstat`
+
+- **Need:** every benchmark so far is a microbenchmark or a hello-world server. `examples/logstat` is a command-line tool an operator would run on a day's access log: `logstat [--json] [--top N] FILE` reads the log line by line through `node:readline`, parses each line with string splitting, groups requests by route (query dropped, numeric segments as `:id`) in `Map`s and `Set`s held in a `Ref`, and prints a table or argonaut JSON with requests, 5xx errors, bytes and p50/p99 per route.
+- **Gaps it hit:** `--list-missing` named `Node.ReadLine.createInterfaceImpl`. Implementing it showed a second gap: a file read stream from `Node.FS.Stream.createReadStream` never emitted `data` (only pipes and sockets did). `stream.rs` now starts reading a file stream when its first `data` listener is added, on a blocking thread in 64 KiB chunks, then emits `end` and `close` (or `error` and `close`), as Node does. The new `readline.rs` gives `createInterface` (kind 7 emitter) over any stream that emits `data` and `end`, with `line` and `close` events and `close`; lines split on `\n`, `\r\n` or a lone `\r`, also across chunks.
+- **Floating point:** the first version bucketed request times with `Math.pow` and `Math.log`, and one p99 in a million-line report differed in its last digit from Node's. glibc's `pow(1.1, 55)` is correctly rounded and V8's is one ulp off, so this is V8's error, not pursc's, but a program that compares the two cannot use `pow`. The bucket bounds are now built by repeated multiplication.
+- **Measured** with `scripts/logstat-bench.sh` (median of 5 runs, peak RSS from `wait4`) on a generated 1,000,000-line, 114 MB log, on a 4-core Xeon at 2.1 GHz in a cloud VM, Node 22:
+
+  | variant | report s | report MB | `--json` s | `--json` MB |
+  |---|---:|---:|---:|---:|
+  | Node | 17.63 | 194 | 17.93 | 191 |
+  | pursc (Cranelift) | 6.05 | 39 | 5.90 | 39 |
+  | pursc `--release` | 5.58 | 39 | 5.79 | 39 |
+
+  Native output matches Node byte for byte in both formats, and the `--checked` build frees all 112.9 million cells it allocates. The Cranelift build is 2.9 times as fast as Node with a fifth of its memory; LLVM adds 4–8%. CI runs the same script on a 20,000-line log on all three platforms.
+
 ## 4.90: the corpus runs in CI
 
 - **Need:** the last full corpus run in this log is 4.24's ("all 44 match"), and an optimizer change once broke three corpus packages without anyone seeing it (4.14). The corpus needed spago, so CI never ran it.

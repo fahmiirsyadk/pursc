@@ -28,6 +28,7 @@ extern "C-unwind" {
     pub fn rt_spawn(fut: *mut u8);
     pub fn rt_block_on(fut: *mut u8);
     pub fn rt_obj_new(pairs: *const u64, n_pairs: u64) -> u64;
+    pub fn rt_obj_unsafe_index(obj: u64, k: u64) -> u64;
     pub fn rt_try_apply(f: u64, x: u64, out: *mut u64) -> u64;
     pub fn rt_trace_enabled() -> u64;
     pub fn rt_trace_http_start(req_id: u64, method: *const u8, method_len: u64, path: *const u8, path_len: u64, is_async: u64);

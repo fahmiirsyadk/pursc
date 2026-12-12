@@ -97,7 +97,8 @@ pub(crate) unsafe fn emit_args(e: u64, name: &[u8], args: &[u64]) {
 
 pub(crate) unsafe fn emit(e: u64, name: &[u8]) { emit_args(e, name, &[]) }
 
-unsafe fn add_listener(e: u64, name: u64, cb: u64, prepend: bool, once: bool) {
+/// Adds `cb` (borrowed) as a listener of `name` (borrowed).
+pub(crate) unsafe fn add_listener(e: u64, name: u64, cb: u64, prepend: bool, once: bool) {
     let old = listeners(e);
     let n = *old.add(1) as usize;
     let l = rt_alloc(ARR, 1 + n as u64 + 3);
@@ -123,6 +124,58 @@ unsafe fn add_listener(e: u64, name: u64, cb: u64, prepend: bool, once: bool) {
     *l.add(4 + pos) = if once { TRUE } else { FALSE };
     put(e, 0, l as u64);
     rt_cycle_store(e, cb);
+    if &utf8(name)[..] == b"data" && int_of(field(e, 1)) == READ_FILE { flow(e) }
+}
+
+/// The kind of a stream that `createReadStream` opened.
+pub(crate) const READ_FILE: i64 = 1;
+
+/// Starts a file read stream flowing, as Node does when a `data` listener is added: its chunks are emitted as
+/// `data` Buffers from the event loop, then `end` and `close`. The fd moves into the task, so a second `data`
+/// listener (or `pipe`, which also takes the fd) does not read the file twice.
+unsafe fn flow(e: u64) {
+    let fd = int_of(field(e, 3)) as i32;
+    if fd < 0 { return }
+    put(e, 3, imm(-1));
+    let e = Own::share(e);
+    spawn(async move {
+        // A blocking thread reads ahead at most a few chunks; the event loop turns each into a Buffer for the listeners.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(4);
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let mut file = std::fs::File::from_raw_fd(fd);
+            loop {
+                let mut buf = vec![0u8; 64 * 1024];
+                match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        if tx.blocking_send(Ok(buf)).is_err() { break }
+                    }
+                    Err(err) => {
+                        let _ = tx.blocking_send(Err(err));
+                        break;
+                    }
+                }
+            }
+        });
+        while let Some(next) = rx.recv().await {
+            match next {
+                Ok(bytes) => {
+                    let chunk = Own(crate::buffer::new_buf(&[&bytes]));
+                    emit_args(e.raw(), b"data", &[chunk.raw()]);
+                }
+                Err(err) => {
+                    let msg = Own(err_cell(&format!("{err}, read")));
+                    emit_args(e.raw(), b"error", &[msg.raw()]);
+                    emit(e.raw(), b"close");
+                    return;
+                }
+            }
+        }
+        emit(e.raw(), b"end");
+        emit(e.raw(), b"close");
+    });
 }
 
 crate::effect_fn!(rt_ee_on, ee_on_code(e, name, cb) {

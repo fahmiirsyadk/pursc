@@ -18,6 +18,7 @@ mod net;
 mod node;
 mod path;
 mod pg;
+mod readline;
 mod sqlite;
 mod stream;
 mod sys;

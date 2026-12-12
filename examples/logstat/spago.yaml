@@ -1,0 +1,26 @@
+package:
+  name: logstat
+  dependencies:
+    - argonaut-core
+    - arrays
+    - console
+    - effect
+    - foldable-traversable
+    - foreign-object
+    - integers
+    - maybe
+    - node-event-emitter
+    - node-fs
+    - node-process
+    - node-readline
+    - node-streams
+    - numbers
+    - ordered-collections
+    - partial
+    - prelude
+    - refs
+    - strings
+    - tuples
+workspace:
+  packageSet:
+    registry: 77.10.1

@@ -41,6 +41,8 @@ pub const EXT: &[Foreign] = &[
     rt("Node.Stream.writeStringImpl", "rt_stream_write_string", 3),
     rt("Node.Stream.endImpl", "rt_stream_end", 1),
     rt("Node.Stream.destroyImpl", "rt_stream_destroy", 1),
+    rt("Node.ReadLine.createInterfaceImpl", "rt_readline_create_interface", 1),
+    rt("Node.ReadLine.closeImpl", "rt_readline_close", 1),
     rt("Node.OS.eol", "rt_os_eol", 0),
     rt("Node.OS.devNull", "rt_os_dev_null", 0),
     rt("Node.OS.archImpl", "rt_os_arch", 0),
