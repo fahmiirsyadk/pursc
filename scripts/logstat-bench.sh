@@ -77,6 +77,9 @@ done
 for v in logstat logstat.release; do
   cmp $bin/node.txt $bin/$v.txt && cmp $bin/node.json $bin/$v.json || { echo "$v: output differs from Node"; exit 1; }
 done
+# The same log through standard input, as `zcat access.log.gz | logstat -` reads it.
+$bin/logstat - < $log > $bin/stdin.txt
+cmp $bin/node.txt $bin/stdin.txt || { echo "logstat -: output from standard input differs"; exit 1; }
 PURSC_STATS=1 $bin/logstat.checked $log > /dev/null 2> $bin/stats.txt
 grep -q "live at exit=0 " $bin/stats.txt || { cat $bin/stats.txt; echo "logstat --checked: leak"; exit 1; }
 echo "$lines lines ($(du -m $log | cut -f1) MB); output matches Node, no leaked cells" >> $bin/results.md

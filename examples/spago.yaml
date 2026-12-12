@@ -37,6 +37,9 @@ package:
     - js-bigints
     - arraybuffer
     - node-net
+    - node-fs
+    - node-readline
+    - options
 workspace:
   packageSet:
     registry: 77.10.1

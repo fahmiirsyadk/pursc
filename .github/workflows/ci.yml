@@ -144,19 +144,23 @@ jobs:
               fi
             done
           done
-          m=IoTests
-          rm -rf examples/tmp/io-test
-          (cd examples && { ulimit -s unlimited 2>/dev/null || ulimit -s hard; } && printf 'from stdin\n' | node --stack-size=60000 -e "import('./output/$m/index.js').then(x => x.main())") > examples/bin/expected-$m.txt 2> examples/bin/expected-$m.err
-          for mode in "" "--checked" "--llvm" "--llvm --checked"; do
+          # IoTests and StdioTests read standard input and write to stderr, which must match Node's too.
+          for m in IoTests StdioTests; do
+            input='from stdin\n'
+            [ $m = StdioTests ] && input='Ada\nalpha\nbeta\n'
             rm -rf examples/tmp/io-test
-            target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
-            (cd examples && printf 'from stdin\n' | PURSC_STATS=1 ../examples/bin/$m) > examples/bin/actual-$m.txt 2> examples/bin/stats-$m.txt
-            diff examples/bin/expected-$m.txt examples/bin/actual-$m.txt
-            grep -v '^\[pursc\] pid=' examples/bin/stats-$m.txt > examples/bin/actual-$m.err
-            diff examples/bin/expected-$m.err examples/bin/actual-$m.err
-            if [[ "$mode" == *--checked* ]]; then
-              grep -q "live at exit=0 " examples/bin/stats-$m.txt || { cat examples/bin/stats-$m.txt; echo "$m ($mode): leak detected"; exit 1; }
-            fi
+            (cd examples && { ulimit -s unlimited 2>/dev/null || ulimit -s hard; } && printf "$input" | node --stack-size=60000 -e "import('./output/$m/index.js').then(x => x.main())") > examples/bin/expected-$m.txt 2> examples/bin/expected-$m.err
+            for mode in "" "--checked" "--llvm" "--llvm --checked"; do
+              rm -rf examples/tmp/io-test
+              target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
+              (cd examples && printf "$input" | PURSC_STATS=1 ../examples/bin/$m) > examples/bin/actual-$m.txt 2> examples/bin/stats-$m.txt
+              diff examples/bin/expected-$m.txt examples/bin/actual-$m.txt
+              grep -v '^\[pursc\] pid=' examples/bin/stats-$m.txt > examples/bin/actual-$m.err
+              diff examples/bin/expected-$m.err examples/bin/actual-$m.err
+              if [[ "$mode" == *--checked* ]]; then
+                grep -q "live at exit=0 " examples/bin/stats-$m.txt || { cat examples/bin/stats-$m.txt; echo "$m ($mode): leak detected"; exit 1; }
+              fi
+            done
           done
 
       - name: HTTP server suites (1 and 4 workers, --checked)

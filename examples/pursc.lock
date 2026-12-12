@@ -21,11 +21,14 @@
     "node-buffer",
     "node-child-process",
     "node-event-emitter",
+    "node-fs",
     "node-net",
     "node-os",
     "node-process",
+    "node-readline",
     "node-streams",
     "now",
+    "options",
     "ordered-collections",
     "parallel",
     "partial",
@@ -212,6 +215,10 @@
       "version": "11.2.0",
       "sha256": "a27cca78d99a7987cddc74833ea4854ebacfd9897db6756c7ca2a19dfda99713"
     },
+    "node-readline": {
+      "version": "8.1.1",
+      "sha256": "1b0f814e4da1d9182e683fe7125f5550d49170e504e267f45c8fb4af3cdd62e8"
+    },
     "node-streams": {
       "version": "9.0.1",
       "sha256": "cae5469bf47fb41af8369862f9ad5af7ce19d1f92637d439c16b5299b9894e90"
@@ -231,6 +238,10 @@
     "numbers": {
       "version": "9.0.1",
       "sha256": "6727587248304409d16850bba6ee9f0038737705fe52a1d9adf2727adeb8ce5b"
+    },
+    "options": {
+      "version": "7.0.0",
+      "sha256": "abf13c1ef767d5cae0a32050799fdbf37bd5a6b945052230b5beadc2ddca4095"
     },
     "ordered-collections": {
       "version": "3.2.0",

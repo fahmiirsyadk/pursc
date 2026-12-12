@@ -1,7 +1,8 @@
 //! Node's `EventEmitter` and file/pipe streams. An emitter cell holds `[listeners][kind][path][fd]`:
 //! `listeners` is a flat array of `(name, callback, once_bool)` triples so iteration and removal keep
 //! exact reference counts; `kind` is 0 for emitter, 1 for read file stream, 2 for write file stream,
-//! 3 for ChildProcess, and 4 for pipe stream.
+//! 3 for ChildProcess, and 4 for pipe stream. `process.stdin` is a read file stream on fd 0, and `process.stdout` and
+//! `process.stderr` are write file streams on fds 1 and 2, which are never closed.
 use super::*;
 use crate::buffer::{data, encode, encoding, int_of};
 use std::collections::BTreeMap;
@@ -130,6 +131,24 @@ pub(crate) unsafe fn add_listener(e: u64, name: u64, cb: u64, prepend: bool, onc
 /// The kind of a stream that `createReadStream` opened.
 pub(crate) const READ_FILE: i64 = 1;
 
+/// The kind of a stream that `createWriteStream` opened.
+pub(crate) const WRITE_FILE: i64 = 2;
+
+/// Read streams that are flowing, by cell, with what stops them, so that a readline Interface that closes stops reading
+/// its input as Node pauses it: a program that closed its Interface on a terminal's stdin then exits.
+static mut FLOWING: BTreeMap<u64, std::rc::Rc<tokio::sync::Notify>> = BTreeMap::new();
+
+/// Read streams whose `data` is strings in this encoding (`setEncoding`) instead of Buffers, until they end.
+static mut ENCODINGS: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+
+/// Stops a flowing read stream: no more `data`, and no `end`.
+pub(crate) unsafe fn pause(e: u64) {
+    if let Some(stop) = FLOWING.remove(&e) { stop.notify_one() }
+}
+
+/// Whether `fd` is one of the standard streams, which a stream never closes.
+fn standard(fd: i32) -> bool { (0..=2).contains(&fd) }
+
 /// Starts a file read stream flowing, as Node does when a `data` listener is added: its chunks are emitted as
 /// `data` Buffers from the event loop, then `end` and `close`. The fd moves into the task, so a second `data`
 /// listener (or `pipe`, which also takes the fd) does not read the file twice.
@@ -137,13 +156,15 @@ unsafe fn flow(e: u64) {
     let fd = int_of(field(e, 3)) as i32;
     if fd < 0 { return }
     put(e, 3, imm(-1));
+    let stop = std::rc::Rc::new(tokio::sync::Notify::new());
+    FLOWING.insert(e, stop.clone());
     let e = Own::share(e);
     spawn(async move {
         // A blocking thread reads ahead at most a few chunks; the event loop turns each into a Buffer for the listeners.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(4);
         tokio::task::spawn_blocking(move || {
             use std::io::Read;
-            let mut file = std::fs::File::from_raw_fd(fd);
+            let mut file = std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(fd));
             loop {
                 let mut buf = vec![0u8; 64 * 1024];
                 match file.read(&mut buf) {
@@ -158,14 +179,27 @@ unsafe fn flow(e: u64) {
                     }
                 }
             }
+            if !standard(fd) { drop(std::mem::ManuallyDrop::into_inner(file)) }
         });
-        while let Some(next) = rx.recv().await {
+        // Bytes of a UTF-8 character that a chunk ended in the middle of, for a stream with an encoding.
+        let mut carry = Vec::new();
+        loop {
+            let next = tokio::select! {
+                next = rx.recv() => next,
+                _ = stop.notified() => return,
+            };
+            let Some(next) = next else { break };
             match next {
                 Ok(bytes) => {
-                    let chunk = Own(crate::buffer::new_buf(&[&bytes]));
+                    let chunk = match ENCODINGS.get(&e.raw()) {
+                        Some(enc) => Own(decode(enc, &mut carry, bytes)),
+                        None => Own(crate::buffer::new_buf(&[&bytes])),
+                    };
                     emit_args(e.raw(), b"data", &[chunk.raw()]);
                 }
                 Err(err) => {
+                    FLOWING.remove(&e.raw());
+                    ENCODINGS.remove(&e.raw());
                     let msg = Own(err_cell(&format!("{err}, read")));
                     emit_args(e.raw(), b"error", &[msg.raw()]);
                     emit(e.raw(), b"close");
@@ -173,9 +207,33 @@ unsafe fn flow(e: u64) {
                 }
             }
         }
+        FLOWING.remove(&e.raw());
+        ENCODINGS.remove(&e.raw());
+        if !carry.is_empty() {
+            let rest = Own(new_str(&[&carry]));
+            emit_args(e.raw(), b"data", &[rest.raw()]);
+        }
         emit(e.raw(), b"end");
         emit(e.raw(), b"close");
     });
+}
+
+/// A chunk as a string in `enc`, as Node's StringDecoder makes it: in UTF-8 a character split between chunks waits in
+/// `carry` for the rest of it.
+unsafe fn decode(enc: &[u8], carry: &mut Vec<u8>, bytes: Vec<u8>) -> u64 {
+    if !matches!(encoding(enc), crate::buffer::Enc::Utf8) {
+        return new_str(&[&crate::buffer::decode(&bytes, encoding(enc))]);
+    }
+    carry.extend_from_slice(&bytes);
+    let whole = match std::str::from_utf8(carry) {
+        Ok(_) => carry.len(),
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        Err(_) => carry.len(),
+    };
+    let rest = carry.split_off(whole);
+    let s = new_str(&[carry]);
+    *carry = rest;
+    s
 }
 
 crate::effect_fn!(rt_ee_on, ee_on_code(e, name, cb) {
@@ -237,33 +295,113 @@ crate::effect_fn!(rt_stream_read_chunk, stream_read_chunk_code(use_buf, use_str,
     rt_apply(eff, UNIT)
 });
 
-unsafe fn write_pipe(w: u64, bytes: Vec<u8>) -> u64 {
+/// Writes to a stream: a file stream (stdout and stderr among them) writes to its descriptor at once, so output keeps
+/// its order with `console.log`'s; a pipe or socket queues the bytes for its writer task. The result is whether the
+/// bytes were taken, which Node uses for backpressure; a failed file write emits `error`.
+pub(crate) unsafe fn write_bytes(w: u64, bytes: Vec<u8>) -> u64 {
+    if int_of(field(w, 1)) == WRITE_FILE {
+        let fd = stream_id(w) as i32;
+        let mut done = 0;
+        while done < bytes.len() {
+            let n = libc::write(fd, bytes[done..].as_ptr() as *const libc::c_void, bytes.len() - done);
+            if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue }
+            if n <= 0 {
+                let msg = if fd < 0 { "write after end".to_string() } else { format!("{}, write", std::io::Error::last_os_error()) };
+                let err = Own(err_cell(&msg));
+                emit_args(w, b"error", &[err.raw()]);
+                return FALSE;
+            }
+            done += n as usize;
+        }
+        return TRUE;
+    }
     let id = stream_id(w);
     if PIPE_WRITERS.get(&id).is_some_and(|tx| tx.send(Some(bytes)).is_ok()) { TRUE } else { FALSE }
 }
 
+/// Calls a write's or an end's callback (`EffectFn1 (Nullable Error) Unit`) with null from the event loop, after the
+/// current code, as Node calls it.
+unsafe fn later(cb: u64) {
+    let cb = Own::share(cb);
+    spawn(async move { dec(rt_apply(rt_apply(cb.into_raw(), NULLISH), UNIT)) });
+}
+
 crate::effect_fn!(rt_stream_write, stream_write_code(w, buf) {
-    write_pipe(w, data(buf).to_vec())
+    write_bytes(w, data(buf).to_vec())
+});
+
+crate::effect_fn!(rt_stream_write_cb, stream_write_cb_code(w, buf, cb) {
+    let ok = write_bytes(w, data(buf).to_vec());
+    later(cb);
+    ok
 });
 
 crate::effect_fn!(rt_stream_write_string, stream_write_string_code(w, s, enc) {
-    write_pipe(w, encode(&utf8(s), encoding(&utf8(enc))))
+    write_bytes(w, encode(&utf8(s), encoding(&utf8(enc))))
 });
 
-crate::effect_fn!(rt_stream_end, stream_end_code(w) {
+crate::effect_fn!(rt_stream_write_string_cb, stream_write_string_cb_code(w, s, enc, cb) {
+    let ok = write_bytes(w, encode(&utf8(s), encoding(&utf8(enc))));
+    later(cb);
+    ok
+});
+
+/// Ends a writable stream. A file stream closes its descriptor (never a standard one's) and emits `finish` and `close`
+/// from the event loop, so listeners added after `end` still hear them, as on Node.
+unsafe fn end(w: u64) {
+    if int_of(field(w, 1)) == WRITE_FILE {
+        let fd = stream_id(w) as i32;
+        if fd < 0 { return }
+        if !standard(fd) {
+            libc::close(fd);
+            put(w, 3, imm(-1));
+        }
+        let w = Own::share(w);
+        spawn(async move {
+            emit(w.raw(), b"finish");
+            if !standard(fd) { emit(w.raw(), b"close") }
+        });
+        return;
+    }
     close_pipe_writer(stream_id(w));
     emit(w, b"finish");
     if int_of(field(w, 1)) != SOCKET { emit(w, b"close") }
+}
+
+crate::effect_fn!(rt_stream_end, stream_end_code(w) {
+    end(w);
+    UNIT
+});
+
+crate::effect_fn!(rt_stream_end_cb, stream_end_cb_code(w, cb) {
+    end(w);
+    later(cb);
     UNIT
 });
 
 crate::effect_fn!(rt_stream_destroy, stream_destroy_code(w) {
-    if int_of(field(w, 1)) == SOCKET {
-        crate::net::stop(stream_id(w));
-    } else {
-        close_pipe_writer(stream_id(w));
-        emit(w, b"close");
+    match int_of(field(w, 1)) {
+        SOCKET => crate::net::stop(stream_id(w)),
+        READ_FILE | WRITE_FILE => {
+            pause(w);
+            let fd = stream_id(w) as i32;
+            if fd >= 0 && !standard(fd) {
+                libc::close(fd);
+                put(w, 3, imm(-1));
+            }
+            emit(w, b"close");
+        }
+        _ => {
+            close_pipe_writer(stream_id(w));
+            emit(w, b"close");
+        }
     }
+    UNIT
+});
+
+// `setEncoding`: the stream's `data` is strings from the next chunk on.
+crate::effect_fn!(rt_stream_set_encoding, stream_set_encoding_code(r, enc) {
+    ENCODINGS.insert(r, utf8(enc).to_vec());
     UNIT
 });
 
@@ -274,11 +412,15 @@ crate::effect_fn!(rt_stream_pipe, stream_pipe_code(r, w) {
         let wf = int_of(field(w.raw(), 3)) as i32;
         if rf < 0 || wf < 0 { return }
         put(r.raw(), 3, imm(-1));
-        put(w.raw(), 3, imm(-1));
+        // Piping into stdout or stderr leaves it open for later writes, as Node does.
+        if !standard(wf) { put(w.raw(), 3, imm(-1)) }
         let res = tokio::task::spawn_blocking(move || {
-            let mut src = std::fs::File::from_raw_fd(rf);
-            let mut dst = std::fs::File::from_raw_fd(wf);
-            std::io::copy(&mut src, &mut dst)
+            let mut src = std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(rf));
+            let mut dst = std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(wf));
+            let res = std::io::copy(&mut *src, &mut *dst);
+            if !standard(rf) { drop(std::mem::ManuallyDrop::into_inner(src)) }
+            if !standard(wf) { drop(std::mem::ManuallyDrop::into_inner(dst)) }
+            res
         }).await;
         match res {
             Ok(Ok(_)) => {

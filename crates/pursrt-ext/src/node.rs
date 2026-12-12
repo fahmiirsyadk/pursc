@@ -123,7 +123,10 @@ extern "C-unwind" fn chdir_code(f: u64, _: u64) -> u64 {
 pub unsafe extern "C-unwind" fn rt_process_exit(code: u64) -> u64 { effect(exit_code, &[code]) }
 
 #[no_mangle]
-pub unsafe extern "C-unwind" fn rt_process_exit_ok() -> u64 { effect(exit_code, &[imm(0)]) }
+pub unsafe extern "C-unwind" fn rt_process_exit_ok() -> u64 { effect(exit_default_code, &[]) }
+
+/// `process.exit()` with no code exits with `process.exitCode`, or 0 when it is unset.
+extern "C-unwind" fn exit_default_code(_: u64, _: u64) -> u64 { unsafe { std::process::exit(rt_exit_code().max(0) as i32) } }
 
 extern "C-unwind" fn exit_code(f: u64, _: u64) -> u64 { unsafe { std::process::exit((cap(f, 0) as i64 >> 1) as i32) } }
 
@@ -288,3 +291,80 @@ crate::effect_fn!(rt_os_loadavg, os_loadavg_code() {
     for (i, x) in xs.into_iter().enumerate() { *arr.add(2 + i) = boxed_num(x); }
     arr as u64
 });
+
+crate::effect_fn!(rt_process_set_exit_code, set_exit_code_code(code) {
+    rt_set_exit_code(crate::buffer::int_of(code));
+    UNIT
+});
+
+// `process.exitCode` as a `Nullable Int`: null until it is set.
+crate::effect_fn!(rt_process_get_exit_code, get_exit_code_code() {
+    match rt_exit_code() { -1 => NULLISH, c => imm(c) }
+});
+
+crate::effect_fn!(rt_process_uptime, uptime_code() { boxed_num(rt_uptime()) });
+
+// The resident set size in bytes: the current size from `/proc/self/statm` on Linux, the peak elsewhere.
+crate::effect_fn!(rt_process_memory_rss, memory_rss_code() {
+    let page = libc::sysconf(libc::_SC_PAGESIZE).max(1) as i64;
+    let current = std::fs::read_to_string("/proc/self/statm").ok()
+        .and_then(|s| s.split_whitespace().nth(1).and_then(|n| n.parse::<i64>().ok()))
+        .map(|pages| pages * page);
+    let rss = current.unwrap_or_else(|| {
+        let mut u: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut u);
+        if cfg!(target_os = "macos") { u.ru_maxrss as i64 } else { u.ru_maxrss as i64 * 1024 }
+    });
+    imm(rss.min(i32::MAX as i64))
+});
+
+// A native program takes no runtime options, so `process.execArgv` is empty.
+crate::effect_fn!(rt_process_exec_argv, exec_argv_code() {
+    let arr = rt_alloc(ARR, 1);
+    *arr.add(1) = 0;
+    arr as u64
+});
+
+// Runs the effect on the event loop once the current code has returned, before timers and I/O that are already due.
+crate::effect_fn!(rt_process_next_tick, next_tick_code(cb) {
+    let cb = Own::share(cb);
+    spawn(async move { dec(rt_apply(cb.into_raw(), UNIT)) });
+    UNIT
+});
+
+/// `process.stdin`, `process.stdout` and `process.stderr`: one stream each for the whole program, so a listener added
+/// through one reference is seen through every other. Standard input is read like a file stream once something listens
+/// for its data; the two outputs are written as a file write stream is, straight to the descriptor.
+static mut STDIO: [u64; 3] = [0; 3];
+
+unsafe fn stdio(fd: usize) -> u64 {
+    if STDIO[fd] == 0 {
+        let kind = if fd == 0 { crate::stream::READ_FILE } else { crate::stream::WRITE_FILE };
+        let s = crate::stream::stream(kind, b"", fd as i64);
+        rt_immortal(s);
+        STDIO[fd] = s;
+    }
+    STDIO[fd]
+}
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_stdin() -> u64 { stdio(0) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_stdout() -> u64 { stdio(1) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_stderr() -> u64 { stdio(2) }
+
+/// Whether a standard stream is a terminal. Node's own `process.stdinIsTTY` is undefined (the package reads a property
+/// Node doesn't have), which shows as false; pursc answers what the name says.
+unsafe fn is_tty(fd: i32) -> u64 { if libc::isatty(fd) == 1 { TRUE } else { FALSE } }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_stdin_is_tty() -> u64 { is_tty(0) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_stdout_is_tty() -> u64 { is_tty(1) }
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_process_stderr_is_tty() -> u64 { is_tty(2) }

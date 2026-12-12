@@ -1,6 +1,7 @@
 -- | logstat: summarize a web server access log, as an operator would run it on a day's log.
 -- |
 -- |   logstat [--json] [--top N] FILE
+-- |   zcat access.log.gz | logstat -
 -- |
 -- | Each line is in the combined log format with the request time in seconds at the end:
 -- |
@@ -8,7 +9,7 @@
 -- |
 -- | Paths are grouped into routes (the query is dropped and numeric segments become `:id`), and for each route the
 -- | report gives requests, server errors, bytes sent and the median and 99th percentile request time. The file is
--- | read line by line through `node:readline`, so memory stays flat however long the log is.
+-- | read line by line through `node:readline`, so memory stays flat however long the log is. `-` reads standard input.
 module Main where
 
 import Prelude
@@ -34,7 +35,7 @@ import Effect.Ref as Ref
 import Foreign.Object as Object
 import Node.EventEmitter (on_)
 import Node.FS.Stream (createReadStream)
-import Node.Process (argv, exit')
+import Node.Process (argv, exit', stdin)
 import Node.ReadLine (closeH, createInterface, lineH)
 import Partial.Unsafe (unsafePartial)
 
@@ -199,11 +200,11 @@ main = do
   args <- Array.drop 2 <$> argv
   case parseArgs args of
     Nothing -> do
-      log "usage: logstat [--json] [--top N] FILE"
+      log "usage: logstat [--json] [--top N] FILE  (- reads standard input)"
       exit' 2
     Just o -> do
       stats <- Ref.new emptyStats
-      input <- createReadStream o.file
+      input <- if o.file == "-" then pure stdin else createReadStream o.file
       rl <- createInterface input mempty
       rl # on_ lineH \line -> Ref.modify_ (step line) stats
       rl # on_ closeH do

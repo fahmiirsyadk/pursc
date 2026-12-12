@@ -565,10 +565,28 @@ fn stack_size(s: &str) -> Option<usize> {
     n.trim().parse::<usize>().ok().and_then(|n| n.checked_shl(shift)).filter(|&n| n >= 64 << 10)
 }
 
+/// `process.exitCode`: the status the program exits with when it ends by itself or calls `process.exit()` with no
+/// code. Node's default is unset, which exits 0.
+static mut EXIT_CODE: Option<i32> = None;
+
+/// When the program started, for `process.uptime()`.
+static mut STARTED: Option<std::time::Instant> = None;
+
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_set_exit_code(code: i64) { EXIT_CODE = Some(code as i32) }
+
+/// The exit code that `process.exitCode` was set to, or -1 when it is unset.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_exit_code() -> i64 { EXIT_CODE.map_or(-1, i64::from) }
+
+/// Seconds since the program started.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_uptime() -> f64 { STARTED.map_or(0.0, |t| t.elapsed().as_secs_f64()) }
+
 #[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
-    unsafe { trace::init(); unwind::register(&raw const pursc_frames) };
+    unsafe { STARTED = Some(std::time::Instant::now()); trace::init(); unwind::register(&raw const pursc_frames) };
     if std::env::var_os("PURSC_STATS").is_some_and(|v| v == "2") { unsafe { LIVE = Some(HashSet::new()) } }
     let mut size = std::env::var("PURSC_STACK_SIZE").ok().and_then(|s| stack_size(&s)).unwrap_or(1 << 30);
     let t = loop {
@@ -583,7 +601,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     };
     t.join().expect("main thread");
     unsafe { report_stats() };
-    0
+    unsafe { EXIT_CODE.unwrap_or(0) }
 }
 
 #[cfg(test)]

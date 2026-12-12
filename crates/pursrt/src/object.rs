@@ -349,6 +349,19 @@ pub unsafe extern "C-unwind" fn rt_obj_unsafe_index(obj: u64, k: u64) -> u64 {
     }
 }
 
+/// The value at `k` (owned), or 0 when the object has no such key.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_obj_get(obj: u64, k: u64) -> u64 {
+    match find_idx(obj, k) {
+        Some(s) => {
+            let v = val(obj as *mut u64, s);
+            inc(v);
+            v
+        }
+        None => 0,
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_obj_copy_st(x: u64, _: u64) -> u64 {
     if tag(x as *mut u64) == STO {
