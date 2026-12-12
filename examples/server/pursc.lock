@@ -11,6 +11,7 @@
     "exceptions",
     "foreign-object",
     "integers",
+    "js-timers",
     "maybe",
     "node-buffer",
     "node-process",
@@ -122,6 +123,10 @@
     "invariant": {
       "version": "6.0.0",
       "sha256": "1f2a13d48e6a20746af114998e2eb3643bea9e95632f0ef8f2eb6b2b066daacc"
+    },
+    "js-timers": {
+      "version": "6.1.0",
+      "sha256": "99810be338c53b3ac37950a747d1e0de9719681662941eb33c6699e1fcd19b38"
     },
     "lazy": {
       "version": "6.0.0",

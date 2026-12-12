@@ -9,6 +9,7 @@ import Effect.Aff (Aff)
 import Effect.Console (log)
 import Effect.Exception (message)
 import Effect.Ref as Ref
+import Effect.Timer (setInterval)
 import Node.Process (pid)
 import Pursc.HTTP (Reply, end, eventStream, runAffFx, sendEvent, serveReply, text)
 import Pursc.HTTP.Api (noBody)
@@ -29,7 +30,10 @@ missing = { name: "missing", request: noBody, response: json int }
 main :: Effect Unit
 main = do
   provide counter 0 \total n -> Tuple (total + n) (total + n)
-  leader (log "leader")
+  -- The leader's repeating timer keeps running until the server stops, and must not keep the process alive after.
+  leader do
+    log "leader"
+    void (setInterval 20 (pure unit))
   serveReply 8080 (dispatch app \_ r -> text r "Hello, World!")
 
 app :: Array (Route Handler)

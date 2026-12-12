@@ -38,6 +38,11 @@ pub unsafe extern "C-unwind" fn rt_set_timeout(ms: u64, f: u64, _: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_set_interval(ms: u64, f: u64, _: u64) -> u64 { start(int_of(ms), f, true) }
 
+/// Clears every timer still set: the server has stopped on a signal, which on Node would end the program.
+pub(crate) unsafe fn clear_all() {
+    for (_, cancel) in std::mem::take(&mut TIMERS) { let _ = cancel.send(()); }
+}
+
 #[no_mangle]
 pub unsafe extern "C-unwind" fn rt_clear_timer(id: u64, _: u64) -> u64 {
     if let Some(cancel) = TIMERS.remove(&int_of(id)) { let _ = cancel.send(()); }

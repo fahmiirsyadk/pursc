@@ -236,6 +236,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: scripts/pg-test.sh
 
+  fuzz:
+    name: fuzz (random programs vs Node, no leaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: cargo build --release
+      # Each random program must print what Node prints and end with 0 live cells, with Cranelift and with LLVM.
+      # A new range of seeds each run would find more, but a fixed one keeps a red run reproducible.
+      - run: fuzz/run.sh 1 150
+      - run: fuzz/run.sh 1 40 --llvm
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: fuzz/work/failed/
+
   corpus:
     name: corpus (44 registry packages vs Node)
     runs-on: ubuntu-latest

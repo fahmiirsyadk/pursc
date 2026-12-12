@@ -335,9 +335,12 @@ unsafe fn serve(f: u64, mode: Mode) {
         mode,
         forward_kids: me == 0 && n > 1,
     });
-    run(server, mine, tls);
+    let signalled = run(server, mine, tls);
     if me > 0 { rt_report_stats(); std::process::exit(0) }
     crate::workers::stop();
+    // On Node the signal ends the process. Here the program runs on after the server drains, so the timers still set,
+    // such as a repeating one that `leader` started, are cleared rather than keeping it alive.
+    if signalled { crate::timer::clear_all() }
     if let Some(w) = watcher { let _ = w.join(); }
 }
 
@@ -433,8 +436,12 @@ impl Server {
     }
 }
 
-fn run(server: Rc<Server>, listener: StdListener, tls: Option<TlsAcceptor>) {
-    block_on(accept(listener, server, tls))
+/// Serves until the server is stopped; true when a signal stopped it.
+fn run(server: Rc<Server>, listener: StdListener, tls: Option<TlsAcceptor>) -> bool {
+    let signalled = Rc::new(Cell::new(false));
+    let s = signalled.clone();
+    block_on(async move { s.set(accept(listener, server, tls).await) });
+    signalled.get()
 }
 
 /// Runs hyper's HTTP/2 streams as tasks on the program's thread, where the handlers' values live.
@@ -524,7 +531,7 @@ async fn wait_sig(sig: &mut Option<tokio::signal::unix::Signal>) {
     }
 }
 
-async fn accept(listener: StdListener, server: Rc<Server>, tls: Option<TlsAcceptor>) {
+async fn accept(listener: StdListener, server: Rc<Server>, tls: Option<TlsAcceptor>) -> bool {
     let listener = TcpListener::from_std(listener).expect("listening");
     let mut sigint = signal(SignalKind::interrupt()).ok();
     let mut sigterm = signal(SignalKind::terminate()).ok();
@@ -554,7 +561,7 @@ async fn accept(listener: StdListener, server: Rc<Server>, tls: Option<TlsAccept
                     }
                 });
             }
-            _ = server.stop.notified() => return,
+            _ = server.stop.notified() => return false,
             _ = wait_sig(&mut sigint) => break,
             _ = wait_sig(&mut sigterm) => break,
         }
@@ -572,6 +579,7 @@ async fn accept(listener: StdListener, server: Rc<Server>, tls: Option<TlsAccept
     if server.open.get() > 0 {
         let _ = tokio::time::timeout(server.shutdown_timeout, server.stop.notified()).await;
     }
+    true
 }
 
 /// Reads the body (capped at `server.max_body`), or leaves it to the handler under `serveBody`, then answers. The request that reaches `max` or runs during

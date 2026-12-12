@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # WorkersServer with 1 and 4 workers: a publish reaches the subscribers of every worker, a service called from every
-# worker keeps one state, a call to an unknown service fails, and the leader effect runs once. Every worker must exit
-# with 0 live cells. Needs: cargo, cc and curl.
+# worker keeps one state, a call to an unknown service fails, and the leader effect runs once. The repeating timer
+# the leader starts must not keep the parent alive after SIGTERM, and every worker must exit with 0 live cells.
+# Needs: cargo, cc and curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release -q

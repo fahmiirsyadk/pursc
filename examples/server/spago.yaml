@@ -10,6 +10,7 @@ package:
     - exceptions
     - foreign-object
     - integers
+    - js-timers
     - maybe
     - node-buffer
     - node-process
