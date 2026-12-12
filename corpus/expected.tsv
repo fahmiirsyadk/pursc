@@ -1,0 +1,44 @@
+prelude	yes	yes	yes	none
+arrays	yes	yes	yes	none
+strings	yes	yes	yes	none
+integers	yes	yes	yes	none
+numbers	yes	yes	yes	none
+maybe	no test/ directory at v6.0.0	-	-	-
+either	yes	yes	yes	none
+tuples	no test/ directory at v7.0.0	-	-	-
+foldable-traversable	yes	yes	yes	none
+lists	yes	yes	yes	none
+ordered-collections	yes	yes	yes	none
+unfoldable	yes	yes	yes	none
+control	yes	yes	yes	none
+tailrec	yes	yes	yes	none
+refs	yes	yes	yes	none
+st	yes	yes	yes	none
+exceptions	no test/ directory at v6.1.0	-	-	-
+partial	yes	yes	yes	none
+assert	no test/ directory at v6.0.0	-	-	-
+enums	yes	yes	yes	none
+newtype	no test/ directory at v5.0.0	-	-	-
+identity	no test/ directory at v6.0.0	-	-	-
+lazy	no test/ directory at v6.0.0	-	-	-
+nonempty	yes	yes	yes	none
+bifunctors	no test/ directory at v6.1.0	-	-	-
+functions	no test/ directory at v6.0.0	-	-	-
+unsafe-coerce	yes	yes	yes	none
+record	yes	yes	yes	none
+quickcheck	yes	no	yes	none
+node-fs	yes	no	yes	none
+node-process	no test/ directory at v11.2.0	-	-	-
+node-buffer	yes	yes	yes	none
+node-path	yes	yes	yes	none
+aff	yes	yes	yes	none
+parallel	no: in Test.Main.get: foreign import Test.Main.getImpl is not implemented (hint: provide a C implementation via `ffi` in pur	-	-	-
+free	yes	yes	yes	none
+argonaut-generic	yes	yes	yes	none
+argonaut-codecs	yes	yes	yes	none
+catenable-lists	yes	yes	yes	none
+orders	yes	yes	yes	none
+variant	yes	yes	yes	none
+foreign-object	yes	yes	yes	none
+datetime	yes	yes	yes	none
+transformers	yes	no	yes	none

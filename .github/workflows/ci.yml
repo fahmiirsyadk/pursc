@@ -223,3 +223,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: scripts/pg-test.sh
+
+  corpus:
+    name: corpus (44 registry packages vs Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      # Each package's test Main must compile, match Node's output and exit code, and leak what
+      # corpus/expected.tsv says it leaks. An optimizer change once broke three of these unnoticed.
+      - run: scripts/corpus.sh --check
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-logs
+          path: |
+            corpus/results.md
+            corpus/bin/*/*.log
+            corpus/bin/*/*.out
+            corpus/bin/*/stats.txt
+            corpus/bin/actual.tsv
