@@ -215,6 +215,9 @@ jobs:
       - name: Messages between workers
         run: scripts/workers-test.sh
 
+      - name: pursc watch (edits, a type error, a new module, no refused requests)
+        run: scripts/watch-test.sh
+
       # The full benchmark uses 1,000,000 lines; here a small log checks that the native report and JSON match
       # Node's and that the --checked build leaks nothing.
       - name: Real program (examples/logstat) vs Node

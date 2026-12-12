@@ -22,7 +22,7 @@ pursc --help
 - **`install`** downloads the packages the lock names. Builds run it for you, so it is mostly for warming a cache.
 - **`build`** writes a binary per module with a `main`. `-o` moves the output directory; `run` and `test` build and then execute.
 - **`test`** with `--filter <text>` builds and runs only the programs under `test/` whose module name contains `<text>` (case-sensitive), printing each name before it runs. It runs them all, then exits 1 if any of them fails.
-- **`watch`** rebuilds on save. `watch run` restarts the program each time.
+- **`watch`** rebuilds on save. `watch run` restarts the program each time. A program that serves HTTP is replaced without closing its port: the new build takes the listening socket over and the old one finishes its open requests, so no request is refused during a restart, and a build that fails to compile leaves the old one serving. When one module changed and its interface didn't, `purs ide` recompiles it alone, and on Linux the build links against the runtime as a shared library, so a save shows in the next response in about a quarter of a second.
 - **`serve`** is the web loop: incremental browser builds, live reload, and the API restarted beside them.
 - **`sources`** prints the globs a compiler or an editor needs: `src/`, `test/` and `web/` where they exist, then every locked package.
 

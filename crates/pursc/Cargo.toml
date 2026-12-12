@@ -17,6 +17,8 @@ cranelift-native = "0.138.0"
 cranelift-object = "0.138.0"
 flate2 = "1.1.11"
 gimli = { version = "0.33.0", default-features = false, features = ["write"] }
+libc = "0.2"
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 object = { version = "0.40.0", default-features = false, features = ["read_core", "archive", "elf", "std"] }
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }

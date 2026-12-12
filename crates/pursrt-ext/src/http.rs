@@ -293,8 +293,13 @@ unsafe fn serve(f: u64, mode: Mode) {
         eprintln!("[pursc] start async work after serve, not before: workers fork from the program's thread");
         std::process::exit(1)
     }
-    let reuseport = n > 1 && cfg!(target_os = "linux");
-    let mut listeners = match (0..if reuseport { n } else { 1 }).map(|_| listener(host, port, reuseport)).collect::<io::Result<Vec<_>>>() {
+    let handoff = std::env::var("PURSC_HANDOFF_FD").ok().and_then(|f| f.parse::<i32>().ok());
+    let reuseport = n > 1 && cfg!(target_os = "linux") && handoff.is_none();
+    let bound = match handoff {
+        Some(fd) => dev_listener(fd, host, port).map(|l| vec![l]),
+        None => (0..if reuseport { n } else { 1 }).map(|_| listener(host, port, reuseport)).collect::<io::Result<Vec<_>>>(),
+    };
+    let mut listeners = match bound {
         Ok(l) => l,
         Err(e) => crate::throw(&format!("serve: cannot listen on {host}:{port}: {e}")),
     };
@@ -353,6 +358,41 @@ fn listener(host: std::net::IpAddr, port: u16, reuseport: bool) -> io::Result<St
     s.listen(1024)?;
     s.set_nonblocking(true)?;
     Ok(s.into())
+}
+
+mod handoff {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../handoff.rs"));
+}
+
+/// Under `pursc watch` or `pursc serve` (`PURSC_HANDOFF_FD`), the listening socket the previous build of this program
+/// bound for the same address, else a new one that is handed to the watcher for the next build (see handoff.rs).
+/// Workers then share it as they do outside Linux.
+fn dev_listener(fd: i32, host: std::net::IpAddr, port: u16) -> io::Result<StdListener> {
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    // The descriptor is inherited by whatever this program runs, with the variable. Only a Unix socket is ours.
+    let unix = unsafe {
+        let mut addr: libc::sockaddr_storage = std::mem::zeroed();
+        let mut len = std::mem::size_of_val(&addr) as libc::socklen_t;
+        libc::getsockname(fd, (&mut addr as *mut libc::sockaddr_storage).cast(), &mut len) == 0 && addr.ss_family as i32 == libc::AF_UNIX
+    };
+    if !unix { return listener(host, port, false) }
+    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    let mut sock = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+    if writeln!(sock, "LISTEN {} {host} {port}", std::process::id()).is_err() { return listener(host, port, false) }
+    let fd = sock.as_raw_fd();
+    match unsafe { handoff::recv_fd(fd) } {
+        Ok((b'Y', Some(inherited))) => {
+            let l = unsafe { StdListener::from_raw_fd(inherited) };
+            l.set_nonblocking(true)?;
+            Ok(l)
+        }
+        _ => {
+            let l = listener(host, port, false)?;
+            let _ = unsafe { handoff::send_fd(fd, b'B', Some(l.as_raw_fd())) };
+            Ok(l)
+        }
+    }
 }
 
 /// First step in a forked worker: it dies with the parent's thread, and it counts its own cells from here on.

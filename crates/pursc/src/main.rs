@@ -17,6 +17,7 @@ mod rc;
 mod repr;
 mod unbox;
 mod cli;
+mod dev;
 mod pkg;
 mod runtime;
 mod web;
@@ -27,7 +28,7 @@ mod mime {
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::{Path, PathBuf}, process::Command, time::Instant};
 
-const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--embed <dir>] [--checked] [--debug] [--release] [--llvm] [--target <triple>] [--dump-ir] [--time] [--list-missing]";
+const USAGE: &str = "usage: pursc <output/Main/corefn.json> -o <output> [--ffi <manifest>] [--embed <dir>] [--checked] [--debug] [--dev] [--release] [--llvm] [--target <triple>] [--dump-ir] [--time] [--list-missing]";
 
 fn include_dirs() -> Result<Vec<PathBuf>> {
     let mut dirs = vec![];
@@ -131,8 +132,14 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    backend(&args)
+}
+
+/// The backend: one CoreFn module and everything it imports to one binary. `pursc build` runs it as a child process
+/// per binary; `pursc watch` runs it in its own process, where `corefn::load` keeps the modules it parsed.
+pub fn backend(args: &[String]) -> Result<()> {
     let (mut out, mut input, mut ffi_paths, mut checked, mut dump_ir, mut time, mut list, mut debug, mut use_llvm) = (None, None, vec![], false, false, false, false, false, false);
-    let (mut target, mut embed) = (None, None);
+    let (mut target, mut embed, mut dev) = (None, None, false);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -142,6 +149,7 @@ fn main() -> Result<()> {
             "--target" => target = Some(it.next().context(USAGE)?.clone()),
             "--checked" => checked = true,
             "--debug" => debug = true,
+            "--dev" => dev = true,
             "--release" | "--llvm" => use_llvm = true,
             "--dump-ir" => dump_ir = true,
             "--time" => time = true,
@@ -239,23 +247,41 @@ fn main() -> Result<()> {
     let effective = target.as_deref().unwrap_or(runtime::HOST);
     let macos = effective.contains("-apple-");
     let musl = effective.contains("-musl");
+    // Linked under another name and renamed, so a build can replace a binary that is running (`pursc watch`).
+    let linked = format!("{out}.linking{}", std::process::id());
     let mut link_flags: Vec<&str> = if macos {
-        vec!["-o", &out, "-Wl,-dead_strip", "-Wl,-S", "-liconv"]
+        vec!["-o", &linked, "-Wl,-dead_strip", "-Wl,-S", "-liconv"]
     } else if musl {
-        vec!["-o", &out, "-static", "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
+        vec!["-o", &linked, "-static", "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
     } else {
-        vec!["-o", &out, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
+        vec!["-o", &linked, "-s", "-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
     };
     if debug { link_flags.retain(|f| *f != "-s" && *f != "-Wl,-S"); }
     let ld_override = std::env::var("PURSC_LINKER").ok();
     let fast_ld = fast_linker_flag_with(&cc, macos, musl, ld_override.as_deref());
-    let runtime = if macos || debug || fast_ld.is_some() { None } else { runtime::prelinked(&archive, &cc) }.unwrap_or(archive);
+    // --dev (pursc watch and serve): on Linux, link against the runtime as a shared library, found through the
+    // binary's rpath. The binary only runs here, beside the cache, so it doesn't need to stand alone.
+    let shared = (dev && !macos && !musl && target.is_none()).then(|| runtime::shared(&archive, &cc, fast_ld)).flatten();
+    let rpath = shared.as_ref().and_then(|so| so.parent()).map(|d| format!("-Wl,-rpath,{}", d.display()));
+    if shared.is_some() {
+        link_flags.retain(|f| *f != "-s" && *f != "-Wl,--gc-sections");
+        link_flags.extend(rpath.as_deref());
+    }
+    let runtime = match shared {
+        Some(so) => so,
+        None => if macos || debug || fast_ld.is_some() { None } else { runtime::prelinked(&archive, &cc) }.unwrap_or(archive),
+    };
     let mut status = run_link(&cc, &obj_path, &user_inputs, &runtime, &link_flags, fast_ld, &extra_flags)?;
     if !status.success() && fast_ld.is_some() && ld_override.is_none() {
         status = run_link(&cc, &obj_path, &user_inputs, &runtime, &link_flags, None, &extra_flags)?;
     }
     std::fs::remove_file(&obj_path)?;
     for uo in temp_objs { let _ = std::fs::remove_file(uo); }
+    if status.success() {
+        std::fs::rename(&linked, &out).with_context(|| format!("replacing {out}"))?;
+    } else {
+        let _ = std::fs::remove_file(&linked);
+    }
     if !status.success() {
         if let Some(t) = target.as_deref().filter(|t| *t != runtime::HOST) && std::env::var_os("CC").is_none() {
             let hint = if t.contains("-musl") { "musl-gcc" } else { "aarch64-linux-gnu-gcc" };

@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus},
+    process::{Command, ExitStatus},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -120,13 +120,28 @@ fn has_help(args: &[String]) -> bool {
     args.iter().take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help")
 }
 
-fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<Option<Child>> {
+/// With `build_only`, `run` builds and returns the binary to run instead of running it.
+fn run_action(dir: &Path, action: &str, opts: &Opts, build_only: bool) -> Result<Option<PathBuf>> {
+    run_action_with(dir, action, opts, build_only, None, &[])
+}
+
+/// `run_action`, rebuilding through `purs ide` (see `dev::Ide`) when `changed` allows.
+fn run_action_with(dir: &Path, action: &str, opts: &Opts, build_only: bool, ide: Option<&mut crate::dev::Ide>, changed: &[PathBuf]) -> Result<Option<PathBuf>> {
     ensure!(matches!(action, "check" | "build" | "run" | "test"), USAGE);
     check_flags(action, opts)?;
     ensure!(action != "test" || dir.join("test").is_dir(), "pursc test runs the programs under test/, and there is no test/ directory");
     ensure!(!opts.web || (action == "build" && !opts.llvm && opts.target.is_none()), "--web only applies to build, without --release/--llvm or --target: web.build commands optimize");
     let p = Project::open(dir)?;
-    let out_dir = p.compile(extra_dir(action, opts))?;
+    let mut ide = ide;
+    let rebuilt = !opts.web && ide.as_deref_mut().is_some_and(|i| i.rebuild(changed));
+    let out_dir = match ide {
+        _ if rebuilt => dir.join("output"),
+        ide => {
+            let out = p.compile(extra_dir(action, opts))?;
+            if let Some(ide) = ide { ide.compiled() }
+            out
+        }
+    };
     if action == "check" {
         return Ok(None);
     }
@@ -170,9 +185,8 @@ fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<
         return Ok(None);
     }
     let exe = bin.join(&mains[0]);
-    if spawn_run && action == "run" {
-        let child = Command::new(&exe).args(&opts.rest).spawn().with_context(|| format!("running {}", exe.display()))?;
-        return Ok(Some(child));
+    if build_only && action == "run" {
+        return Ok(Some(exe));
     }
     let status = exec(&exe, &opts.rest)?;
     if !status.success() { std::process::exit(status.code().unwrap_or(1)) }
@@ -190,49 +204,57 @@ fn watch(dir: &Path, args: &[String]) -> Result<()> {
         Some(m @ ("run" | "test" | "build" | "check")) => (m, &args[1..]),
         _ => ("run", args),
     };
-    let opts = parse(rest)?;
+    let mut opts = parse(rest)?;
     check_flags(action, &opts)?;
+    opts.dev = true;
     let extra = extra_dir(action, &opts);
-    let mut snap = snapshot_project(dir, extra);
-    let mut child: Option<Child> = None;
+    let mut changes = crate::dev::Changes::new(dir, &watched(dir, extra), || snapshot_project(dir, extra));
+    let mut program = crate::dev::Program::default();
+    let mut ide = None;
+    let mut changed = vec![];
     loop {
-        stop(&mut child);
-        match run_action(dir, action, &opts, action == "run") {
-            Ok(c) => {
-                child = c;
-                eprintln!("pursc: watching ({action})... Ctrl-C to stop");
+        // A build that fails leaves the running one serving, so the page still loads while the error is fixed.
+        if action != "run" { program.stop() }
+        let built = run_action_with(dir, action, &opts, true, ide.as_mut(), &changed);
+        // Started after the first build, which writes the externs it loads, and kept for the rest of the session.
+        if ide.is_none() && built.is_ok() && !opts.web {
+            if let Ok(p) = Project::open(dir) && let Ok(purs) = purs::binary(&p.home) {
+                ide = crate::dev::Ide::start(&purs, dir, &pkg::sources(dir, &p.home, &p.lock, extra.as_slice()));
             }
+        }
+        match built {
+            Ok(Some(exe)) => match program.restart(&exe, &opts.rest) {
+                Ok(()) => eprintln!("pursc: watching ({action})... Ctrl-C to stop"),
+                Err(e) => eprintln!("pursc: {e:#}"),
+            },
+            Ok(None) => eprintln!("pursc: watching ({action})... Ctrl-C to stop"),
             Err(e) => eprintln!("pursc: {e:#}"),
         }
-        loop {
-            std::thread::sleep(Duration::from_millis(250));
-            let next = snapshot_project(dir, extra);
-            if next != snap {
-                std::thread::sleep(Duration::from_millis(50));
-                snap = snapshot_project(dir, extra);
-                break;
-            }
-        }
+        changed = changes.wait(None).unwrap_or_default();
     }
+}
+
+/// The directories whose files `snapshot_project` reads.
+fn watched(dir: &Path, extra: Option<&str>) -> Vec<PathBuf> {
+    ["src", "ffi"].into_iter().chain(extra).map(|d| dir.join(d)).collect()
 }
 
 /// `pursc serve`: compiles the web app, starts the `web.dev` commands and the dev server, then recompiles on
 /// source changes and reloads the page after a rebuild or when `web.public` or the output directory changes.
 fn serve(dir: &Path, args: &[String]) -> Result<()> {
-    let opts = parse(args)?;
+    let mut opts = parse(args)?;
     check_flags("serve", &opts)?;
+    opts.dev = true;
     let p = Project::open(dir)?;
     let web = &p.manifest.web;
     let out = opts.out.clone().unwrap_or_else(|| dir.join(&web.out));
-    let mut api = None;
+    let mut api = crate::dev::Program::default();
     let mut rebuild = || match p.compile(Some("web")).and_then(|output| {
         crate::web::entry(dir, web)?;
         if web.api.is_none() { return Ok(()) }
-        stop(&mut api);
         let bin = dir.join("bin");
         link(&output, &bin, std::slice::from_ref(&p.manifest.run_main), p.ffi(), &opts)?;
-        api = Some(Command::new(bin.join(&p.manifest.run_main)).args(&opts.rest).spawn()?);
-        Ok(())
+        api.restart(&bin.join(&p.manifest.run_main), &opts.rest)
     }) {
         Ok(()) => true,
         Err(e) => { eprintln!("pursc: {e:#}"); false }
@@ -250,17 +272,18 @@ fn serve(dir: &Path, args: &[String]) -> Result<()> {
         collect_tree(&out, &[], &mut m);
         m
     };
-    let (mut src, mut seen) = (snapshot_project(dir, Some("web")), assets());
+    let mut src = crate::dev::Changes::new(dir, &watched(dir, Some("web")), || snapshot_project(dir, Some("web")));
+    let mut seen = assets();
     loop {
-        std::thread::sleep(Duration::from_millis(250));
+        // Source changes wake this at once. The assets and the web.dev commands are looked at every 250 ms.
+        let changed = src.wait(Some(Duration::from_millis(250))).is_some();
         for (cmd, child) in &mut dev {
             if let Some(status) = child.as_mut().and_then(|k| k.try_wait().ok().flatten()) {
                 eprintln!("pursc: web.dev command exited ({status}): {cmd}");
                 *child = None;
             }
         }
-        let next = snapshot_project(dir, Some("web"));
-        let rebuilt = next != src && { src = next; rebuild() };
+        let rebuilt = changed && rebuild();
         let now = assets();
         if rebuilt || now != seen {
             let changed = now.iter().filter(|(p, s)| seen.get(*p) != Some(s)).map(|(p, _)| p).chain(seen.keys().filter(|p| !now.contains_key(*p)));
@@ -268,13 +291,6 @@ fn serve(dir: &Path, args: &[String]) -> Result<()> {
             seen = now;
             if css_only { server.restyle() } else { server.reload() }
         }
-    }
-}
-
-fn stop(child: &mut Option<Child>) {
-    if let Some(mut c) = child.take() {
-        let _ = c.kill();
-        let _ = c.wait();
     }
 }
 
@@ -364,6 +380,8 @@ struct Opts {
     embed: Option<String>,
     filter: Option<String>,
     rest: Vec<String>,
+    /// Set by watch and serve: link against the shared runtime (`--dev`), since the binary only runs here.
+    dev: bool,
 }
 
 fn parse(args: &[String]) -> Result<Opts> {
@@ -428,14 +446,21 @@ fn link(out: &Path, bin: &Path, modules: &[String], ffi: Option<&Path>, opts: &O
     fs::create_dir_all(bin)?;
     let exe = std::env::current_exe()?;
     pkg::par_map(modules.to_vec(), |m| {
-        let mut cmd = Command::new(&exe);
-        cmd.arg(out.join(&m).join("corefn.json")).arg("-o").arg(bin.join(&m));
-        if let Some(f) = ffi { cmd.arg("--ffi").arg(f); }
-        if opts.debug { cmd.arg("--debug"); }
-        if opts.llvm { cmd.arg("--llvm"); }
-        if let Some(t) = &opts.target { cmd.arg("--target").arg(t); }
-        if let Some(d) = &opts.embed { cmd.arg("--embed").arg(d); }
-        let status = cmd.status()?;
+        let mut args = vec![out.join(&m).join("corefn.json").display().to_string(), "-o".into(), bin.join(&m).display().to_string()];
+        if let Some(f) = ffi { args.extend(["--ffi".into(), f.display().to_string()]); }
+        if opts.debug { args.push("--debug".into()); }
+        if opts.dev && !opts.llvm { args.push("--dev".into()); }
+        if opts.llvm { args.push("--llvm".into()); }
+        if let Some(t) = &opts.target { args.extend(["--target".into(), t.clone()]); }
+        if let Some(d) = &opts.embed { args.extend(["--embed".into(), d.clone()]); }
+        // Under watch, one binary is built in this process, which keeps the CoreFn it parsed for the next build.
+        if opts.dev && modules.len() == 1 {
+            crate::corefn::keep_parsed();
+            // A bug in the backend that panics is reported like a failed build, and the watcher carries on.
+            let built = std::panic::catch_unwind(|| crate::backend(&args)).unwrap_or_else(|_| Err(anyhow::anyhow!("the backend panicked")));
+            return built.with_context(|| format!("building {m}")).map(|()| eprintln!("pursc: built {}", bin.join(&m).display()));
+        }
+        let status = Command::new(&exe).args(&args).status()?;
         ensure!(status.success(), "linking {m} failed");
         eprintln!("pursc: built {}", bin.join(&m).display());
         Ok(())

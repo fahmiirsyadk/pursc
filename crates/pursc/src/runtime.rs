@@ -119,6 +119,27 @@ pub fn prelinked(archive: &Path, cc: &str) -> Option<PathBuf> {
     None
 }
 
+/// The runtime as a shared library beside `archive`, for dev builds on Linux: linking a program against it takes a
+/// few milliseconds instead of the 100+ ms that pulling the needed members out of the 70 MB archive does. Built once
+/// per archive (rebuilt when the archive is newer), atomically, so parallel links can race on it.
+pub fn shared(archive: &Path, cc: &str, linker_flag: Option<&str>) -> Option<PathBuf> {
+    let so = archive.with_extension("so");
+    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    if modified(&so).is_some_and(|o| Some(o) >= modified(archive)) { return Some(so) }
+    let tmp = so.with_extension(format!("so.{}.{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let ok = std::process::Command::new(cc)
+        .args(["-shared", "-Wl,--whole-archive"])
+        .arg(archive)
+        .args(["-Wl,--no-whole-archive", "-lpthread", "-ldl", "-lm", "-o"])
+        .arg(&tmp)
+        .args(linker_flag)
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok && fs::rename(&tmp, &so).is_ok() { return Some(so) }
+    let _ = fs::remove_file(&tmp);
+    None
+}
+
 /// A directory holding `pursc.h`, for C FFI sources.
 pub fn include_dir() -> Result<PathBuf> {
     include_dir_in(&crate::pkg::home()?)

@@ -1,7 +1,7 @@
 //! CoreFn JSON (purs 0.15) -> a small owned AST. Loads a module and everything it imports.
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value as J;
-use std::{collections::{HashMap, HashSet}, path::Path};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::Mutex, time::SystemTime};
 
 #[derive(Clone, Debug)]
 pub enum Lit { Int(i64), Num(f64), Bool(bool), Str(Vec<u16>), Other(String) }
@@ -34,6 +34,7 @@ pub enum Body { Plain(Ex), Guarded(Vec<(Ex, Ex)>) }
 #[derive(Clone, Debug)]
 pub enum Binder { Null, Var(String), Lit(Lit), Named(String, Box<Binder>), Ctor(String, Vec<Binder>), Rec(Vec<(String, Binder)>), Arr(Vec<Binder>) }
 
+#[derive(Clone)]
 pub struct Module {
     pub name: String,
     pub path: String,
@@ -51,7 +52,7 @@ pub fn load(main: &Path) -> Result<Vec<Module>> {
     let (mut parsed, mut queued, mut root) = (HashMap::new(), HashSet::new(), None);
     let mut level = vec![main.to_path_buf()];
     while !level.is_empty() {
-        for (imports, m) in crate::pkg::par_map(std::mem::take(&mut level), |f| parse(&f))? {
+        for (imports, m) in crate::pkg::par_map(std::mem::take(&mut level), |f| parse_kept(&f))? {
             level.extend(imports.iter().filter(|i| queued.insert((*i).clone())).map(|i| out.join(i).join("corefn.json")));
             let name = root.get_or_insert_with(|| m.name.clone());
             queued.insert(name.clone());
@@ -70,6 +71,30 @@ fn order(name: &str, parsed: &mut HashMap<String, (Vec<String>, Module)>, seen: 
         if seen.insert(i.clone()) { order(&i, parsed, seen, mods) }
     }
     mods.push(m);
+}
+
+/// The modules parsed so far, by file, with the file's modification time and length, once `keep_parsed` is called:
+/// `pursc watch` builds the program again after each edit, and most of its modules have not changed.
+static KEPT: Mutex<Option<HashMap<PathBuf, (SystemTime, u64, Vec<String>, Module)>>> = Mutex::new(None);
+
+pub fn keep_parsed() {
+    KEPT.lock().unwrap().get_or_insert_with(HashMap::new);
+}
+
+fn parse_kept(file: &Path) -> Result<(Vec<String>, Module)> {
+    let stamp = std::fs::metadata(file).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    {
+        let kept = KEPT.lock().unwrap();
+        let Some(kept) = kept.as_ref() else { return parse(file) };
+        if let (Some((t, n)), Some((kt, kn, imports, m))) = (stamp, kept.get(file)) && t == *kt && n == *kn {
+            return Ok((imports.clone(), m.clone()));
+        }
+    }
+    let (imports, m) = parse(file)?;
+    if let Some((t, n)) = stamp && let Some(kept) = KEPT.lock().unwrap().as_mut() {
+        kept.insert(file.to_path_buf(), (t, n, imports.clone(), m.clone()));
+    }
+    Ok((imports, m))
 }
 
 /// A CoreFn file's imports (without `Prim`) and module.
