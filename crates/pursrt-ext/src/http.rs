@@ -619,6 +619,12 @@ async fn request(server: Rc<Server>, abort: Rc<Notify>, done: Rc<Notify>, mut re
 
 /// The whole body, or the response that refuses it: 408 past `PURSC_REQUEST_TIMEOUT_MS`, 413 over `max_body`.
 async fn read_body(server: &Server, body: Incoming) -> Result<Bytes, Response<ResBody>> {
+    // A Content-Length over the limit is refused before the body is read, so a client that sent `Expect:
+    // 100-continue` gets the 413 instead of a 100 and then a connection closed under its upload, which macOS reports
+    // as a reset that loses the 413.
+    if body.size_hint().lower() > server.max_body as u64 {
+        return Err(respond(413, vec![], b"Payload Too Large".to_vec(), true));
+    }
     let collect_body = http_body_util::Limited::new(body, server.max_body).collect();
     match match server.request_timeout {
         Some(d) => match tokio::time::timeout(d, collect_body).await {

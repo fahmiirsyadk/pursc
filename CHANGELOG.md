@@ -22,6 +22,8 @@ Entries are numbered by milestone (4.68, 4.69, ...), one per commit; the number 
 
   Native output matches Node byte for byte in both formats, and the `--checked` build frees all 112.9 million cells it allocates. The Cranelift build is 2.9 times as fast as Node with a fifth of its memory; LLVM adds 4–8%. CI runs the same script on a 20,000-line log on all three platforms.
 
+- **CI fixes:** `logstat-bench.sh` reads `pursc sources` without `mapfile`, which macOS's bash 3.2 lacks. A request whose `Content-Length` is over `PURSC_MAX_BODY` gets its 413 before the body is read: curl sends `Expect: 100-continue`, and when the server read past the limit first, macOS reported the closed upload as a reset and curl saw only the 100, which failed `stream-test.sh` on macOS.
+
 ## 4.90: the corpus runs in CI
 
 - **Need:** the last full corpus run in this log is 4.24's ("all 44 match"), and an optimizer change once broke three corpus packages without anyone seeing it (4.14). The corpus needed spago, so CI never ran it.
