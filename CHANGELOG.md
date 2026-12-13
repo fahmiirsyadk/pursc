@@ -1,11 +1,17 @@
 # Changelog
 
-All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM) on 2026-12-03/04, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
+Entries are numbered by milestone (4.68, 4.69, ...), one per commit; the number is not the CLI's version, which `pursc --version` prints and the `v*` release tags carry (0.1.4 at 4.68). All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM) on 2026-12-03/04, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
 
 ## Background
 
 - **Research.** purust (PureScript to Rust source) proved the idea but needed a forked `purs` and minutes of cargo per build. It served 1,098 req/s because its Node-emulation layer sleeps 20 ms per poll.
 - **Design v0.2:** compile straight to a binary with Rust as the compiler, not the target. That means Cranelift for codegen, a prebuilt Rust runtime, Perceus reference counting, and stock `purs` as the frontend.
+
+## 4.89: hashed assets and stylesheet swaps without a reload
+
+- **`web.hash` (`crates/pursc/src/web.rs`):** after the `web.build` commands, `pursc build --web` renames each file in `web.out` that a page or stylesheet references to `name-<hash>.ext` (eight hex digits of its SHA-256) and rewrites the references. It follows HTML `src`/`href`/`srcset`/`poster`/`content` and CSS `url()`/`@import`, with paths resolved against the file or `<base href>`, and hashes a stylesheet only after the fonts and images it uses, so a new font also renames the CSS. Pages, unreferenced files, already-hashed names and absolute URLs are left alone, and copies from earlier builds are removed. The names match `Pursc.HTTP.Static`'s immutable-cache rule. `examples/web` turns it on, and CI checks `dist/index.html` for the hashed names (the `web.bundled` step turns it off, since it compares `dist/index.js` by name).
+- **`pursc serve` swaps stylesheets in place:** when only `.css` files change, the reload stream sends `css` instead of `reload`, and the page swaps in a fresh copy of each `<link rel="stylesheet">`. Component state, form input and scroll position stay as they were. Verified in the browser: a Halogen counter kept its count while a new rule applied. PureScript changes still reload the page.
+- **`docs/content/web.md`:** covers hashed assets, checks run before bundling (a failing `build` command stops the build), build-time values, the stylesheet swap, a pattern for animation libraries (an import that returns its own stop action, run in Halogen's `initialize`/`finalize`; the snippet compiles, and GSAP maps to `gsap.context(...).revert()`), and what is not covered yet: prerendering, hot module replacement for components, and assets referenced only from scripts.
 
 ## 4.88: worker 0 is the hub
 

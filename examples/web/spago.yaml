@@ -10,6 +10,7 @@ package:
       - halogen
     dev:
       - tailwindcss -i web/index.css -o dist/index.css --watch
+    hash: true
     build:
       - esbuild output/pursc-web.js --bundle --minify --outfile=dist/index.js
       - tailwindcss -i web/index.css -o dist/index.css --minify

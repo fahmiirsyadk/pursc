@@ -133,8 +133,11 @@ fn run_action(dir: &Path, action: &str, opts: &Opts, spawn_run: bool) -> Result<
     if opts.web {
         let web = &p.manifest.web;
         let out = opts.out.clone().unwrap_or_else(|| dir.join(&web.out));
-        crate::web::build(dir, web, &out)?;
+        let renamed = crate::web::build(dir, web, &out)?;
         eprintln!("pursc: built output/pursc-web.js (runs {}){}", web.main, if web.build.is_empty() { "; add web.build commands to bundle it" } else { "" });
+        for (from, to) in renamed {
+            eprintln!("pursc: {from} -> {to}");
+        }
         return Ok(None);
     }
     let ffi = p.ffi();
@@ -260,8 +263,10 @@ fn serve(dir: &Path, args: &[String]) -> Result<()> {
         let rebuilt = next != src && { src = next; rebuild() };
         let now = assets();
         if rebuilt || now != seen {
+            let changed = now.iter().filter(|(p, s)| seen.get(*p) != Some(s)).map(|(p, _)| p).chain(seen.keys().filter(|p| !now.contains_key(*p)));
+            let css_only = !rebuilt && changed.into_iter().all(|p| p.extension().is_some_and(|e| e == "css"));
             seen = now;
-            server.reload();
+            if css_only { server.restyle() } else { server.reload() }
         }
     }
 }

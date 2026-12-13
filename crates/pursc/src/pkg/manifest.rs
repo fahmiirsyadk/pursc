@@ -63,6 +63,8 @@ struct WebEntry {
     dev: Vec<String>,
     #[serde(default)]
     build: Vec<String>,
+    #[serde(default)]
+    hash: bool,
 }
 
 /// `package.web`: the browser app in `web/`. `public` (default `web/public`) is served and copied into `out`
@@ -70,6 +72,7 @@ struct WebEntry {
 /// `api` is the address (such as `127.0.0.1:8080`) the native `run` main serves on: `pursc serve` rebuilds and
 /// restarts it with the web app and forwards the requests it has no file for to it. `bundled` says the page loads
 /// `out`'s own `index.js`, built by a `dev` watcher such as `esbuild --watch`, instead of the unbundled modules.
+/// `hash` gives the files the built pages reference content-hashed names after the `build` commands run.
 pub struct Web {
     pub main: String,
     pub public: PathBuf,
@@ -78,6 +81,7 @@ pub struct Web {
     pub bundled: bool,
     pub dev: Vec<String>,
     pub build: Vec<String>,
+    pub hash: bool,
 }
 
 /// `run`, `test` or `web`: the entry module and the dependencies only it needs.
@@ -131,6 +135,7 @@ pub fn load(dir: &Path) -> Result<Manifest> {
             bundled: p.web.bundled,
             dev: p.web.dev,
             build: p.web.build,
+            hash: p.web.hash,
         },
         ffi: p.ffi,
         file,
