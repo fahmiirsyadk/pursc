@@ -226,6 +226,11 @@ impl Validator<'_> {
                 check_v(*f);
                 check_v(*x);
             }
+            Rhs::Apply2(f, x, y) => {
+                check_v(*f);
+                check_v(*x);
+                check_v(*y);
+            }
             Rhs::AllocAt(t, _, a) => {
                 check_v(*t);
                 for &v in a {
@@ -415,6 +420,7 @@ impl Rewriter<'_> {
             Rhs::Call(g, a) => Rhs::Call(g, a.into_iter().map(f).collect()),
             Rhs::Clo(g, a) => Rhs::Clo(g, a.into_iter().map(f).collect()),
             Rhs::Apply(g, x) => Rhs::Apply(f(g), f(x)),
+            Rhs::Apply2(g, x, y) => Rhs::Apply2(f(g), f(x), f(y)),
             Rhs::Alloc(tag, a) => Rhs::Alloc(tag, a.into_iter().map(f).collect()),
             Rhs::AllocAt(t, tag, a) => {
                 let t2 = f(t);
@@ -627,6 +633,7 @@ fn rhs_mentions(r: &Rhs, v: V) -> bool {
         Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Global(_) => false,
         Rhs::Prim(_, a) | Rhs::Call(_, a) | Rhs::Clo(_, a) | Rhs::Alloc(_, a) => a.contains(&v),
         Rhs::Apply(f, x) => *f == v || *x == v,
+        Rhs::Apply2(f, x, y) => *f == v || *x == v || *y == v,
         Rhs::AllocAt(t, _, a) => *t == v || a.contains(&v),
         Rhs::Field(x, ..) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::FreeToken(x) | Rhs::Print(x) | Rhs::SetGlobal(_, x) => *x == v,
         Rhs::Set(r, _, val) => *r == v || *val == v,
@@ -1163,7 +1170,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let repr = repr::analyze(&prog);
         let (out, changed) = run(prog, &repr);
@@ -1210,7 +1217,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let repr = repr::analyze(&prog);
         let (out, changed) = run(prog, &repr);
@@ -1293,7 +1300,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let repr = repr::analyze(&prog);
         let (out, changed) = run(prog, &repr);

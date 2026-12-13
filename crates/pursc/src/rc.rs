@@ -474,6 +474,7 @@ impl Rc {
             }
             Rhs::Alloc(_, a) | Rhs::Clo(_, a) => (a.clone(), vec![]),
             Rhs::Apply(f, x) => (vec![*f, *x], vec![]),
+            Rhs::Apply2(f, x, y) => (vec![*f, *x, *y], vec![]),
             Rhs::AllocAt(t, _, a) => (std::iter::once(*t).chain(a.iter().copied()).collect(), vec![]),
             Rhs::Copy(x) => (vec![*x], vec![]),
             Rhs::Field(x, ..) | Rhs::Select(x, _) | Rhs::Print(x) => (vec![], vec![*x]),
@@ -735,7 +736,7 @@ impl Rc {
     fn may_unwind(&self, r: &Rhs) -> bool {
         match r {
             Rhs::Call(g, _) => self.can_throw[*g],
-            Rhs::Apply(..) => true,
+            Rhs::Apply(..) | Rhs::Apply2(..) => true,
             Rhs::Prim(op, _) => op.may_unwind(),
             _ => false,
         }
@@ -797,7 +798,7 @@ fn compute_can_throw(funcs: &[Func]) -> Vec<bool> {
     fn scan_rhs(r: &Rhs, calls: &mut Vec<usize>) -> bool {
         match r {
             Rhs::Call(g, _) => { calls.push(*g); false }
-            Rhs::Apply(..) => true,
+            Rhs::Apply(..) | Rhs::Apply2(..) => true,
             Rhs::Prim(op, _) => op.may_unwind(),
             Rhs::Block(b) => scan(b, calls),
             _ => false,
@@ -1153,7 +1154,7 @@ mod tests {
                 ret2: false,
             },
         ];
-        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 30, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins: Default::default(), names: Default::default() };
+        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 30, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins: Default::default(), names: Default::default(), entry2: Default::default() };
         let repr = crate::repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, repr, &prog.funcs);
         assert!(!rc.sig[0][1], "node parameter should be borrowed");
@@ -1172,7 +1173,7 @@ mod tests {
             bx(T::Tail(Rhs::Call(0, vec![2]))),
         );
         let funcs = vec![Func { name: "loop_alloc".into(), params: vec![1], body, closure: false, ret2: false }];
-        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 4, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins: Default::default(), names: Default::default() };
+        let prog = Program { funcs, statics: vec![], ncafs: 0, nvars: 4, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins: Default::default(), names: Default::default(), entry2: Default::default() };
         let repr = crate::repr::analyze(&prog);
         let rc = Rc::new(prog.nvars, repr, &prog.funcs);
         assert!(rc.sig[0][0], "self-tail receiving fresh alloc must own parameter");
@@ -1209,7 +1210,7 @@ mod tests {
             closure: false,
             ret2: false,
         };
-        let prog = Program { funcs: vec![f_dup, f_borrow, caller], statics: vec![], ncafs: 0, nvars: 12, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins: Default::default(), names: Default::default() };
+        let prog = Program { funcs: vec![f_dup, f_borrow, caller], statics: vec![], ncafs: 0, nvars: 12, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins: Default::default(), names: Default::default(), entry2: Default::default() };
         let repr = crate::repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, repr, &prog.funcs);
         assert!(rc.sig[0][0], "returned param must be owned");

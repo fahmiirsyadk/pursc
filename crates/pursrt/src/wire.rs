@@ -12,7 +12,7 @@ unsafe fn append_ascii(acc: u64, piece: &[u8]) -> u64 { append_slices(acc, &[], 
 /// `got v j`, with `got` borrowed and `v` owned.
 unsafe fn got(got: u64, v: u64, j: usize) -> u64 {
     inc(got);
-    rt_apply(rt_apply(got, v), imm(j as i64))
+    rt_apply2(got, v, imm(j as i64))
 }
 
 /// `bad msg`, with `bad` borrowed.

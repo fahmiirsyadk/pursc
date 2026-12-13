@@ -133,7 +133,7 @@ jobs:
           }
           compile_with_lock examples
           mkdir -p examples/bin examples/tmp
-          for m in Tests AffTests ParTests StringTests ThrowTests CycleTests RouteTests JsonTests UrlTests SqliteTests StdlibTests TimerTests BigIntTests ArrayBufferTests NetTests WireTests; do
+          for m in Tests AffTests ParTests StringTests ThrowTests CycleTests RouteTests JsonTests UrlTests SqliteTests StdlibTests TimerTests BigIntTests ArrayBufferTests NetTests WireTests CallTests; do
             (ulimit -s unlimited 2>/dev/null || ulimit -s hard; node --stack-size=60000 -e "import('./examples/output/$m/index.js').then(m => m.main())") > examples/bin/expected-$m.txt
             for mode in "" "--checked" "--llvm" "--llvm --checked"; do
               target/release/pursc examples/output/$m/corefn.json -o examples/bin/$m $mode
@@ -168,6 +168,12 @@ jobs:
           grep -A1 '^RBTree.ins ' examples/bin/RBTree.reuse.txt | grep -q 'reuses  T as T' || { cat examples/bin/RBTree.reuse.txt; echo "RBTree.ins: no reuse reported"; exit 1; }
           PURSC_STATS=1 examples/bin/RBTree > /dev/null 2> examples/bin/stats-RBTree.txt
           grep -q ' reused=[1-9][0-9]\{6\}' examples/bin/stats-RBTree.txt || { cat examples/bin/stats-RBTree.txt; echo "RBTree: fewer than a million reuses"; exit 1; }
+          # Unknown functions called with two arguments take both at once: CallBench allocated 25.3 million cells
+          # when every such call built a partial application, and 5.5 million since.
+          target/release/pursc examples/output/CallBench/corefn.json -o examples/bin/CallBench --checked
+          PURSC_STATS=1 examples/bin/CallBench > /dev/null 2> examples/bin/stats-CallBench.txt
+          alloc=$(grep -o 'allocated=[0-9]*' examples/bin/stats-CallBench.txt | cut -d= -f2)
+          [ "${alloc:-0}" -gt 0 ] && [ "$alloc" -lt 8000000 ] || { cat examples/bin/stats-CallBench.txt; echo "CallBench: partial applications are back"; exit 1; }
 
       - name: HTTP server suites (1 and 4 workers, --checked)
         run: |

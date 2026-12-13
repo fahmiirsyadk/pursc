@@ -17,6 +17,9 @@ macro_rules! labels {
 tags! {
     /// Closure cells `[rc | CLO | 1 + ncaptured][code address, raw][captured...]`.
     CLO = 0xFFFF
+    /// Closure cells whose code also takes two arguments at once, for `rt_apply2`:
+    /// `[rc | CLO2 | 2 + ncaptured][code address, raw][two-argument code address, raw][captured...]`.
+    CLO2 = 0xFFF6
     /// Record cells `[rc | REC | 2n][label0, value0, label1, value1, ...]`; labels are immediates.
     REC = 0xFFFE
     /// One-byte string cells `[rc | STR | words][length in units, raw][capacity, raw][units, one byte each...]`.

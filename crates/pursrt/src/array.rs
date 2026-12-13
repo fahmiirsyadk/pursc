@@ -32,7 +32,7 @@ impl Drop for Parts {
 
 unsafe fn apply1(f: u64, x: u64) -> u64 { inc(f); inc(x); rt_apply(f, x) }
 
-unsafe fn apply2(f: u64, x: u64, y: u64) -> u64 { let g = apply1(f, x); inc(y); rt_apply(g, y) }
+unsafe fn apply2(f: u64, x: u64, y: u64) -> u64 { inc(f); inc(x); inc(y); crate::rt_apply2(f, x, y) }
 
 unsafe fn borrowed(x: u64) -> u64 { inc(x); x }
 
@@ -387,9 +387,8 @@ unsafe fn foldl_slice(f: u64, init: u64, xs: &[u64]) -> u64 {
     let mut acc = Own::share(init);
     for &x in xs {
         inc(f);
-        let g = rt_apply(f, acc.into_raw());
         inc(x);
-        acc = Own(rt_apply(g, x));
+        acc = Own(crate::rt_apply2(f, acc.into_raw(), x));
     }
     acc.into_raw()
 }
@@ -397,8 +396,9 @@ unsafe fn foldl_slice(f: u64, init: u64, xs: &[u64]) -> u64 {
 unsafe fn foldr_slice(f: u64, init: u64, xs: &[u64]) -> u64 {
     let mut acc = Own::share(init);
     for &x in xs.iter().rev() {
-        let g = apply1(f, x);
-        acc = Own(rt_apply(g, acc.into_raw()));
+        inc(f);
+        inc(x);
+        acc = Own(crate::rt_apply2(f, x, acc.into_raw()));
     }
     acc.into_raw()
 }

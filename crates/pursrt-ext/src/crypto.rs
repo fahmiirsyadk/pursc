@@ -267,15 +267,15 @@ unsafe fn spawn_blocking_aff<T: Send + 'static>(
                 match res {
                     Ok(Ok(v)) => {
                         let cell = Own(encode(v));
-                        dec(rt_apply(rt_apply(ok.into_raw(), cell.into_raw()), UNIT));
+                        dec(rt_apply2(ok.into_raw(), cell.into_raw(), UNIT));
                     }
                     Ok(Err(msg)) => {
                         let s = Own(str_out(msg));
-                        dec(rt_apply(rt_apply(err.into_raw(), s.into_raw()), UNIT));
+                        dec(rt_apply2(err.into_raw(), s.into_raw(), UNIT));
                     }
                     Err(_) => {
                         let s = Own(str_out("Pursc.Crypto: worker task failed"));
-                        dec(rt_apply(rt_apply(err.into_raw(), s.into_raw()), UNIT));
+                        dec(rt_apply2(err.into_raw(), s.into_raw(), UNIT));
                     }
                 }
             }

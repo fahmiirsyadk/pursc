@@ -601,6 +601,7 @@ impl Graph {
                         for &x in a { self.poison_ref(x); }
                     }
                     Rhs::Apply(f, x) => { self.poison_ref(*f); self.poison_ref(*x); }
+                    Rhs::Apply2(f, x, y) => { self.poison_ref(*f); self.poison_ref(*x); self.poison_ref(*y); }
                     Rhs::Field(x, ..) | Rhs::FreeToken(x) => self.poison_ref(*x),
                     Rhs::DropSpec { x, kept, .. } => {
                         self.poison_ref(*x);
@@ -657,6 +658,7 @@ fn scan_rhs(r: &Rhs, g: &mut Graph) {
             g.forbidden.extend(a.iter().copied());
         }
         Rhs::Apply(f, x) => { g.forbidden.insert(*f); g.forbidden.insert(*x); }
+        Rhs::Apply2(f, x, y) => { g.forbidden.insert(*f); g.forbidden.insert(*x); g.forbidden.insert(*y); }
         Rhs::Field(x, ..) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::Print(x) | Rhs::FreeToken(x) => { g.forbidden.insert(*x); }
         Rhs::Set(x, k, v) => {
             g.forbidden.insert(*x);
@@ -722,7 +724,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let r = analyze(&prog);
         assert!(r.ref_scalar.contains(&3) && r.ref_scalar.contains(&10));
@@ -782,7 +784,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let r = analyze(&prog);
         assert!(!r.ref_scalar.contains(&3) && !r.ref_scalar.contains(&10));
@@ -846,7 +848,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let r = analyze(&prog);
         assert!(r.field_raw.contains(&(2, 2, 0)));
@@ -913,7 +915,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let r = analyze(&prog);
         assert!(r.rec_raw.contains(&l_count));
@@ -931,7 +933,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let r_opaque = analyze(&prog_opaque);
         assert!(!r_opaque.rec_raw.contains(&l_count));

@@ -5,7 +5,7 @@
 //! time is the C library's, so the process time zone (`TZ`) applies as it does to Node.
 use crate::effect::{cap, effect};
 use crate::number::{boxed, num};
-use crate::registry::{label, ARR, CLO, NUM, REC, STR, WSTR};
+use crate::registry::{label, ARR, CLO, CLO2, NUM, REC, STR, WSTR};
 use crate::string::{new_str, text, throw};
 use crate::{field, rt_alloc, rt_apply, FALSE, TRUE};
 use std::ffi::CStr;
@@ -392,7 +392,7 @@ pub unsafe extern "C-unwind" fn rt_foreign_tag_of(v: u64) -> u64 {
             NUM => b"Number",
             STR | WSTR => b"String",
             ARR => b"Array",
-            CLO => b"Function",
+            CLO | CLO2 => b"Function",
             _ => b"Object",
         }
     };

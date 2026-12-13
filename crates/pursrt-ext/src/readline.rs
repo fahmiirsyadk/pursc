@@ -136,7 +136,7 @@ extern "C-unwind" fn feed_code(f: u64, _: u64) -> u64 {
 unsafe fn deliver(iface: u64, line: &[u8]) {
     let s = Own(new_str(&[line]));
     match OPEN.get_mut(&stream_id(iface)).and_then(|st| st.answer.take()) {
-        Some(cb) => dec(rt_apply(rt_apply(cb.into_raw(), s.into_raw()), UNIT)),
+        Some(cb) => dec(rt_apply2(cb.into_raw(), s.into_raw(), UNIT)),
         None => emit_args(iface, b"line", &[s.raw()]),
     }
 }

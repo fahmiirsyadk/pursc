@@ -268,6 +268,11 @@ fn free_rhs_vars(r: &Rhs) -> BTreeSet<V> {
             s.insert(*f);
             s.insert(*x);
         }
+        Rhs::Apply2(f, x, y) => {
+            s.insert(*f);
+            s.insert(*x);
+            s.insert(*y);
+        }
         Rhs::AllocAt(tok, _, a) => {
             s.insert(*tok);
             s.extend(a.iter().copied());
@@ -316,7 +321,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         (prog, rc)
     }

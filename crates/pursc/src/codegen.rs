@@ -34,6 +34,7 @@ runtime! {
     FREE_RAW = "rt_free_raw", 1;
     PRINT = "rt_print", 1;
     APPLY = "rt_apply", 2;
+    APPLY2 = "rt_apply2", 3;
     COPY = "rt_copy", 1;
     IMMORTAL = "rt_immortal", 1;
     STR_APPEND = "rt_str_append", 2;
@@ -233,7 +234,7 @@ pub fn emit(p: &Program, rc: &Rc, inline_alloc: bool, target: Option<&str>) -> R
         let mut allocs = HashMap::new();
         collect_allocs(&f.body, &mut allocs);
         let mut cg = Cg {
-            b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, vars: HashMap::new(),
+            b, m: &mut m, rt_ids: &rt, fn_ids: &fns, static_ids: &statics, caf_ids: &cafs, funcs: &p.funcs, entry2: &p.entry2, vars: HashMap::new(),
             rt: vec![None; rt.len()], user_base: RUNTIME.len() + exts_count, callees: vec![None; fns.len()], statics: vec![None; statics.len()], cafs: vec![None; cafs.len()],
             joins: HashMap::new(), num_blocks: HashSet::new(), raw_blocks: HashSet::new(), rc, me: i, params: &f.params, has_self_loop: has_self_tail(&f.body, i), lp, free, bump, hints, cond: None, conds: HashMap::new(), int_cmps: HashMap::new(), range_cmps: HashMap::new(), const_ints, const_imms: &const_imms, allocs, resume, pads: HashMap::new(), pending: vec![],
         };
@@ -306,6 +307,7 @@ struct Cg<'a, 'p> {
     static_ids: &'p [DataId],
     caf_ids: &'p [DataId],
     funcs: &'p [Func],
+    entry2: &'p HashMap<usize, usize>,
     vars: HashMap<V, Variable>,
     rt: Vec<Option<FuncRef>>,
     user_base: usize,
@@ -1019,19 +1021,30 @@ impl Cg<'_, '_> {
                 (p, false)
             }
             Rhs::Clo(f, caps) => {
-                let p = self.alloc(CLO, caps.len() + 1);
+                let e2 = self.entry2.get(f).copied();
+                let skip = 1 + e2.is_some() as usize;
+                let p = self.alloc(if e2.is_some() { CLO2 } else { CLO }, caps.len() + skip);
                 let c = self.callee(*f);
                 let code = self.b.ins().func_addr(I64, c);
                 self.b.ins().store(F, code, p, 8);
+                if let Some(g) = e2 {
+                    let c2 = self.callee(g);
+                    let code2 = self.b.ins().func_addr(I64, c2);
+                    self.b.ins().store(F, code2, p, 16);
+                }
                 for (i, a) in caps.iter().enumerate() {
                     let x = self.get(*a);
-                    self.b.ins().store(F, x, p, 16 + 8 * i as i32);
+                    self.b.ins().store(F, x, p, 8 + 8 * (skip + i) as i32);
                 }
                 (p, false)
             }
             Rhs::Apply(f, x) => {
                 let (fv, xv) = (self.get(*f), self.get(*x));
                 (self.rt_pad(APPLY, &[fv, xv], cl), false)
+            }
+            Rhs::Apply2(f, x, y) => {
+                let (fv, xv, yv) = (self.get(*f), self.get(*x), self.get(*y));
+                (self.rt_pad(APPLY2, &[fv, xv, yv], cl), false)
             }
             Rhs::Select(x, k) => {
                 let xv = self.get(*x);

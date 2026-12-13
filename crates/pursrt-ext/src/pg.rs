@@ -464,11 +464,11 @@ unsafe fn spawn_pg<T>(ok: Own, err: Own, fut: impl Future<Output = Result<T, Str
                 match r {
                     Ok(v) => {
                         let cell = Own(encode(v));
-                        dec(rt_apply(rt_apply(ok.into_raw(), cell.into_raw()), UNIT));
+                        dec(rt_apply2(ok.into_raw(), cell.into_raw(), UNIT));
                     }
                     Err(msg) => {
                         let s = Own(new_str(&[msg.as_bytes()]));
-                        dec(rt_apply(rt_apply(err.into_raw(), s.into_raw()), UNIT));
+                        dec(rt_apply2(err.into_raw(), s.into_raw(), UNIT));
                     }
                 }
             }

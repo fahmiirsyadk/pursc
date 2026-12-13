@@ -237,8 +237,8 @@ unsafe fn release_proc_streams(id: i64) {
 unsafe fn invoke_exec_cb(f: Own, err_arg: Own, stdout: &[u8], stderr: &[u8], as_str: bool) {
     let out_v = Own(encode_out(stdout, as_str));
     let err_v = Own(encode_out(stderr, as_str));
-    let v = rt_apply(rt_apply(rt_apply(f.into_raw(), err_arg.into_raw()), out_v.into_raw()), err_v.into_raw());
-    dec(rt_apply(v, UNIT));
+    let v = rt_apply2(f.into_raw(), err_arg.into_raw(), out_v.into_raw());
+    dec(rt_apply2(v, err_v.into_raw(), UNIT));
 }
 
 unsafe fn spawn_async(prog: &str, args: &[String], opts: u64, force_shell: bool, cb: Option<Own>) -> u64 {

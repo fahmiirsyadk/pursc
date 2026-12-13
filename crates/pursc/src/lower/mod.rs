@@ -129,6 +129,8 @@ struct Lw {
     funcs: Vec<Func>,
     work: Vec<(String, usize)>,
     stages: HashMap<(Callee, usize), usize>,
+    /// A stage still waiting for two or more arguments, to its code that takes two at once (`Program::entry2`).
+    entry2: HashMap<usize, usize>,
     statics: Vec<Static>,
     strs: HashMap<Vec<u16>, usize>,
     fstatics: HashMap<Callee, usize>,
@@ -201,7 +203,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     let mut lw = Lw {
         decls: HashMap::new(), pos: HashMap::new(), tags: HashMap::new(), family: HashMap::new(), sole: HashSet::new(), foreigns: HashSet::new(), sels: HashMap::new(),
         specs: HashSet::new(), ho_cache: HashMap::new(), ho_count: HashMap::new(), inlining: vec![], inline_depth: 0, caller_inlined: 0, acyclic: HashMap::new(), g: HashMap::new(), small: HashMap::new(), labels: crate::registry::label::ALL.iter().map(|&(s, l)| (s.to_string(), l as i64)).collect(), nv: 0, nj: 0, ninl: 0, nfloat: 0,
-        funcs: vec![], work: vec![], stages: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
+        funcs: vec![], work: vec![], stages: HashMap::new(), entry2: HashMap::new(), statics: vec![], strs: HashMap::new(), fstatics: HashMap::new(),
         const_slots: HashMap::new(), cafs: vec![], caf_slots: HashMap::new(), caf_deps: vec![], cur_caf: None, running: vec![], collect, table: None, missing: BTreeSet::new(),
         user_ffi, used_user_libs: BTreeSet::new(), binds: HashMap::new(), origins: HashMap::new(), sources: HashMap::new(), names: Names::default(), used: BTreeSet::new(),
     };
@@ -316,7 +318,7 @@ pub fn lower_with_ffi(mods: &[Module], collect: bool, ffi: &[ResolvedFfiLib]) ->
     let user_libs = lw.used_user_libs.iter().map(|&li| user_libs_all[li].clone()).collect();
     let box_label = lw.labels.get(BOX).copied();
     let origins = lw.origins.iter().map(|(&i, k)| (lw.funcs[i].name.clone(), k.clone())).collect();
-    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, user_exts, user_libs, box_label, origins, names: lw.names })
+    Ok(Program { funcs: lw.funcs, statics: lw.statics, ncafs, nvars: lw.nv, missing: lw.missing, user_exts, user_libs, box_label, origins, names: lw.names, entry2: lw.entry2 })
 }
 
 impl Lw {
@@ -490,12 +492,12 @@ impl Lw {
             _ => bail!("not a constant"),
         };
         if args.is_empty() { return Ok(SVal::Ref(self.fn_static(c))) }
-        let mut ws = args.iter().map(|a| self.constant(a)).collect::<Result<Vec<_>>>()?;
-        let tag = match c {
-            Callee::Ctor(t, ar) if args.len() == ar => t,
-            _ => { ws.insert(0, SVal::Code(self.stage(c, args.len()))); CLO }
+        let ws = args.iter().map(|a| self.constant(a)).collect::<Result<Vec<_>>>()?;
+        let st = match c {
+            Callee::Ctor(t, ar) if args.len() == ar => Static::Cell(t, ws),
+            _ => { let code = self.stage(c, args.len()); self.clo_static(code, ws) }
         };
-        self.statics.push(Static::Cell(tag, ws));
+        self.statics.push(st);
         Ok(SVal::Ref(self.statics.len() - 1))
     }
 
@@ -690,25 +692,46 @@ impl Lw {
     fn fn_static(&mut self, c: Callee) -> usize {
         if let Some(&i) = self.fstatics.get(&c) { return i }
         let code = self.stage(c, 0);
-        self.statics.push(Static::Cell(CLO, vec![SVal::Code(code)]));
+        let st = self.clo_static(code, vec![]);
+        self.statics.push(st);
         self.fstatics.insert(c, self.statics.len() - 1);
         self.statics.len() - 1
     }
 
-    /// Applies a closure to each argument in turn; the last application is left as the result.
-    fn apply(&mut self, mut f: V, args: &[Ex], env: &Env, b: &mut B) -> Result<Res> {
-        let Some((last, init)) = args.split_last() else { return Ok(Err(f)) };
-        for a in init {
-            let x = self.val(a, env, b)?;
-            f = self.bind(b, Rhs::Apply(f, x));
+    /// A static closure over the constant captures `ws` that runs `code`.
+    fn clo_static(&self, code: usize, mut ws: Vec<SVal>) -> Static {
+        match self.entry2.get(&code) {
+            Some(&g) => { ws.splice(0..0, [SVal::Code(code), SVal::Code(g)]); Static::Cell(CLO2, ws) }
+            None => { ws.insert(0, SVal::Code(code)); Static::Cell(CLO, ws) }
         }
-        let x = self.val(last, env, b)?;
-        Ok(Ok(Rhs::Apply(f, x)))
+    }
+
+    /// Applies a closure to the arguments, two at a time where it can; the last application is left as the result.
+    fn apply(&mut self, mut f: V, args: &[Ex], env: &Env, b: &mut B) -> Result<Res> {
+        let mut rest = args;
+        loop {
+            match rest {
+                [] => return Ok(Err(f)),
+                [x] => { let x = self.val(x, env, b)?; return Ok(Ok(Rhs::Apply(f, x))) }
+                [x, y] => {
+                    let x = self.val(x, env, b)?;
+                    let y = self.val(y, env, b)?;
+                    return Ok(Ok(Rhs::Apply2(f, x, y)));
+                }
+                [x, y, more @ ..] => {
+                    let x = self.val(x, env, b)?;
+                    let y = self.val(y, env, b)?;
+                    f = self.bind(b, Rhs::Apply2(f, x, y));
+                    rest = more;
+                }
+            }
+        }
     }
 
     /// A closure over `x -> body`. Captures the free locals of the body; `me` names the closure itself
     /// inside its own body (recursive local functions), which refers to the environment instead of a capture.
     fn closure(&mut self, x: &str, body: &Ex, env: &Env, b: &mut B) -> Result<V> {
+        if let Ex::Abs(..) = body { return self.lambda(x, body, env, b) }
         let mut bound = vec![x.to_string()];
         let mut fv = BTreeSet::new();
         free(body, &mut bound, &mut fv);
@@ -726,6 +749,28 @@ impl Lw {
         let t = self.tail(body, &inner, false)?;
         self.funcs[idx] = Func { name: format!("pursc_lam{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true, ret2: false };
         Ok(self.bind(b, Rhs::Clo(idx, caps.into_iter().map(|(_, l)| l.cell()).collect())))
+    }
+
+    /// A closure over `x -> y -> ... -> body`: the body is lifted to a function that takes the captured values and then
+    /// every argument, and the closure is its first stage, so a call with two arguments at once runs the body directly.
+    fn lambda(&mut self, x: &str, body: &Ex, env: &Env, b: &mut B) -> Result<V> {
+        let mut xs = vec![x.to_string()];
+        let mut inner = body;
+        while let Ex::Abs(y, rest) = inner { xs.push(y.clone()); inner = rest; }
+        let mut fv = BTreeSet::new();
+        free(inner, &mut xs.clone(), &mut fv);
+        let caps = self.captures(fv, env, b);
+        let idx = self.reserve();
+        let params: Vec<V> = (0..caps.len() + xs.len()).map(|_| self.fresh()).collect();
+        let mut scope = Env::new();
+        for ((n, c), &p) in caps.iter().zip(&params) {
+            scope.insert(n.clone(), match c { Local::Cell(_) => Local::Cell(p), _ => Local::Val(p) });
+        }
+        for (n, &p) in xs.iter().zip(&params[caps.len()..]) { scope.insert(n.clone(), Local::Val(p)); }
+        let t = self.tail(inner, &scope, false)?;
+        self.funcs[idx] = Func { name: format!("pursc_lam{idx}"), params, body: t, closure: false, ret2: false };
+        let code = self.stage(Callee::Fn(idx, caps.len() + xs.len()), caps.len());
+        Ok(self.bind(b, Rhs::Clo(code, caps.into_iter().map(|(_, l)| l.cell()).collect())))
     }
 
     /// The free locals of a closure that are in scope, as values (a lifted function is made a closure here).
@@ -770,27 +815,46 @@ impl Lw {
         Ok(lfns)
     }
 
-    /// The code of a partially applied `c` that has `k` arguments: a closure taking the next argument.
+    /// The code of a partially applied `c` that has `k` arguments: a closure taking the next argument. While two or
+    /// more arguments are missing, the closure is a `CLO2` cell with a second code that takes two at once.
     fn stage(&mut self, c: Callee, k: usize) -> usize {
         if let Some(&i) = self.stages.get(&(c, k)) { return i }
         let idx = self.reserve();
         self.stages.insert((c, k), idx);
-        let (ev, xv) = (self.fresh(), self.fresh());
+        let two = c.arity() >= k + 2;
+        let skip = 1 + two as u16;
+        let (params, body) = self.stage_code(c, k, 1, skip);
+        self.funcs[idx] = Func { name: format!("pursc_stage{idx}"), params, body, closure: true, ret2: false };
+        if two {
+            let i2 = self.reserve();
+            self.entry2.insert(idx, i2);
+            let (params, body) = self.stage_code(c, k, 2, skip);
+            self.funcs[i2] = Func { name: format!("pursc_stage{idx}_2"), params, body, closure: true, ret2: false };
+        }
+        idx
+    }
+
+    /// Stage code over `k` captured arguments of `c` (after `skip` raw words of the closure) that takes `n` more:
+    /// it calls `c` when that completes it, or else builds the closure that waits for the rest.
+    fn stage_code(&mut self, c: Callee, k: usize, n: usize, skip: u16) -> (Vec<V>, T) {
+        let ev = self.fresh();
+        let xs: Vec<V> = (0..n).map(|_| self.fresh()).collect();
         let caps: Vec<V> = (0..k).map(|_| self.fresh()).collect();
-        let mut loads: B = caps.iter().enumerate().map(|(i, &v)| (v, Rhs::Field(ev, i as u16 + 1, None))).collect();
+        let mut loads: B = caps.iter().enumerate().map(|(i, &v)| (v, Rhs::Field(ev, i as u16 + skip, None))).collect();
         let mut args = caps;
-        args.push(xv);
+        args.extend(&xs);
         let r = self.fresh();
         let t = match c {
-            _ if k + 1 < c.arity() => { loads.push((r, Rhs::Clo(self.stage(c, k + 1), args))); T::Ret(r) }
+            _ if k + n < c.arity() => { loads.push((r, Rhs::Clo(self.stage(c, k + n), args))); T::Ret(r) }
             Callee::Fn(i, _) => T::Tail(Rhs::Call(i, args)),
-            Callee::Wrap => T::Ret(xv),
+            Callee::Wrap => T::Ret(xs[0]),
             Callee::Ctor(t, 0) => { loads.push((r, Rhs::Imm(imm(t as i64)))); T::Ret(r) }
             Callee::Ctor(t, _) => T::Tail(Rhs::Alloc(t, args)),
             Callee::Op(op) => { let p = self.prim(op, args, &mut loads); loads.push((r, p)); T::Ret(r) }
         };
-        self.funcs[idx] = Func { name: format!("pursc_stage{idx}"), params: vec![ev, xv], body: wrap(loads, t), closure: true, ret2: false };
-        idx
+        let mut params = vec![ev];
+        params.extend(xs);
+        (params, wrap(loads, t))
     }
 
     /// `let` bindings in order. A recursive group of functions is lifted together, so its members may refer to each other.
@@ -907,7 +971,7 @@ impl Lw {
             Ex::Global(_) | Ex::App(..) => match self.resolve(e)? {
                 r @ (Ex::Case(..) | Ex::Let(..)) => self.tail(&r, env, false)?,
                 r => match self.app(&r, env, &mut b)? {
-                    Ok(r @ (Rhs::Call(..) | Rhs::Alloc(..) | Rhs::Apply(..))) => T::Tail(r),
+                    Ok(r @ (Rhs::Call(..) | Rhs::Alloc(..) | Rhs::Apply(..) | Rhs::Apply2(..))) => T::Tail(r),
                     Ok(r) => { let v = self.bind(&mut b, r); T::Ret(v) }
                     Err(v) => T::Ret(v),
                 },
@@ -945,9 +1009,8 @@ impl Lw {
                         return self.run(body, &env, b);
                     }
                     let fv = self.val(f, env, b)?;
-                    let k = self.bind(b, Rhs::Apply(fv, a));
                     let u = self.bind(b, Rhs::Imm(UNIT));
-                    return Ok(self.bind(b, Rhs::Apply(k, u)));
+                    return Ok(self.bind(b, Rhs::Apply2(fv, a, u)));
                 }
                 ("Effect.pureE", [a]) => return self.val(a, env, b),
                 ("Effect.Console.log", [s]) => {

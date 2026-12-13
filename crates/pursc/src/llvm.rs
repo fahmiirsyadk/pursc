@@ -1,7 +1,7 @@
 //! Native IR -> textual LLVM IR (`clang -O3`), sharing value representation and ABI with `codegen.rs`.
 use crate::codegen::{
     collect_allocs, collect_const_imms, collect_const_ints, find_int_const_cmp, find_range_cmp,
-    header, is_cold_tail, known_rec_offset, static_str_bytes, APPLY, ARR_BIND, ARR_CONCAT,
+    header, is_cold_tail, known_rec_offset, static_str_bytes, APPLY, APPLY2, ARR_BIND, ARR_CONCAT,
     ARR_EQ, ARR_MAP, ARR_ORD, ALLOC, BIND_E, CANDIDATE, COPY, COUNT_REUSE, FOR_E, FREE, FREE_RAW, HINTS,
     IMMORTAL, IMMORTAL_RC, LOG_E, PATTERN_FAIL, PRINT, PURE_E, RUNTIME, SERVE, SHOW_ARR,
     SHOW_INT, SHOW_STR, STR_APPEND, STR_APPEND3, STR_CMP, STR_EQ, STR_SPLIT_MASK, UNTIL_E, WHILE_E,
@@ -209,6 +209,8 @@ fn collect_escaping(p: &Program) -> HashSet<usize> {
             }
         }
     }
+    let twos: Vec<usize> = escaping.iter().filter_map(|f| p.entry2.get(f).copied()).collect();
+    escaping.extend(twos);
     escaping
 }
 
@@ -240,7 +242,7 @@ fn compute_nounwind(p: &Program) -> Vec<bool> {
     }
     fn walk_rhs(r: &Rhs, direct: &mut bool, calls: &mut Vec<usize>) {
         match r {
-            Rhs::Apply(..) | Rhs::Print(_) => *direct = true,
+            Rhs::Apply(..) | Rhs::Apply2(..) | Rhs::Print(_) => *direct = true,
             Rhs::Prim(op, _) if op_may_unwind(*op) => *direct = true,
             Rhs::Call(f, _) => calls.push(*f),
             Rhs::Block(bt) => walk_t(bt, direct, calls),
@@ -333,6 +335,7 @@ fn emit_func(
         entry_allocas: String::new(),
         body: String::new(),
         funcs: &p.funcs,
+        entry2: &p.entry2,
         rc,
         rt_syms,
         fastcc,
@@ -399,6 +402,7 @@ struct LlvmCg<'p> {
     entry_allocas: String,
     body: String,
     funcs: &'p [Func],
+    entry2: &'p HashMap<usize, usize>,
     rc: &'p Rc,
     rt_syms: &'p [(&'p str, usize)],
     fastcc: &'p [bool],
@@ -997,6 +1001,12 @@ impl LlvmCg<'_> {
                 let _ = writeln!(self.body, "  ret i64 {res}");
                 self.terminated = true;
             }
+            T::Tail(Rhs::Apply2(f, x, y)) if k.is_none() && !self.rc.ret_raw[self.me] => {
+                let (fv, xv, yv) = (self.get(*f), self.get(*x), self.get(*y));
+                let res = self.call_sym(self.rt_syms[APPLY2].0, &[fv, xv, yv], true, "");
+                let _ = writeln!(self.body, "  ret i64 {res}");
+                self.terminated = true;
+            }
             T::Tail(Rhs::Block(bt)) => {
                 self.cond = None;
                 self.t(bt, k);
@@ -1449,19 +1459,30 @@ impl LlvmCg<'_> {
                 (p, false)
             }
             Rhs::Clo(f, caps) => {
-                let p = self.alloc(CLO, caps.len() + 1);
+                let e2 = self.entry2.get(f).copied();
+                let skip = 1 + e2.is_some() as usize;
+                let p = self.alloc(if e2.is_some() { CLO2 } else { CLO }, caps.len() + skip);
                 let fn_i64 = self.tmp();
                 let _ = writeln!(self.body, "  {fn_i64} = ptrtoint ptr {} to i64", sym(&self.funcs[*f].name));
                 self.store_at(&p, 8, "i64", &fn_i64);
+                if let Some(g) = e2 {
+                    let fn2 = self.tmp();
+                    let _ = writeln!(self.body, "  {fn2} = ptrtoint ptr {} to i64", sym(&self.funcs[g].name));
+                    self.store_at(&p, 16, "i64", &fn2);
+                }
                 for (i, &a) in caps.iter().enumerate() {
                     let x = self.get(a);
-                    self.store_at(&p, 16 + 8 * i as i32, "i64", &x);
+                    self.store_at(&p, 8 + 8 * (skip + i) as i32, "i64", &x);
                 }
                 (p, false)
             }
             Rhs::Apply(f, x) => {
                 let (fv, xv) = (self.get(*f), self.get(*x));
                 (self.rt_pad(APPLY, &[fv, xv], cl), false)
+            }
+            Rhs::Apply2(f, x, y) => {
+                let (fv, xv, yv) = (self.get(*f), self.get(*x), self.get(*y));
+                (self.rt_pad(APPLY2, &[fv, xv, yv], cl), false)
             }
             Rhs::Select(x, k) => {
                 let xv = self.get(*x);
@@ -2081,7 +2102,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
@@ -2136,7 +2157,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
@@ -2176,7 +2197,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);
@@ -2222,7 +2243,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         };
         let r = repr::analyze(&prog);
         let mut rc = Rc::new(prog.nvars, r, &prog.funcs);

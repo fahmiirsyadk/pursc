@@ -72,7 +72,7 @@ extern "C-unwind" fn bind_code(f: u64, _: u64) -> u64 {
         let a = run(cap(f, 0));
         let k = cap(f, 1);
         inc(k);
-        rt_apply(rt_apply(k, a), UNIT)
+        rt_apply2(k, a, UNIT)
     }
 }
 
@@ -85,7 +85,7 @@ extern "C-unwind" fn for_code(f: u64, _: u64) -> u64 {
         let (lo, hi, g) = (cap(f, 0) as i64 >> 1, cap(f, 1) as i64 >> 1, cap(f, 2));
         for i in lo..hi {
             inc(g);
-            dec(rt_apply(rt_apply(g, (i << 1 | 1) as u64), UNIT));
+            dec(rt_apply2(g, (i << 1 | 1) as u64, UNIT));
         }
         UNIT
     }

@@ -203,7 +203,7 @@ mod tests {
 
     fn prog(funcs: Vec<Func>, origins: &[(&str, &str)], names: Names) -> Program {
         let origins = origins.iter().map(|(f, o)| (f.to_string(), o.to_string())).collect();
-        Program { funcs, statics: vec![], ncafs: 0, nvars: 40, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins, names }
+        Program { funcs, statics: vec![], ncafs: 0, nvars: 40, missing: Default::default(), user_exts: vec![], user_libs: vec![], box_label: None, origins, names, entry2: Default::default() }
     }
 
     fn report_of(p: Program) -> String {

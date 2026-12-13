@@ -79,11 +79,12 @@ unsafe fn wide_fields(p: *mut u64) -> usize {
     }
 }
 
-/// Reference-counted word range (`CLO`/`ARR` skip raw word 1; leaf/special kinds use `leaf_children`).
+/// Reference-counted word range (`CLO`/`ARR` skip raw word 1, `CLO2` raw words 1 and 2; leaf/special kinds use `leaf_children`).
 #[inline(always)]
 unsafe fn children(p: *mut u64) -> std::ops::RangeInclusive<usize> {
     match tag(p) {
         CLO | ARR => 2..=fields(p),
+        CLO2 => 3..=fields(p),
         STR | WSTR | NUM | BUF => 1..=0,
         BUFV | STA | OBJ => leaf_children(p),
         _ => 1..=fields(p),
@@ -344,6 +345,20 @@ pub unsafe extern "C-unwind" fn rt_apply(f: u64, x: u64) -> u64 {
     let code: extern "C-unwind" fn(u64, u64) -> u64 = std::mem::transmute(*(f as *const u64).add(1));
     let _f = aff::Own(f);
     code(f, x)
+}
+
+/// Calls closure `f` with `x` and then the result with `y` (all owned by the caller). A `CLO2` closure takes both
+/// at once, which skips building the partial application in between.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn rt_apply2(f: u64, x: u64, y: u64) -> u64 {
+    if tag(f as *mut u64) == CLO2 {
+        let code: extern "C-unwind" fn(u64, u64, u64) -> u64 = std::mem::transmute(*(f as *const u64).add(2));
+        let _f = aff::Own(f);
+        return code(f, x, y);
+    }
+    let y = aff::Own(y);
+    let g = rt_apply(f, x);
+    rt_apply(g, y.into_raw())
 }
 
 pub unsafe fn field(r: u64, label: u64) -> u64 {
@@ -764,6 +779,67 @@ mod tests {
             dec(jfail);
             dec(jsucc);
             dec(jstr);
+        }
+    }
+
+    /// `cap * 100 + x * 10 + y` for a closure over `cap`: `pair_2` takes both arguments at once, `pair_1` takes
+    /// `x` and returns a closure over `cap` and `x` that `pair_y` finishes.
+    extern "C-unwind" fn pair_2(f: u64, x: u64, y: u64) -> u64 {
+        unsafe { imm((*(f as *const i64).add(3) >> 1) * 100 + (x as i64 >> 1) * 10 + (y as i64 >> 1)) }
+    }
+    extern "C-unwind" fn pair_1(f: u64, x: u64) -> u64 {
+        unsafe {
+            let cap = *(f as *const u64).add(if tag(f as *mut u64) == CLO2 { 3 } else { 2 });
+            let g = rt_alloc(CLO, 3);
+            *g.add(1) = pair_y as usize as u64;
+            *g.add(2) = cap;
+            *g.add(3) = x;
+            g as u64
+        }
+    }
+    extern "C-unwind" fn pair_y(g: u64, y: u64) -> u64 {
+        unsafe {
+            let (cap, x) = (*(g as *const i64).add(2) >> 1, *(g as *const i64).add(3) >> 1);
+            imm(cap * 100 + x * 10 + (y as i64 >> 1))
+        }
+    }
+    extern "C-unwind" fn throw_2(_f: u64, x: u64, y: u64) -> u64 { unsafe { dec(x); dec(y); throw_after_one() } }
+
+    #[test]
+    fn apply2_enters_two_argument_code_and_releases_on_throw() {
+        let _g = TEST_LOCK.lock().unwrap();
+        unsafe {
+            let fast = rt_alloc(CLO2, 3);
+            *fast.add(1) = pair_1 as usize as u64;
+            *fast.add(2) = pair_2 as usize as u64;
+            *fast.add(3) = imm(1);
+            let slow = rt_alloc(CLO, 2);
+            *slow.add(1) = pair_1 as usize as u64;
+            *slow.add(2) = imm(1);
+            let allocated = STATS[1];
+            inc(fast as u64);
+            assert_eq!(rt_apply2(fast as u64, imm(7), imm(2)), imm(172));
+            assert_eq!(STATS[1], allocated, "a CLO2 closure takes both arguments without a partial application");
+            inc(fast as u64);
+            assert_eq!(rt_apply(rt_apply(fast as u64, imm(7)), imm(2)), imm(172));
+            inc(slow as u64);
+            assert_eq!(rt_apply2(slow as u64, imm(7), imm(2)), imm(172));
+            assert_eq!(STATS[1], allocated + 2);
+            assert_eq!(*(fast as *mut u32), 1);
+            assert_eq!(*(slow as *mut u32), 1);
+
+            // The second argument is released when the first application throws, and both when the code does.
+            let thrower = effect::effect(cb1, &[]);
+            assert_no_leak(|| { CALLS = 1; inc(thrower); let _ = rt_apply2(thrower, string::new_str(&[b"x"]), string::new_str(&[b"y"])); });
+            let fast_thrower = rt_alloc(CLO2, 2);
+            *fast_thrower.add(1) = pair_1 as usize as u64;
+            *fast_thrower.add(2) = throw_2 as usize as u64;
+            assert_no_leak(|| { CALLS = 1; inc(fast_thrower as u64); let _ = rt_apply2(fast_thrower as u64, string::new_str(&[b"x"]), string::new_str(&[b"y"])); });
+            assert_eq!(*(fast_thrower as *mut u32), 1);
+            dec(thrower);
+            dec(fast as u64);
+            dec(slow as u64);
+            dec(fast_thrower as u64);
         }
     }
 

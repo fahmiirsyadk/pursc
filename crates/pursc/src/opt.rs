@@ -11,20 +11,18 @@ const TINY_JOIN_NODES: usize = 6;
 const MAX_ITERS: usize = 4;
 
 pub fn optimize(mut prog: Program) -> Program {
-    let static_clos: HashMap<usize, usize> = prog
+    let static_clos: HashMap<usize, (usize, Option<usize>)> = prog
         .statics
         .iter()
         .enumerate()
         .filter_map(|(si, st)| {
-            if let Static::Cell(CLO, ws) = st {
-                if let [SVal::Code(code)] = ws.as_slice() {
-                    let cf = &prog.funcs[*code];
-                    if cf.closure && cf.params.len() == 2 {
-                        return Some((si, *code));
-                    }
-                }
-            }
-            None
+            let (code, code2) = match st {
+                Static::Cell(CLO, ws) => match ws.as_slice() { [SVal::Code(c)] => (*c, None), _ => return None },
+                Static::Cell(CLO2, ws) => match ws.as_slice() { [SVal::Code(c), SVal::Code(g)] => (*c, Some(*g)), _ => return None },
+                _ => return None,
+            };
+            let cf = &prog.funcs[code];
+            (cf.closure && cf.params.len() == 2).then_some((si, (code, code2)))
         })
         .collect();
     let empty_statics: HashSet<usize> = prog
@@ -98,7 +96,7 @@ fn is_tiny_straight(t: &T, budget: &mut usize, allow_alloc: bool) -> bool {
     if *budget == 0 { return false }
     *budget -= 1;
     let allowed = |r: &Rhs| {
-        !matches!(r, Rhs::Call(..) | Rhs::Apply(..) | Rhs::Block(..))
+        !matches!(r, Rhs::Call(..) | Rhs::Apply(..) | Rhs::Apply2(..) | Rhs::Block(..))
             && (allow_alloc || !matches!(r, Rhs::Alloc(..) | Rhs::AllocAt(..)))
     };
     match t {
@@ -121,6 +119,7 @@ fn clone_alpha(t: &T, map: &mut HashMap<V, V>, nvars: &mut V) -> T {
             Rhs::Call(f, a) => Rhs::Call(*f, sub_vs(a, map)),
             Rhs::Clo(f, a) => Rhs::Clo(*f, sub_vs(a, map)),
             Rhs::Apply(f, x) => Rhs::Apply(sub_v(*f, map), sub_v(*x, map)),
+            Rhs::Apply2(f, x, y) => Rhs::Apply2(sub_v(*f, map), sub_v(*x, map), sub_v(*y, map)),
             Rhs::Alloc(tag, a) => Rhs::Alloc(*tag, sub_vs(a, map)),
             Rhs::AllocAt(tok, tag, a) => Rhs::AllocAt(sub_v(*tok, map), *tag, sub_vs(a, map)),
             Rhs::Field(x, i, sh) => Rhs::Field(sub_v(*x, map), *i, *sh),
@@ -265,7 +264,7 @@ struct Path {
     excl: HashSet<(V, u16)>,
     field: HashMap<(V, u16), V>,
     select: HashMap<(V, i64), V>,
-    static_clo: HashMap<V, usize>,
+    static_clo: HashMap<V, (usize, Option<usize>)>,
     empty_str: HashSet<V>,
     /// The label of a recursive value's box, a record that is filled in place after it is made.
     box_label: Option<i64>,
@@ -290,8 +289,15 @@ impl Path {
             Rhs::Apply(f, x) => {
                 let (sf, sx) = (sv(f), sv(x));
                 match self.static_clo.get(&sf) {
-                    Some(&code) => Rhs::Call(code, vec![sf, sx]),
+                    Some(&(code, _)) => Rhs::Call(code, vec![sf, sx]),
                     None => Rhs::Apply(sf, sx),
+                }
+            }
+            Rhs::Apply2(f, x, y) => {
+                let (sf, sx, sy) = (sv(f), sv(x), sv(y));
+                match self.static_clo.get(&sf) {
+                    Some(&(_, Some(g))) => Rhs::Call(g, vec![sf, sx, sy]),
+                    _ => Rhs::Apply2(sf, sx, sy),
                 }
             }
             Rhs::Alloc(tag, a) => Rhs::Alloc(tag, svs(a)),
@@ -323,7 +329,7 @@ fn may_mutate_rec(t: &T) -> bool {
 
 fn rhs_may_mutate_rec(r: &Rhs) -> bool {
     match r {
-        Rhs::Set(..) | Rhs::Copy(_) | Rhs::Call(..) | Rhs::Apply(..) => true,
+        Rhs::Set(..) | Rhs::Copy(_) | Rhs::Call(..) | Rhs::Apply(..) | Rhs::Apply2(..) => true,
         Rhs::Prim(op, _) => op.allocates() || matches!(op, Op::Fill(_) | Op::Serve),
         Rhs::Block(t) => may_mutate_rec(t),
         _ => false,
@@ -473,7 +479,7 @@ fn straight_block(t: T) -> Result<(Vec<(V, Rhs)>, StraightExit), T> {
 }
 
 struct SimpInfo<'a> {
-    static_clos: &'a HashMap<usize, usize>,
+    static_clos: &'a HashMap<usize, (usize, Option<usize>)>,
     empty_statics: &'a HashSet<usize>,
 }
 
@@ -669,7 +675,7 @@ fn simp(t: T, st: &mut Path, nvars: &mut V, info: &SimpInfo) -> T {
                     }
                     st.select.insert((*x, *k), v);
                 }
-                Rhs::Set(..) | Rhs::Copy(_) | Rhs::Call(..) | Rhs::Apply(..) => {
+                Rhs::Set(..) | Rhs::Copy(_) | Rhs::Call(..) | Rhs::Apply(..) | Rhs::Apply2(..) => {
                     st.select.clear();
                 }
                 Rhs::Prim(op, _) if op.allocates() || matches!(op, Op::Fill(_) | Op::Serve) => {
@@ -794,6 +800,7 @@ fn visit_rhs_uses(r: &Rhs, f: &mut impl FnMut(V)) {
         Rhs::Imm(_) | Rhs::Int(_) | Rhs::Static(_) | Rhs::Global(_) => {}
         Rhs::Prim(_, a) | Rhs::Call(_, a) | Rhs::Clo(_, a) | Rhs::Alloc(_, a) => a.iter().copied().for_each(&mut *f),
         Rhs::Apply(g, x) => { f(*g); f(*x); }
+        Rhs::Apply2(g, x, y) => { f(*g); f(*x); f(*y); }
         Rhs::AllocAt(t, _, a) => { f(*t); a.iter().copied().for_each(&mut *f); }
         Rhs::Field(x, ..) | Rhs::Select(x, _) | Rhs::Copy(x) | Rhs::FreeToken(x) | Rhs::Print(x) | Rhs::SetGlobal(_, x) => f(*x),
         Rhs::Set(r, _, v) => { f(*r); f(*v); }
@@ -934,7 +941,7 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         }
     }
 
@@ -1095,12 +1102,35 @@ mod tests {
             user_exts: vec![],
             user_libs: vec![],
             box_label: None,
-            origins: Default::default(), names: Default::default(),
+            origins: Default::default(), names: Default::default(), entry2: Default::default(),
         });
         let s = format!("{:?}", out.funcs[0].body);
         assert!(!s.contains("Block("), "Block ending in Tail(Call) should flatten: {s}");
         assert!(s.contains("Let(11, Call(0, [10, 2])"), "Flattened call binding expected: {s}");
         assert!(!s.contains("Apply(") && s.contains("Call(1, [12, 11])"), "Static closure Apply should devirtualize: {s}");
+    }
+
+    #[test]
+    fn devirtualizes_two_argument_apply_of_static_clo2() {
+        let body = T::Let(12, Rhs::Static(0), bx(T::Let(13, Rhs::Apply2(12, 1, 2), bx(T::Tail(Rhs::Apply2(12, 13, 2))))));
+        let stage = Func { name: "stage".into(), params: vec![3, 4], body: T::Ret(4), closure: true, ret2: false };
+        let stage2 = Func { name: "stage_2".into(), params: vec![5, 6, 7], body: T::Ret(7), closure: true, ret2: false };
+        let main_fn = Func { name: "test".into(), params: vec![1, 2], body, closure: false, ret2: false };
+        let mut entry2 = HashMap::new();
+        entry2.insert(1, 2);
+        let out = optimize(Program {
+            funcs: vec![main_fn, stage, stage2],
+            statics: vec![Static::Cell(CLO2, vec![SVal::Code(1), SVal::Code(2)])],
+            ncafs: 0,
+            nvars: 13,
+            missing: Default::default(),
+            user_exts: vec![],
+            user_libs: vec![],
+            box_label: None,
+            origins: Default::default(), names: Default::default(), entry2,
+        });
+        let s = format!("{:?}", out.funcs[0].body);
+        assert!(!s.contains("Apply2(") && s.contains("Call(2, [12, 1, 2])") && s.contains("Call(2, [12, 13, 2])"), "Static CLO2 Apply2 should call its two-argument code: {s}");
     }
 
     #[test]
@@ -1128,7 +1158,7 @@ mod tests {
                 user_exts: vec![],
                 user_libs: vec![],
                 box_label: None,
-                origins: Default::default(), names: Default::default(),
+                origins: Default::default(), names: Default::default(), entry2: Default::default(),
             })
         };
         let out = opt_with_x(body);

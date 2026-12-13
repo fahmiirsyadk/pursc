@@ -123,10 +123,10 @@ macro_rules! io_fn {
 /// Calls the result callback with the value, or the error callback with the message.
 unsafe fn report(ok: Own, err: Own, r: Result<Out, String>) {
     match r {
-        Ok(o) => dec(rt_apply(rt_apply(ok.into_raw(), out_cell(o)), UNIT)),
+        Ok(o) => dec(rt_apply2(ok.into_raw(), out_cell(o), UNIT)),
         Err(m) => {
             let s = Own(new_str(&[m.as_bytes()]));
-            dec(rt_apply(rt_apply(err.into_raw(), s.into_raw()), UNIT));
+            dec(rt_apply2(err.into_raw(), s.into_raw(), UNIT));
         }
     }
 }

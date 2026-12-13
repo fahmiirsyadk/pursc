@@ -323,7 +323,7 @@ pub(crate) unsafe fn write_bytes(w: u64, bytes: Vec<u8>) -> u64 {
 /// current code, as Node calls it.
 unsafe fn later(cb: u64) {
     let cb = Own::share(cb);
-    spawn(async move { dec(rt_apply(rt_apply(cb.into_raw(), NULLISH), UNIT)) });
+    spawn(async move { dec(rt_apply2(cb.into_raw(), NULLISH, UNIT)) });
 }
 
 crate::effect_fn!(rt_stream_write, stream_write_code(w, buf) {

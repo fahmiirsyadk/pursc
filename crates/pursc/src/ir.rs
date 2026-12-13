@@ -65,6 +65,9 @@ pub enum Rhs {
     Call(usize, Vec<V>),
     Clo(usize, Vec<V>),
     Apply(V, V),
+    /// Applies a closure to two arguments, consuming all three. A closure whose code takes two arguments at once
+    /// (`Program::entry2`) is entered directly; any other is applied to each argument in turn.
+    Apply2(V, V, V),
     Alloc(u16, Vec<V>),
     AllocAt(V, u16, Vec<V>),
     /// Field of a cell. The shape (tag, arity) is known when the cell is a matched constructor.
@@ -143,6 +146,9 @@ pub struct Program {
     pub origins: HashMap<String, String>,
     /// Constructor names, for the reuse report.
     pub names: Names,
+    /// Closure code that takes one argument, by function, to the code of the same closure that takes two at once.
+    /// Such closures are `CLO2` cells: `[code, raw][two-argument code, raw][captured...]`.
+    pub entry2: HashMap<usize, usize>,
 }
 
 /// The source names of constructor cells. Tags count from 0 within each type, so a tag alone names nothing.
@@ -171,6 +177,7 @@ pub const FALSE: i64 = imm(0);
 pub const UNIT: i64 = imm(0);
 pub const NULLISH: i64 = imm(i32::MIN as i64 - 1);
 pub const CLO: u16 = crate::registry::CLO as u16;
+pub const CLO2: u16 = crate::registry::CLO2 as u16;
 pub const REC: u16 = crate::registry::REC as u16;
 pub const STR: u16 = crate::registry::STR as u16;
 pub const WSTR: u16 = crate::registry::WSTR as u16;

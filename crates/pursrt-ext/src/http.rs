@@ -880,7 +880,7 @@ extern "C-unwind" fn read_chunk_code(f: u64, _: u64) -> u64 {
                 Ok(chunk) => (ok, chunk.map_or(NULLISH, |d| crate::buffer::new_buf(&[&d]))),
                 Err(msg) => (err, new_str(&[msg.as_bytes()])),
             };
-            dec(rt_apply(rt_apply(k.into_raw(), v), UNIT));
+            dec(rt_apply2(k.into_raw(), v, UNIT));
         });
         UNIT
     }
@@ -1052,7 +1052,7 @@ extern "C-unwind" fn fetch_code(f: u64, _: u64) -> u64 {
                 Err(msg) => (err, msg.into_bytes()),
             };
             let s = Own(new_str(&[&text]));
-            dec(rt_apply(rt_apply(k.into_raw(), s.into_raw()), UNIT));
+            dec(rt_apply2(k.into_raw(), s.into_raw(), UNIT));
         });
         UNIT
     }
@@ -1121,11 +1121,11 @@ extern "C-unwind" fn fetch_req_code(f: u64, _: u64) -> u64 {
                     match res {
                         Ok((status, out_headers, out_body)) => {
                             let resp = build_response(status, &out_headers, &out_body, bytes);
-                            dec(rt_apply(rt_apply(ok.into_raw(), resp), UNIT));
+                            dec(rt_apply2(ok.into_raw(), resp, UNIT));
                         }
                         Err(msg) => {
                             let s = Own(new_str(&[msg.as_bytes()]));
-                            dec(rt_apply(rt_apply(err.into_raw(), s.into_raw()), UNIT));
+                            dec(rt_apply2(err.into_raw(), s.into_raw(), UNIT));
                         }
                     }
                 }

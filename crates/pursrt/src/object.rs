@@ -201,9 +201,10 @@ unsafe fn set_sto_inner(sto: u64, obj: u64) {
 unsafe fn apply1(f: u64, x: u64) -> u64 { inc(f); inc(x); rt_apply(f, x) }
 
 unsafe fn apply2(f: u64, x: u64, y: u64) -> u64 {
-    let g = apply1(f, x);
+    inc(f);
+    inc(x);
     inc(y);
-    rt_apply(g, y)
+    crate::rt_apply2(f, x, y)
 }
 
 #[no_mangle]
@@ -297,9 +298,8 @@ extern "C-unwind" fn fold_m_step(c: u64, z: u64) -> u64 {
     unsafe {
         let (f, k, v) = (cap(c, 0), cap(c, 1), cap(c, 2));
         inc(f);
-        let g = rt_apply(f, z);
         inc(k);
-        let h = rt_apply(g, k);
+        let h = crate::rt_apply2(f, z, k);
         inc(v);
         rt_apply(h, v)
     }
@@ -311,8 +311,7 @@ pub unsafe extern "C-unwind" fn rt_obj_fold_m(bind_fn: u64, f: u64, mz: u64, obj
     for (k, v) in entries(obj) {
         let step = Own(crate::effect::effect(fold_m_step, &[f, k, v]));
         inc(bind_fn);
-        let g = rt_apply(bind_fn, acc.into_raw());
-        acc = Own(rt_apply(g, step.into_raw()));
+        acc = Own(crate::rt_apply2(bind_fn, acc.into_raw(), step.into_raw()));
     }
     acc.into_raw()
 }
@@ -323,9 +322,8 @@ pub unsafe extern "C-unwind" fn rt_obj_fold_sc(obj: u64, z: u64, f: u64, from_ma
     for (k, v) in entries(obj) {
         inc(f);
         inc(acc.raw());
-        let g = rt_apply(f, acc.raw());
         inc(k);
-        let h = rt_apply(g, k);
+        let h = crate::rt_apply2(f, acc.raw(), k);
         inc(v);
         let mb = Own(rt_apply(h, v));
         inc(from_maybe);

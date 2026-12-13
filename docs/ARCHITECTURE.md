@@ -39,7 +39,7 @@ One static library, `libpursrt.a`, which every program links. It is built from t
 - **`pursrt-ext`** is everything Node-shaped plus the native IO surface: `path`, `process`, `buffer`, `fs`, `EventEmitter` and the file streams, `Pursc.IO` and `Pursc.HTTP`. It is an rlib that `pursrt` links with `extern crate`, so it adds no second archive. Only the code a program reaches survives `--gc-sections`.
 
 The boundary between the two is still the C ABI, not a Rust dependency. `pursrt-ext` declares the core functions it calls in its own
-`sys.rs` (`rt_alloc`, `rt_apply`, `rt_inc`/`rt_dec`, `rt_tag`/`rt_fields`/`rt_field`, `rt_elems`, `rt_new_str`/
+`sys.rs` (`rt_alloc`, `rt_apply`/`rt_apply2`, `rt_inc`/`rt_dec`, `rt_tag`/`rt_fields`/`rt_field`, `rt_elems`, `rt_new_str`/
 `rt_utf8`, `rt_effect`/`rt_cap`, `rt_uncaught`, the event loop's `rt_spawn`/`rt_block_on`), and `pursrt/src/abi.rs`
 exports exactly those. Because both crates link into one archive, each symbol is defined once and `std` and `tokio` exist once,
 so a socket or timer that `pursrt-ext` creates is polled by the event loop in `pursrt`. A library written in C or Zig could
@@ -66,9 +66,9 @@ What `lower/` does, in order:
 4. **Compiles functions.**
    - Saturated calls are direct calls, and self tail calls become loops.
    - `let`/`where` functions are lifted to top-level functions, with their free variables as extra parameters.
-   - Partial application builds a closure over a generated stage function.
+   - Partial application builds a closure over a generated stage function. A stage that still waits for two or more arguments is a `CLO2` cell (`crates/registry.rs`), which holds a second code address that takes the next two at once.
    - A top-level value whose resolved body is a lambda chain is a function, not a constant, so its calls are direct. This is what makes `unsafeNode = mkFn4 \k v l r -> ...` in the ordered-collections maps a real four-argument function instead of a CAF holding a closure that every call has to run through `rt_apply`.
-   - Unknown functions are applied one argument at a time through `rt_apply`.
+   - Unknown functions are applied two arguments at a time through `rt_apply2`, and an odd last one through `rt_apply`. `rt_apply2` enters a `CLO2` closure's two-argument code directly; any other closure takes one argument at a time, with the partial application in between. A lambda of two or more arguments in a value (`\a b -> ...`) is lifted to a function of its captured values and its arguments, and the value is that function's first stage, so it is a `CLO2` too. `opt.rs` calls the two-argument code directly when the closure is a static one. The runtime's own callbacks (array folds, sorts and zips, `Foreign.Object` folds, `Effect` bind, and the IO completions in `pursrt-ext`) use `rt_apply2` as well.
 5. **Compiles pattern matching** to a decision tree over the scrutinees, Maranget style. Each test on a path runs once: a constructor already ruled out on the path is not tested again, and the last constructor of a type is not tested at all. Every clause body is a join point that loads its own bindings from the scrutinees, so bodies are never duplicated. A guard that fails jumps to a tree over the remaining clauses. A join point that is jumped to once is inlined at that jump. If the tree would exceed 16 nodes per clause, `case` falls back to testing the clauses one by one.
 6. **Runs `Effect`s inline where it can.** An `Effect` is a closure applied to `unit`. Where one is run directly, as in `main`'s `do` block, binds compile to straight-line code with no closures.
 7. **Builds top-level constants once.** Constant data becomes static data in the binary. Every other top-level value that is not a function is evaluated once before `main`.
@@ -84,6 +84,7 @@ Every value is one 64-bit word:
 |---|---|
 | Constructor | tag = constructor index, fields = arguments. A type with one constructor and one field has no cell at all: the constructor is its field, and a pattern on it binds the scrutinee. |
 | Closure `0xFFFF` | `[code address][captured values…]` |
+| Closure `0xFFF6` (`CLO2`) | `[code address][two-argument code address][captured values…]`, for a closure still missing two or more arguments |
 | Record `0xFFFE` | `[label, value]` pairs. An accessor first probes the slot where its label was last found, then scans inline. |
 | String `0xFFFD` / `0xFFFB` | `[length][capacity][units…]` (`STR` = one-byte Latin-1, `WSTR` = UTF-16 code units) |
 | Array `0xFFFC` | `[length][elements…]` |
