@@ -791,7 +791,7 @@ mod tests {
         unsafe {
             let cap = *(f as *const u64).add(if tag(f as *mut u64) == CLO2 { 3 } else { 2 });
             let g = rt_alloc(CLO, 3);
-            *g.add(1) = pair_y as usize as u64;
+            *g.add(1) = pair_y as *const () as usize as u64;
             *g.add(2) = cap;
             *g.add(3) = x;
             g as u64
@@ -810,11 +810,11 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap();
         unsafe {
             let fast = rt_alloc(CLO2, 3);
-            *fast.add(1) = pair_1 as usize as u64;
-            *fast.add(2) = pair_2 as usize as u64;
+            *fast.add(1) = pair_1 as *const () as usize as u64;
+            *fast.add(2) = pair_2 as *const () as usize as u64;
             *fast.add(3) = imm(1);
             let slow = rt_alloc(CLO, 2);
-            *slow.add(1) = pair_1 as usize as u64;
+            *slow.add(1) = pair_1 as *const () as usize as u64;
             *slow.add(2) = imm(1);
             let allocated = STATS[1];
             inc(fast as u64);
@@ -832,8 +832,8 @@ mod tests {
             let thrower = effect::effect(cb1, &[]);
             assert_no_leak(|| { CALLS = 1; inc(thrower); let _ = rt_apply2(thrower, string::new_str(&[b"x"]), string::new_str(&[b"y"])); });
             let fast_thrower = rt_alloc(CLO2, 2);
-            *fast_thrower.add(1) = pair_1 as usize as u64;
-            *fast_thrower.add(2) = throw_2 as usize as u64;
+            *fast_thrower.add(1) = pair_1 as *const () as usize as u64;
+            *fast_thrower.add(2) = throw_2 as *const () as usize as u64;
             assert_no_leak(|| { CALLS = 1; inc(fast_thrower as u64); let _ = rt_apply2(fast_thrower as u64, string::new_str(&[b"x"]), string::new_str(&[b"y"])); });
             assert_eq!(*(fast_thrower as *mut u32), 1);
             dec(thrower);
