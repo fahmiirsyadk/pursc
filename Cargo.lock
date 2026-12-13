@@ -1660,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "pursc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "pursrt"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "dial9",
  "fancy-regex",
@@ -1695,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "pursrt-ext"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "flate2",
