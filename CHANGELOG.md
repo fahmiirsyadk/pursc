@@ -1,6 +1,6 @@
 # Changelog
 
-Entries are numbered by milestone (4.68, 4.69, ...), one per commit; the number is not the CLI's version, which `pursc --version` prints and the `v*` release tags carry (0.1.4 at 4.64, 0.1.5 at 4.89). All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM) on 2026-12-03/04, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
+Entries are numbered by milestone (4.68, 4.69, ...), one per commit; the number is not the CLI's version, which `pursc --version` prints and the `v*` release tags carry (0.1.4 at 4.64, 0.1.5 at 4.89, 0.1.6 at 4.97). All work was done on x86_64 Linux (Intel Core i3-1315U, 6 cores / 8 threads, 37 GiB RAM) on 2026-12-03/04, usually under load average 3–11, so times are approximate. Each entry is one commit. Every milestone was checked the same way: test output matches Node byte for byte, a `--checked` build leaks 0 cells, and Fib and RBTree don't slow down.
 
 ## Background
 

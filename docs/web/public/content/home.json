@@ -1,7 +1,7 @@
 {
   "site": {
     "brand": "pursc",
-    "version": "v0.1.5",
+    "version": "v0.1.6",
     "nav": [
       {
         "icon": "book",
@@ -82,7 +82,7 @@
         ]
       }
     ],
-    "fine": "pursc 0.1.5 · Linux x86_64, aarch64 · macOS arm64",
+    "fine": "pursc 0.1.6 · Linux x86_64, aarch64 · macOS arm64",
     "missing": {
       "title": "Page not found",
       "lede": "That page does not exist. Start from the beginning of the guide.",
@@ -232,7 +232,7 @@
     }
   ],
   "release": {
-    "version": "v0.1.5",
+    "version": "v0.1.6",
     "summary": "Adds Pursc.HTTP.Json codecs, embedded static SPA builds, and pre-linked runtime objects.",
     "link": {
       "icon": "history",

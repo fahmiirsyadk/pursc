@@ -217,7 +217,7 @@
       "sha256": "3b0d26242f8f20846afdade6cc2598e6fc6e4e047f7be11eebcfa659e4919d66"
     },
     "pursc-http": {
-      "version": "0.1.5+6397a9a2fb2c",
+      "version": "0.1.6+6397a9a2fb2c",
       "sha256": "6397a9a2fb2cc5e57efeb662da1a32cf4c02e7d163a1cf730d66456393c02dbe"
     },
     "refs": {
